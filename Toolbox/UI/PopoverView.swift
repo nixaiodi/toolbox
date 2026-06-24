@@ -137,21 +137,13 @@ struct PopoverView: View {
 
   private var footerCard: some View {
     VStack(spacing: 0) {
-      HStack(spacing: 20) {
+      HStack(spacing: 16) {
         settingToggle(label: "暂停", isOn: $settingsService.isPaused)
         settingToggle(label: "自启", isOn: $settingsService.autoLaunch)
-      }
-      .padding(.horizontal, 20)
-      .padding(.vertical, 14)
-
-      Divider()
-        .background(Color.white.opacity(0.08))
-
-      HStack(spacing: 20) {
         settingToggle(label: "翻转滚轮", isOn: $settingsService.enableScrollWheelFlip)
       }
       .padding(.horizontal, 20)
-      .padding(.vertical, 12)
+      .padding(.vertical, 14)
 
       Divider()
         .background(Color.white.opacity(0.08))

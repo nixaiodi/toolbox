@@ -49,7 +49,7 @@ class ScrollWheelFlipper {
     guard let tap = CGEvent.tapCreate(
       tap: .cgSessionEventTap,
       place: .headInsertEventTap,
-      options: .listenOnly,
+      options: .defaultTap,  // 需要 active tap 才能修改事件
       eventsOfInterest: eventMask,
       callback: { (proxy, type, event, refcon) -> Unmanaged<CGEvent>? in
         guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
