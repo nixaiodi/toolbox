@@ -55,8 +55,13 @@ private struct PersistedSession: Codable {
 
 class EdgeDockCoordinator {
 
-  // MARK: - Sessions
+  // MARK: - Sessions (all access must be on main thread)
   private var sessions: [String: EdgeDockSession] = [:]
+
+  /// 确保在主线程访问 sessions（防止竞态条件）
+  private func assertOnMainThread() {
+    precondition(Thread.isMainThread, "EdgeDockCoordinator.sessions must be accessed on main thread")
+  }
 
   // MARK: - CGEvent Tap
   private var eventTap: CFMachPort?
@@ -153,6 +158,7 @@ class EdgeDockCoordinator {
   }
 
   func uninstall() {
+    assertOnMainThread()
     stopPolling()
     stopAutoHideTimer()
     cancelPeekAnimation()
@@ -412,6 +418,7 @@ class EdgeDockCoordinator {
   // MARK: - Perform Dock
 
   private func performDock(edge: String, screen: NSScreen) {
+    assertOnMainThread()
     guard let identified = draggedWindow else { return }
     guard let axPos = getAXPosition(identified.axElement),
           let axSize = getAXSize(identified.axElement) else {
@@ -460,6 +467,7 @@ class EdgeDockCoordinator {
   // MARK: - Perform Undock
 
   func performUndock(key: String) {
+    assertOnMainThread()
     guard let session = sessions[key] else {
       Logger.warning("performUndock: no session for key=\(key)", module: "EdgeDock")
       return
@@ -545,6 +553,7 @@ class EdgeDockCoordinator {
   }
 
   private func peekWindow(key: String) {
+    assertOnMainThread()
     guard let session = sessions[key] else { return }
 
     // Instantly hide any previously peeked window (no animation — must not coexist)
@@ -593,6 +602,7 @@ class EdgeDockCoordinator {
   }
 
   private func unpeekWindow() {
+    assertOnMainThread()
     guard let key = peekedSessionID, let session = sessions[key] else { return }
     cancelPeekAnimation()
     session.isPeeking = false
@@ -637,6 +647,7 @@ class EdgeDockCoordinator {
   }
 
   func updateOverlayForEdge(_ edge: String) {
+    assertOnMainThread()
     guard let ov = overlay(for: edge) else { return }
     let edgeSessions = sessions.values.filter { $0.edge == edge && $0.isSnapped }
 
@@ -870,6 +881,7 @@ class EdgeDockCoordinator {
   }
 
   private func recoverPersistedSessions() {
+    assertOnMainThread()
     guard let data = UserDefaults.standard.data(forKey: persistenceKey),
           let entries = try? JSONDecoder().decode([PersistedSession].self, from: data) else { return }
 

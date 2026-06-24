@@ -33,8 +33,15 @@ class WindowArrangementManager {
   /// 排列功能状态变化回调（true = 正在追踪拖拽，false = 空闲）
   var onArrangementStateChange: ((Bool) -> Void)?
 
+  /// 定期清理旧的 saved states（每 60 秒）
+  private var cleanupTimer: Timer?
+
   init(settingsService: SettingsService) {
     self.settingsService = settingsService
+    // 每 60 秒清理一次旧的 saved states，防止内存泄漏
+    cleanupTimer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
+      self?.executor.clearAllSavedStates()
+    }
   }
 
   func install() -> Bool {
@@ -73,6 +80,9 @@ class WindowArrangementManager {
 
   func uninstall() {
     stopPolling()
+    cleanupTimer?.invalidate()
+    cleanupTimer = nil
+    executor.clearAllSavedStates()
     if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: false) }
     if let source = runLoopSource { CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, .commonModes) }
     eventTap = nil

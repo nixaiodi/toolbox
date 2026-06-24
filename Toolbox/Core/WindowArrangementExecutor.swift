@@ -9,6 +9,11 @@ class WindowArrangementExecutor {
 
   private var savedStates: [Int: SavedState] = [:]
 
+  /// 清除所有保存的状态（释放内存）
+  func clearAllSavedStates() {
+    savedStates.removeAll()
+  }
+
   func arrangeWindow(axElement: AXUIElement, screen: NSScreen, zone: Int, windowID: CGWindowID?, pid: pid_t?) {
     let vf = screen.visibleFrame
     let targetFrame: NSRect

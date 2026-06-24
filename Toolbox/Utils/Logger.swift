@@ -14,10 +14,31 @@ import Foundation
 import os.log
 
 enum Logger {
+
+  // MARK: - 日志级别
+
+  enum Level: Int, Comparable {
+    case debug = 0
+    case info = 1
+    case warning = 2
+    case error = 3
+
+    static func < (lhs: Level, rhs: Level) -> Bool {
+      lhs.rawValue < rhs.rawValue
+    }
+  }
+
   // MARK: - 配置
 
   private static let subsystem = "com.toolbox.app"
   private static let osLogger = os.Logger(subsystem: subsystem, category: "General")
+
+  /// 最低日志级别：Debug 构建记录所有级别，Release 构建只记录 INFO 及以上
+  #if DEBUG
+  static let minimumLevel: Level = .debug
+  #else
+  static let minimumLevel: Level = .info
+  #endif
 
   /// 单文件最大字节数（2MB）
   private static let maxFileSize: UInt64 = 2 * 1024 * 1024
@@ -73,16 +94,19 @@ enum Logger {
   // MARK: - 公开日志方法
 
   static func debug(_ message: String, module: String = "General") {
+    guard minimumLevel <= .debug else { return }
     osLogger.debug("🔍 [\(module, privacy: .public)] \(message, privacy: .public)")
     writeToFile(level: "DEBUG", module: module, message: message)
   }
 
   static func info(_ message: String, module: String = "General") {
+    guard minimumLevel <= .info else { return }
     osLogger.info("📢 [\(module, privacy: .public)] \(message, privacy: .public)")
     writeToFile(level: "INFO", module: module, message: message)
   }
 
   static func warning(_ message: String, module: String = "General") {
+    guard minimumLevel <= .warning else { return }
     osLogger.warning("⚠️ [\(module, privacy: .public)] \(message, privacy: .public)")
     writeToFile(level: "WARN", module: module, message: message)
   }
