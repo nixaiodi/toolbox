@@ -1,0 +1,1014 @@
+// Copyright 2026 Toolbox. All rights reserved.
+//
+// EdgeDockCoordinator.swift
+// EdgeDock feature orchestrator
+//
+// Window hiding strategy (based on SideBar project):
+// - Move window to "visualHidden" position (1px off-screen on docked side)
+// - Set alpha to 0.01 via CGSSetWindowAlpha (makes it truly invisible)
+// - Do NOT shrink to 1×1 (causes issues, alpha alone is sufficient)
+// - "deepHidden" at 20000px used for initial dock before settling to visualHidden
+
+import AppKit
+import CoreGraphics
+
+// MARK: - Private APIs
+
+@_silgen_name("CGSMainConnectionID")
+private func CGSMainConnectionID() -> CInt
+
+@_silgen_name("CGSSetWindowAlpha")
+private func CGSSetWindowAlpha(_ cid: CInt, _ wid: CInt, _ alpha: Float) -> CGError
+
+@_silgen_name("_AXUIElementGetWindow")
+private func _AXUIElementGetWindow(_ element: AXUIElement, _ id: UnsafeMutablePointer<CGWindowID>) -> AXError
+
+// MARK: - Identified Window (during drag)
+
+private struct IdentifiedWindow {
+  let pid: pid_t
+  let windowID: CGWindowID
+  let axElement: AXUIElement
+  let bundleID: String
+  let appName: String
+  let windowTitle: String
+}
+
+// MARK: - Persisted Session
+
+private struct PersistedSession: Codable {
+  let pid: pid_t
+  let windowID: CGWindowID
+  let bundleID: String
+  let appName: String
+  let windowTitle: String
+  let savedFrameX: CGFloat
+  let savedFrameY: CGFloat
+  let savedFrameW: CGFloat
+  let savedFrameH: CGFloat
+  let edge: String
+  let screenID: String
+  let colorIndex: Int
+}
+
+// MARK: - Coordinator
+
+class EdgeDockCoordinator {
+
+  // MARK: - Sessions
+  private var sessions: [String: EdgeDockSession] = [:]
+
+  // MARK: - CGEvent Tap
+  private var eventTap: CFMachPort?
+  private var runLoopSource: CFRunLoopSource?
+
+  // MARK: - Overlays (one per screen edge)
+  private var leftOverlay: EdgeDockOverlayWindow?
+  private var rightOverlay: EdgeDockOverlayWindow?
+
+  // MARK: - Dependencies
+  private let settingsService: SettingsService
+
+  // MARK: - Drag State
+  private var isDragging = false
+  private var hasWindowMoved = false
+  private var draggedWindow: IdentifiedWindow?
+  private var initialWindowPosition: CGPoint?
+  private var preDockFrame: NSRect?       // Window position before drag started
+  private var preDockFrameCaptured = false
+  private var positionPollingTimer: Timer?
+  private var currentEdgeInfo: (edge: String, screen: NSScreen)?
+
+  // MARK: - Drag Indicator
+  private var dragIndicatorWindow: NSWindow?
+
+  // MARK: - Peek State
+  private var peekedSessionID: String?
+  private var peekAnimationTimer: Timer?
+  private var peekColorBorder: EdgeDockPeekBorder?
+
+  // MARK: - Auto-Hide Timer (2s)
+  private var autoHideTimer: Timer?
+
+  // MARK: - Mutual Exclusion
+  private var isMCActive = false
+  private var isArrangementActive = false
+
+  // MARK: - Persistence
+  private let persistenceKey = "com.toolbox.edgeDock.v2.sessions"
+
+  // MARK: - Configuration
+  private static let approachDistance: CGFloat = 60
+  private static let dockDistance: CGFloat = 5
+  private let titleBarHeight: CGFloat = 60
+  private let pollingInterval: TimeInterval = 0.03
+  private let ignoredBundleIDs: Set<String> = ["com.apple.dock", "com.apple.finder", "com.toolbox.app"]
+  private let deepHideOffset: CGFloat = 20000
+
+  // MARK: - Init
+
+  init(settingsService: SettingsService) {
+    self.settingsService = settingsService
+  }
+
+  // MARK: - Install / Uninstall
+
+  func install() {
+    let eventMask: CGEventMask =
+      (1 << CGEventType.leftMouseDown.rawValue) |
+      (1 << CGEventType.leftMouseDragged.rawValue) |
+      (1 << CGEventType.leftMouseUp.rawValue)
+
+    let tap = CGEvent.tapCreate(
+      tap: .cgSessionEventTap,
+      place: .headInsertEventTap,
+      options: .listenOnly,
+      eventsOfInterest: eventMask,
+      callback: { (proxy, type, event, refcon) -> Unmanaged<CGEvent>? in
+        guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
+        let coordinator = Unmanaged<EdgeDockCoordinator>.fromOpaque(refcon).takeUnretainedValue()
+        coordinator.handleEvent(proxy: proxy, type: type, event: event)
+        return Unmanaged.passUnretained(event)
+      },
+      userInfo: Unmanaged.passUnretained(self).toOpaque()
+    )
+
+    guard let tap = tap else {
+      Logger.error("EdgeDock: failed to create event tap", module: "EdgeDock")
+      return
+    }
+
+    self.eventTap = tap
+    let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+    self.runLoopSource = source
+    CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+    CGEvent.tapEnable(tap: tap, enable: true)
+
+    leftOverlay = EdgeDockOverlayWindow(edge: "left")
+    rightOverlay = EdgeDockOverlayWindow(edge: "right")
+    bindOverlayCallbacks()
+
+    recoverPersistedSessions()
+    Logger.info("EdgeDock coordinator installed (v2.1, recovered \(sessions.count) sessions)", module: "EdgeDock")
+  }
+
+  func uninstall() {
+    stopPolling()
+    stopAutoHideTimer()
+    cancelPeekAnimation()
+    dragIndicatorWindow?.orderOut(nil)
+    dragIndicatorWindow = nil
+
+    if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap) }
+    if let source = runLoopSource { CFRunLoopSourceInvalidate(source) }
+    eventTap = nil; runLoopSource = nil
+
+    // Restore all docked windows
+    for session in sessions.values where session.isSnapped {
+      restoreWindowToVisible(session: session)
+    }
+    sessions.removeAll()
+
+    leftOverlay?.hideOverlay()
+    rightOverlay?.hideOverlay()
+    leftOverlay = nil; rightOverlay = nil
+    UserDefaults.standard.removeObject(forKey: persistenceKey)
+    Logger.info("EdgeDock coordinator uninstalled", module: "EdgeDock")
+  }
+
+  // MARK: - Mutual Exclusion
+
+  func setMCActive(_ active: Bool) { isMCActive = active; if active { resetDragState() } }
+  func setArrangementActive(_ active: Bool) { isArrangementActive = active }
+
+  // MARK: - CGEvent Handling
+
+  private func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) {
+    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+      if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+      return
+    }
+    guard !isMCActive else { return }
+    guard !settingsService.isPaused else { return }
+    guard settingsService.enableEdgeDock else { return }
+
+    switch type {
+    case .leftMouseDown: handleMouseDown(event: event)
+    case .leftMouseDragged: handleMouseDragged(event: event)
+    case .leftMouseUp: handleMouseUp(event: event)
+    default: break
+    }
+  }
+
+  private func handleMouseDown(event: CGEvent) {
+    resetDragState()
+    let location = event.location
+    guard let identified = identifyWindow(at: location) else { return }
+    guard isResizable(identified.axElement) else { return }
+    guard isInTitleBar(mouseCG: location, windowID: identified.windowID) else { return }
+    guard !ignoredBundleIDs.contains(identified.bundleID) else { return }
+
+    isDragging = true
+    draggedWindow = identified
+    hasWindowMoved = false
+    if let cgBounds = getCGWindowBounds(windowID: identified.windowID) {
+      initialWindowPosition = cgBounds.origin
+    }
+  }
+
+  private func handleMouseDragged(event: CGEvent) {
+    guard isDragging, let identified = draggedWindow, let initialPos = initialWindowPosition else { return }
+    if !hasWindowMoved {
+      if let currentBounds = getCGWindowBounds(windowID: identified.windowID) {
+        let dx = abs(currentBounds.origin.x - initialPos.x)
+        let dy = abs(currentBounds.origin.y - initialPos.y)
+        if dx > 5 || dy > 5 { hasWindowMoved = true; startPolling() }
+      }
+    }
+  }
+
+  private func handleMouseUp(event: CGEvent) {
+    defer { resetDragState() }
+    guard isDragging, hasWindowMoved else { return }
+
+    let location = event.location
+    guard let edgeInfo = getScreenEdgeInfo(for: location, threshold: Self.dockDistance) else { return }
+    performDock(edge: edgeInfo.edge, screen: edgeInfo.screen)
+  }
+
+  // MARK: - Polling
+
+  private func startPolling() {
+    stopPolling()
+    let timer = Timer(timeInterval: pollingInterval, target: self, selector: #selector(pollingTick), userInfo: nil, repeats: true)
+    RunLoop.main.add(timer, forMode: .common)
+    positionPollingTimer = timer
+  }
+
+  private func stopPolling() { positionPollingTimer?.invalidate(); positionPollingTimer = nil }
+  @objc private func pollingTick() { evaluateDragState() }
+
+  // MARK: - Evaluate Drag State
+
+  private func evaluateDragState() {
+    guard isDragging, hasWindowMoved else { return }
+
+    // Capture window position before significant drag (first poll after movement detected)
+    if !preDockFrameCaptured, let identified = draggedWindow {
+      preDockFrameCaptured = true
+      if let axPos = getAXPosition(identified.axElement),
+         let axSize = getAXSize(identified.axElement) {
+        let nsPos = axToNSScreenPosition(axPos, windowSize: axSize)
+        preDockFrame = NSRect(origin: nsPos, size: axSize)
+        Logger.debug("Pre-dock frame captured: \(identified.appName) \(preDockFrame!)", module: "EdgeDock")
+      }
+    }
+
+    let mouseLoc = NSEvent.mouseLocation
+    let cgLoc = CGWindowHelpers.flippedPointToCG(mouseLoc)
+
+    if let info = getScreenEdgeInfo(for: cgLoc, threshold: Self.approachDistance) {
+      if currentEdgeInfo?.edge != info.edge || currentEdgeInfo?.screen != info.screen {
+        currentEdgeInfo = (info.edge, info.screen)
+        showDragIndicator(edge: info.edge, screen: info.screen)
+      }
+    } else if currentEdgeInfo != nil {
+      currentEdgeInfo = nil
+      hideDragIndicator()
+    }
+  }
+
+  // MARK: - Edge Detection
+
+  private func getScreenEdgeInfo(for cgLocation: CGPoint, threshold: CGFloat) -> (edge: String, screen: NSScreen)? {
+    let appKitLoc = CGWindowHelpers.cgToFlipped(cgLocation)
+    guard let screen = NSScreen.screens.first(where: { $0.frame.contains(appKitLoc) }) else { return nil }
+    let frame = screen.frame
+    let distToLeft = appKitLoc.x - frame.minX
+    let distToRight = frame.maxX - appKitLoc.x
+
+    let detectedEdge: String?
+    if distToLeft <= threshold { detectedEdge = "left" }
+    else if distToRight <= threshold { detectedEdge = "right" }
+    else { detectedEdge = nil }
+
+    guard let edge = detectedEdge else { return nil }
+
+    // Block inner edges in multi-monitor setups:
+    // Only allow the outermost left edge (global minX) and outermost right edge (global maxX).
+    // This prevents docking at edges where two screens meet, avoiding cross-screen coordinate bugs.
+    if NSScreen.screens.count > 1 {
+      let globalMinX = NSScreen.screens.map { $0.frame.minX }.min()!
+      let globalMaxX = NSScreen.screens.map { $0.frame.maxX }.max()!
+      let tolerance: CGFloat = 5
+      if edge == "left" && abs(frame.minX - globalMinX) > tolerance { return nil }
+      if edge == "right" && abs(frame.maxX - globalMaxX) > tolerance { return nil }
+    }
+
+    return (edge, screen)
+  }
+
+  // MARK: - Drag Indicator (amber glow during drag)
+
+  private func showDragIndicator(edge: String, screen: NSScreen) {
+    hideDragIndicator()
+
+    // Always use independent window for drag indicator (don't interfere with overlays)
+    let frame = screen.frame
+    let indicatorWidth: CGFloat = 4
+    let x: CGFloat = (edge == "left") ? frame.minX : (frame.maxX - indicatorWidth)
+
+    let window = NSWindow(
+      contentRect: NSRect(x: x, y: frame.minY, width: indicatorWidth, height: frame.height),
+      styleMask: .borderless, backing: .buffered, defer: false
+    )
+    window.isOpaque = false
+    window.backgroundColor = .clear
+    window.hasShadow = false
+    window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 2)
+    window.ignoresMouseEvents = true
+    window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+
+    let glowView = NSView(frame: NSRect(origin: .zero, size: window.frame.size))
+    glowView.wantsLayer = true
+    let glowLayer = CALayer()
+    glowLayer.backgroundColor = NSColor(calibratedRed: 245/255, green: 158/255, blue: 11/255, alpha: 0.6).cgColor
+    glowLayer.shadowColor = NSColor(calibratedRed: 245/255, green: 158/255, blue: 11/255, alpha: 0.4).cgColor
+    glowLayer.shadowOffset = .zero; glowLayer.shadowRadius = 8; glowLayer.shadowOpacity = 1.0
+    glowView.layer = glowLayer
+    window.contentView = glowView
+    window.orderFrontRegardless()
+    dragIndicatorWindow = window
+  }
+
+  private func hideDragIndicator() {
+    dragIndicatorWindow?.orderOut(nil)
+    dragIndicatorWindow = nil
+  }
+
+  private func resetDragState() {
+    isDragging = false; hasWindowMoved = false; draggedWindow = nil
+    initialWindowPosition = nil; currentEdgeInfo = nil
+    preDockFrame = nil; preDockFrameCaptured = false
+    stopPolling()
+    hideDragIndicator()
+  }
+
+  // MARK: - Geometry Helpers (SideBar-inspired)
+
+  /// Position where window is 1px off-screen (invisible with alpha=0.01)
+  private func visualHiddenX(edge: String, windowWidth: CGFloat, screen: NSScreen) -> CGFloat {
+    let frame = screen.frame
+    return (edge == "left")
+      ? (frame.minX - windowWidth + 1)   // 1px off left edge of this screen
+      : (frame.maxX - 1)                  // right edge at maxX-1 (window extends 1px past)
+  }
+
+  /// Position for deep storage (20000px off-screen)
+  private func deepHiddenX(edge: String, windowWidth: CGFloat, screen: NSScreen) -> CGFloat {
+    let frame = screen.frame
+    return (edge == "left")
+      ? (frame.minX - windowWidth - deepHideOffset)
+      : (frame.maxX + deepHideOffset)
+  }
+
+  /// Off-screen start position for slide-in animations
+  private func slideStartX(edge: String, windowWidth: CGFloat, screen: NSScreen) -> CGFloat {
+    let frame = screen.frame
+    return (edge == "left")
+      ? (frame.minX - windowWidth - 300)
+      : (frame.maxX + 300)
+  }
+
+  // MARK: - Window Hiding (SideBar approach)
+
+  private func hideWindow(axElement: AXUIElement, windowID: CGWindowID, edge: String, windowWidth: CGFloat, axY: CGFloat, screen: NSScreen) {
+    let visX = visualHiddenX(edge: edge, windowWidth: windowWidth, screen: screen)
+    let deepX = deepHiddenX(edge: edge, windowWidth: windowWidth, screen: screen)
+
+    // 1. Move to deep storage first (ensures it's completely off-screen during transition)
+    setAXPosition(axElement, position: CGPoint(x: deepX, y: axY))
+
+    // 2. Set alpha to 0.01 (makes window truly invisible at WindowServer level)
+    let cid = CGSMainConnectionID()
+    let err = CGSSetWindowAlpha(cid, CInt(windowID), 0.01)
+    Logger.debug("CGSSetWindowAlpha(0.01) WID=\(windowID) err=\(err)", module: "EdgeDock")
+
+    // 3. After brief delay, settle to visualHidden position (1px off-screen)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+      self?.setAXPosition(axElement, position: CGPoint(x: visX, y: axY))
+    }
+
+    Logger.info("Hide: deepX=\(deepX) visX=\(visX) edge=\(edge) screen=\(screen.localizedName) WID=\(windowID)", module: "EdgeDock")
+  }
+
+  private func showWindow(axElement: AXUIElement, windowID: CGWindowID) {
+    // Restore alpha to fully visible
+    let cid = CGSMainConnectionID()
+    let err = CGSSetWindowAlpha(cid, CInt(windowID), 1.0)
+    Logger.debug("CGSSetWindowAlpha(1.0) WID=\(windowID) err=\(err)", module: "EdgeDock")
+  }
+
+  // MARK: - Perform Dock
+
+  private func performDock(edge: String, screen: NSScreen) {
+    guard let identified = draggedWindow else { return }
+    guard let axPos = getAXPosition(identified.axElement),
+          let axSize = getAXSize(identified.axElement) else {
+      Logger.warning("performDock: cannot get AX position/size", module: "EdgeDock")
+      return
+    }
+
+    let nsScreenPos = axToNSScreenPosition(axPos, windowSize: axSize)
+    let savedFrame = NSRect(origin: nsScreenPos, size: axSize)
+
+    let screenInfo = ScreenInfo(
+      screenID: screen.localizedName, frame: screen.frame,
+      visibleFrame: screen.visibleFrame, isPrimary: screen == NSScreen.screens.first
+    )
+    if screenInfo.isAtScreenBoundary(point: NSEvent.mouseLocation) {
+      Logger.info("Blocked snap at screen boundary", module: "EdgeDock"); return
+    }
+
+    let edgeSessions = sessions.values.filter { $0.edge == edge && $0.isSnapped }
+    let colorIndex = edgeSessions.count
+
+    let session = EdgeDockSession(
+      pid: identified.pid, windowID: identified.windowID,
+      axElement: identified.axElement, bundleID: identified.bundleID,
+      appName: identified.appName, windowTitle: identified.windowTitle,
+      savedFrame: savedFrame, preDockFrame: preDockFrame,
+      edge: edge, screenID: screen.localizedName,
+      screenInfo: screenInfo, colorIndex: colorIndex
+    )
+    sessions[session.id] = session
+
+    // Hide window using SideBar approach
+    hideWindow(axElement: identified.axElement, windowID: identified.windowID,
+               edge: edge, windowWidth: axSize.width, axY: axPos.y, screen: screen)
+
+    session.snap()
+    savePersistence()
+
+    // Show overlay with dock animation (this is the frosted bar)
+    Logger.info("performDock: calling updateOverlayForEdge(\(edge))", module: "EdgeDock")
+    updateOverlayForEdge(edge)
+
+    Logger.info("Window docked: \(identified.appName) (\(identified.windowID)) to \(edge)", module: "EdgeDock")
+  }
+
+  // MARK: - Perform Undock
+
+  func performUndock(key: String) {
+    guard let session = sessions[key] else {
+      Logger.warning("performUndock: no session for key=\(key)", module: "EdgeDock")
+      return
+    }
+
+    // If the window is currently peeking, hide it back to docked position first
+    if session.isPeeking {
+      session.isPeeking = false
+      if peekedSessionID == key {
+        peekedSessionID = nil
+      }
+      cancelPeekAnimation()
+
+      // Hide back to docked position (alpha=0.01 + visualHidden)
+      let screen = screenForSession(session)
+      let axPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
+      let hideX = visualHiddenX(edge: session.edge, windowWidth: session.savedFrame.width, screen: screen)
+      let cid = CGSMainConnectionID()
+      _ = CGSSetWindowAlpha(cid, CInt(session.windowID), 0.01)
+      setAXPosition(session.axElement, position: CGPoint(x: hideX, y: axPos.y))
+      Logger.debug("performUndock: hid peeked \(session.appName) → x=\(hideX)", module: "EdgeDock")
+    }
+
+    cancelPeekAnimation()
+    session.unsnap()
+    restoreWindowToVisible(session: session)
+    sessions.removeValue(forKey: key)
+    updateOverlayForEdge(session.edge)
+    savePersistence()
+    NSRunningApplication(processIdentifier: session.pid)?.activate()
+    Logger.info("Undocked: \(session.appName) (\(session.windowID))", module: "EdgeDock")
+  }
+
+  private func restoreWindowToVisible(session: EdgeDockSession) {
+    // 1. Restore alpha
+    showWindow(axElement: session.axElement, windowID: session.windowID)
+
+    // 2. Restore size
+    setAXSize(session.axElement, size: session.savedFrame.size)
+
+    // 3. Determine restore target:
+    //    - Prefer preDockFrame (position before drag) if available
+    //    - Otherwise center the window on the associated screen
+    let targetFrame: NSRect
+    if let preDock = session.preDockFrame, preDock.width > 0, preDock.height > 0 {
+      targetFrame = preDock
+      Logger.debug("Restoring to pre-dock position: \(preDock)", module: "EdgeDock")
+    } else {
+      // Center on the screen where the window was docked
+      let screen = NSScreen.screens.first { $0.localizedName == session.screenID } ?? NSScreen.main!
+      let sf = screen.visibleFrame
+      let w = session.savedFrame.width
+      let h = session.savedFrame.height
+      let cx = sf.midX - w / 2
+      let cy = sf.midY - h / 2
+      targetFrame = NSRect(x: cx, y: cy, width: w, height: h)
+      Logger.debug("Restoring to screen center: \(targetFrame)", module: "EdgeDock")
+    }
+
+    // 4. Start from off-screen, animate to target position
+    let restoreScreen = screenForSession(session)
+    let axTarget = nsscreenToAXPosition(targetFrame.origin, windowSize: targetFrame.size)
+    let startX = slideStartX(edge: session.edge, windowWidth: session.savedFrame.width, screen: restoreScreen)
+
+    setAXPosition(session.axElement, position: CGPoint(x: startX, y: axTarget.y))
+
+    animateSmoothX(from: startX, to: axTarget.x, y: axTarget.y,
+                   axElement: session.axElement, windowID: nil,
+                   alphaFrom: 1.0, alphaTo: 1.0,
+                   duration: 0.4, easeOut: true)
+
+    // Raise window to front so it's always on top after undock
+    AXUIElementPerformAction(session.axElement, kAXRaiseAction as CFString)
+
+    Logger.info("Restoring \(session.appName) x: \(startX) → \(axTarget.x)", module: "EdgeDock")
+  }
+
+  // MARK: - Peek
+
+  /// Resolve the NSScreen associated with a session's screenID
+  private func screenForSession(_ session: EdgeDockSession) -> NSScreen {
+    return NSScreen.screens.first { $0.localizedName == session.screenID } ?? NSScreen.main!
+  }
+
+  private func peekWindow(key: String) {
+    guard let session = sessions[key] else { return }
+
+    // Instantly hide any previously peeked window (no animation — must not coexist)
+    if let prevKey = peekedSessionID, prevKey != key,
+       let prevSession = sessions[prevKey], prevSession.isPeeking {
+      prevSession.isPeeking = false
+      let cid = CGSMainConnectionID()
+      _ = CGSSetWindowAlpha(cid, CInt(prevSession.windowID), 0.01)
+      let prevScreen = screenForSession(prevSession)
+      let prevHideX = visualHiddenX(edge: prevSession.edge, windowWidth: prevSession.savedFrame.width, screen: prevScreen)
+      let prevAxY = nsscreenToAXPosition(prevSession.savedFrame.origin, windowSize: prevSession.savedFrame.size).y
+      setAXPosition(prevSession.axElement, position: CGPoint(x: prevHideX, y: prevAxY))
+      Logger.debug("Instant hide previous peek: \(prevSession.appName)", module: "EdgeDock")
+    }
+
+    cancelPeekAnimation()
+
+    session.isPeeking = true
+    peekedSessionID = key
+
+    showWindow(axElement: session.axElement, windowID: session.windowID)
+    setAXSize(session.axElement, size: session.savedFrame.size)
+
+    let screen = screenForSession(session)
+    let axSavedPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
+    let startX = slideStartX(edge: session.edge, windowWidth: session.savedFrame.width, screen: screen)
+    setAXPosition(session.axElement, position: CGPoint(x: startX, y: axSavedPos.y))
+
+    // Peek: fully visible, flush against the session's screen edge (not global edge)
+    let screenFrame = screen.frame
+    let peekX: CGFloat = (session.edge == "left")
+      ? screenFrame.minX                                    // window's left edge at screen left
+      : (screenFrame.maxX - session.savedFrame.width)       // window's right edge at screen right
+
+    animateSmoothX(from: startX, to: peekX, y: axSavedPos.y,
+                   axElement: session.axElement, windowID: session.windowID,
+                   alphaFrom: 1.0, alphaTo: 1.0,
+                   duration: 0.35, easeOut: true)
+
+    // Raise window to front so it's always on top of other peeked windows
+    NSRunningApplication(processIdentifier: session.pid)?.activate()
+    AXUIElementPerformAction(session.axElement, kAXRaiseAction as CFString)
+
+    showPeekColorBorder(session: session, peekX: peekX, peekY: axSavedPos.y, screen: screen)
+    Logger.debug("Peek: \(session.appName) x: \(startX) → \(peekX) screen=\(screen.localizedName)", module: "EdgeDock")
+  }
+
+  private func unpeekWindow() {
+    guard let key = peekedSessionID, let session = sessions[key] else { return }
+    cancelPeekAnimation()
+    session.isPeeking = false
+
+    let screen = screenForSession(session)
+    let axSavedPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
+    let hideX = visualHiddenX(edge: session.edge, windowWidth: session.savedFrame.width, screen: screen)
+    let currentPos = getAXPosition(session.axElement) ?? CGPoint(x: hideX, y: axSavedPos.y)
+
+    animateSmoothX(from: currentPos.x, to: hideX, y: axSavedPos.y,
+                   axElement: session.axElement, windowID: session.windowID,
+                   alphaFrom: 1.0, alphaTo: 0.01,
+                   duration: 0.3, easeOut: false)
+
+    peekedSessionID = nil
+    Logger.debug("Unpeek: \(session.appName) → x=\(hideX) screen=\(screen.localizedName)", module: "EdgeDock")
+  }
+
+  private func cancelPeekAnimation() {
+    peekAnimationTimer?.invalidate(); peekAnimationTimer = nil
+    peekColorBorder?.orderOut(nil); peekColorBorder = nil
+  }
+
+  private func showPeekColorBorder(session: EdgeDockSession, peekX: CGFloat, peekY: CGFloat, screen: NSScreen) {
+    peekColorBorder?.orderOut(nil)
+    let color = EdgeDockColors.nsColor(at: session.colorIndex)
+    let bw: CGFloat = 3
+    let primaryH = NSScreen.screens.first?.frame.height ?? 1080
+    let nsY = primaryH - peekY - session.savedFrame.height
+
+    let borderFrame: NSRect = (session.edge == "left")
+      ? NSRect(x: peekX - bw, y: nsY, width: bw, height: session.savedFrame.height)
+      : NSRect(x: peekX + session.savedFrame.width, y: nsY, width: bw, height: session.savedFrame.height)
+
+    peekColorBorder = EdgeDockPeekBorder(frame: borderFrame, color: color)
+  }
+
+  // MARK: - Overlay Management
+
+  private func overlay(for edge: String) -> EdgeDockOverlayWindow? {
+    return (edge == "left") ? leftOverlay : rightOverlay
+  }
+
+  func updateOverlayForEdge(_ edge: String) {
+    guard let ov = overlay(for: edge) else { return }
+    let edgeSessions = sessions.values.filter { $0.edge == edge && $0.isSnapped }
+
+    Logger.debug("updateOverlayForEdge(\(edge)): \(edgeSessions.count) snapped sessions, mode=\(ov.currentMode)", module: "EdgeDock")
+
+    if edgeSessions.isEmpty {
+      ov.hideOverlay()
+      stopAutoHideTimer()
+      return
+    }
+
+    let newest = edgeSessions.max { $0.colorIndex < $1.colorIndex }!
+    let screen = NSScreen.screens.first { $0.localizedName == newest.screenID }
+      ?? NSScreen.screens.first { $0.frame.contains(NSPoint(x: newest.savedFrame.midX, y: newest.savedFrame.midY)) }
+      ?? NSScreen.main!
+
+    ov.associatedScreen = screen
+    ov.associatedEdge = edge
+
+    let entries = edgeSessions.map { s in
+      DockedWindowEntry(pid: s.pid, windowID: s.windowID, axElement: s.axElement,
+                        bundleID: s.bundleID, appName: s.appName, windowTitle: s.windowTitle,
+                        savedFrame: s.savedFrame, preDockFrame: s.preDockFrame,
+                        edge: s.edge, screenID: s.screenID,
+                        colorIndex: s.colorIndex)
+    }
+
+    switch ov.currentMode {
+    case .hidden, .bar:
+      ov.showDockAnimation(entries: entries, edge: edge, screen: screen)
+    case .lineStrip:
+      ov.showLineStrip(entries: entries, edge: edge, screen: screen)
+    }
+
+    ov.orderFrontRegardless()
+    ensureOtherOverlayVisible(currentEdge: edge)
+    startAutoHideTimer()
+    Logger.debug("updateOverlayForEdge: overlay shown, mode=\(ov.currentMode)", module: "EdgeDock")
+  }
+
+  private func ensureOtherOverlayVisible(currentEdge: String) {
+    if currentEdge == "right", let left = leftOverlay, left.isOverlayVisible { left.orderFrontRegardless() }
+    else if currentEdge == "left", let right = rightOverlay, right.isOverlayVisible { right.orderFrontRegardless() }
+  }
+
+  // MARK: - Overlay Callbacks
+
+  private func bindOverlayCallbacks() {
+    leftOverlay?.onBarClicked = { [weak self] in self?.handleBarClicked(edge: "left") }
+    rightOverlay?.onBarClicked = { [weak self] in self?.handleBarClicked(edge: "right") }
+    leftOverlay?.onLineHover = { [weak self] e in self?.handleLineHover(entry: e) }
+    rightOverlay?.onLineHover = { [weak self] e in self?.handleLineHover(entry: e) }
+    leftOverlay?.onLineUnhover = { [weak self] in self?.handleLineUnhover() }
+    rightOverlay?.onLineUnhover = { [weak self] in self?.handleLineUnhover() }
+    leftOverlay?.onLineClicked = { [weak self] e in self?.handleLineClicked(entry: e) }
+    rightOverlay?.onLineClicked = { [weak self] e in self?.handleLineClicked(entry: e) }
+  }
+
+  private func handleBarClicked(edge: String) {
+    guard let ov = overlay(for: edge) else { return }
+    let edgeSessions = sessions.values.filter { $0.edge == edge && $0.isSnapped }
+    guard !edgeSessions.isEmpty else { return }
+
+    let entries = edgeSessions.map { s in
+      DockedWindowEntry(pid: s.pid, windowID: s.windowID, axElement: s.axElement,
+                        bundleID: s.bundleID, appName: s.appName, windowTitle: s.windowTitle,
+                        savedFrame: s.savedFrame, preDockFrame: s.preDockFrame,
+                        edge: s.edge, screenID: s.screenID,
+                        colorIndex: s.colorIndex)
+    }
+
+    Logger.info("Bar clicked: \(edge) edge, \(entries.count) entries", module: "EdgeDock")
+    ov.hideBar()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+      guard let self = self, let screen = ov.associatedScreen else { return }
+      ov.showLineStrip(entries: entries, edge: edge, screen: screen)
+      self.startAutoHideTimer()
+    }
+  }
+
+  private func handleLineHover(entry: DockedWindowEntry) {
+    stopAutoHideTimer()
+    let key = "\(entry.pid)_\(entry.windowID)"
+    // Stop the PREVIOUS peeked session's leave timer (not the new entry's),
+    // because handleLineUnhover started the timer on the old session
+    if let prevKey = peekedSessionID, prevKey != key {
+      sessions[prevKey]?.stopPeekLeaveTimer()
+    }
+    peekWindow(key: key)
+  }
+
+  private func handleLineUnhover() {
+    guard let key = peekedSessionID, let session = sessions[key] else { return }
+    session.startPeekLeaveTimer { [weak self] in
+      self?.unpeekWindow()
+      // Only start auto-hide timer when mouse has left the overlay entirely
+      let mouseLoc = NSEvent.mouseLocation
+      let stillOverLeft = self?.leftOverlay?.frame.contains(mouseLoc) ?? false
+      let stillOverRight = self?.rightOverlay?.frame.contains(mouseLoc) ?? false
+      if !stillOverLeft && !stillOverRight {
+        self?.startAutoHideTimer()
+      }
+    }
+  }
+
+  private func handleLineClicked(entry: DockedWindowEntry) {
+    let key = "\(entry.pid)_\(entry.windowID)"
+    Logger.info("Line clicked: \(entry.appName) key=\(key)", module: "EdgeDock")
+    unpeekWindow()
+    performUndock(key: key)
+  }
+
+  // MARK: - Auto-Hide Timer (2s)
+
+  private func startAutoHideTimer() {
+    stopAutoHideTimer()
+    autoHideTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: false) { [weak self] _ in
+      self?.collapseAllOverlays()
+    }
+  }
+  private func stopAutoHideTimer() { autoHideTimer?.invalidate(); autoHideTimer = nil }
+  private func collapseAllOverlays() {
+    if leftOverlay?.currentMode == .lineStrip { leftOverlay?.collapseToBar() }
+    if rightOverlay?.currentMode == .lineStrip { rightOverlay?.collapseToBar() }
+  }
+
+  // MARK: - Smooth Easing Animation
+
+  private func animateSmoothX(from startX: CGFloat, to endX: CGFloat, y: CGFloat,
+                              axElement: AXUIElement, windowID: CGWindowID?,
+                              alphaFrom: Float, alphaTo: Float,
+                              duration: TimeInterval, easeOut: Bool,
+                              completion: (() -> Void)? = nil) {
+    let fps: CGFloat = 60
+    let totalFrames = max(Int(duration * Double(fps)), 1)
+    var frame = 0
+    let cid = windowID != nil ? CGSMainConnectionID() : 0
+
+    let timer = Timer(timeInterval: 1.0 / Double(fps), repeats: true) { t in
+      frame += 1
+      let rawProgress = min(CGFloat(frame) / CGFloat(totalFrames), 1.0)
+      // Cubic ease-out: fast start, smooth deceleration
+      // Cubic ease-in: smooth acceleration, fast end
+      let easedProgress: CGFloat = easeOut
+        ? (1.0 - pow(1.0 - rawProgress, 3))
+        : (rawProgress * rawProgress * rawProgress)
+      let x = startX + (endX - startX) * easedProgress
+      self.setAXPosition(axElement, position: CGPoint(x: x, y: y))
+      if windowID != nil {
+        let alpha = alphaFrom + (alphaTo - alphaFrom) * Float(easedProgress)
+        _ = CGSSetWindowAlpha(cid, CInt(windowID!), alpha)
+      }
+      if frame >= totalFrames {
+        t.invalidate()
+        self.setAXPosition(axElement, position: CGPoint(x: endX, y: y))
+        if windowID != nil { _ = CGSSetWindowAlpha(cid, CInt(windowID!), alphaTo) }
+        completion?()
+      }
+    }
+    RunLoop.main.add(timer, forMode: .common)
+    peekAnimationTimer = timer
+  }
+
+  // MARK: - Spring Animation (X-axis)
+
+  private func animateSpringX(from startX: CGFloat, to endX: CGFloat, y: CGFloat,
+                              axElement: AXUIElement, duration: TimeInterval,
+                              damping: CGFloat, stiffness: CGFloat,
+                              completion: (() -> Void)? = nil) {
+    let fps: CGFloat = 60; let dt: CGFloat = 1.0 / fps
+    let totalFrames = Int(duration * Double(fps))
+    var position = startX; var velocity: CGFloat = 0; var frame = 0
+
+    let timer = Timer(timeInterval: 1.0 / Double(fps), repeats: true) { t in
+      frame += 1
+      let displacement = position - endX
+      velocity += (-stiffness * displacement - damping * velocity) * dt
+      position += velocity * dt
+      self.setAXPosition(axElement, position: CGPoint(x: position, y: y))
+      if frame >= totalFrames {
+        t.invalidate()
+        self.setAXPosition(axElement, position: CGPoint(x: endX, y: y))
+        completion?()
+      }
+    }
+    RunLoop.main.add(timer, forMode: .common)
+  }
+
+  private func animateSpringWithAlpha(from startX: CGFloat, to endX: CGFloat, y: CGFloat,
+                                      axElement: AXUIElement, windowID: CGWindowID,
+                                      alphaFrom: Float, alphaTo: Float,
+                                      duration: TimeInterval, damping: CGFloat, stiffness: CGFloat,
+                                      completion: (() -> Void)? = nil) {
+    let fps: CGFloat = 60; let dt: CGFloat = 1.0 / fps
+    let totalFrames = Int(duration * Double(fps))
+    var position = startX; var velocity: CGFloat = 0; var frame = 0
+    let cid = CGSMainConnectionID()
+
+    let timer = Timer(timeInterval: 1.0 / Double(fps), repeats: true) { t in
+      frame += 1
+      let progress = CGFloat(frame) / CGFloat(totalFrames)
+      let displacement = position - endX
+      velocity += (-stiffness * displacement - damping * velocity) * dt
+      position += velocity * dt
+      self.setAXPosition(axElement, position: CGPoint(x: position, y: y))
+      _ = CGSSetWindowAlpha(cid, CInt(windowID), alphaFrom + (alphaTo - alphaFrom) * Float(progress))
+      if frame >= totalFrames {
+        t.invalidate()
+        self.setAXPosition(axElement, position: CGPoint(x: endX, y: y))
+        _ = CGSSetWindowAlpha(cid, CInt(windowID), alphaTo)
+        completion?()
+      }
+    }
+    RunLoop.main.add(timer, forMode: .common)
+    peekAnimationTimer = timer
+  }
+
+  // MARK: - Persistence
+
+  private func savePersistence() {
+    let entries = sessions.values.filter { $0.isSnapped }.map { s in
+      PersistedSession(pid: s.pid, windowID: s.windowID, bundleID: s.bundleID,
+                       appName: s.appName, windowTitle: s.windowTitle,
+                       savedFrameX: s.savedFrame.origin.x, savedFrameY: s.savedFrame.origin.y,
+                       savedFrameW: s.savedFrame.width, savedFrameH: s.savedFrame.height,
+                       edge: s.edge, screenID: s.screenID, colorIndex: s.colorIndex)
+    }
+    if let data = try? JSONEncoder().encode(entries) {
+      UserDefaults.standard.set(data, forKey: persistenceKey)
+    }
+  }
+
+  private func recoverPersistedSessions() {
+    guard let data = UserDefaults.standard.data(forKey: persistenceKey),
+          let entries = try? JSONDecoder().decode([PersistedSession].self, from: data) else { return }
+
+    for entry in entries {
+      guard NSRunningApplication(processIdentifier: entry.pid) != nil else { continue }
+      let axApp = AXUIElementCreateApplication(entry.pid)
+      var ref: AnyObject?
+      guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &ref) == .success,
+            let axWindows = ref as? [AXUIElement], !axWindows.isEmpty else { continue }
+
+      let savedFrame = NSRect(x: entry.savedFrameX, y: entry.savedFrameY,
+                              width: entry.savedFrameW, height: entry.savedFrameH)
+      let screen = NSScreen.screens.first { $0.localizedName == entry.screenID } ?? NSScreen.main!
+      let screenInfo = ScreenInfo(screenID: entry.screenID, frame: screen.frame,
+                                  visibleFrame: screen.visibleFrame,
+                                  isPrimary: screen == NSScreen.screens.first)
+
+      let session = EdgeDockSession(
+        pid: entry.pid, windowID: entry.windowID, axElement: axWindows[0],
+        bundleID: entry.bundleID, appName: entry.appName, windowTitle: entry.windowTitle,
+        savedFrame: savedFrame, preDockFrame: nil,
+        edge: entry.edge, screenID: entry.screenID,
+        screenInfo: screenInfo, colorIndex: entry.colorIndex
+      )
+      sessions[session.id] = session
+
+      // Re-hide using SideBar approach
+      let axPos = nsscreenToAXPosition(savedFrame.origin, windowSize: savedFrame.size)
+      hideWindow(axElement: axWindows[0], windowID: entry.windowID,
+                 edge: entry.edge, windowWidth: savedFrame.width, axY: axPos.y, screen: screen)
+      session.snap()
+      Logger.info("Recovered: \(entry.appName) → \(entry.edge) edge", module: "EdgeDock")
+    }
+
+    let edges = Set(sessions.values.filter { $0.isSnapped }.map { $0.edge })
+    for edge in edges { updateOverlayForEdge(edge) }
+  }
+
+  // MARK: - AX Utilities
+
+  private func identifyWindow(at cgLocation: CGPoint) -> IdentifiedWindow? {
+    guard let windowList = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else {
+      return nil
+    }
+    for w in windowList {
+      guard let pid = CGWindowHelpers.parsePID(from: w),
+            let windowID = CGWindowHelpers.parseWindowID(from: w),
+            let cgBounds = CGWindowHelpers.parseBounds(from: w) else { continue }
+      if cgBounds.contains(cgLocation) {
+        let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "?"
+        let appName = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "Unknown"
+        let title = w[kCGWindowName as String] as? String ?? ""
+
+        let axApp = AXUIElementCreateApplication(pid)
+        var ref: AnyObject?
+        guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &ref) == .success,
+              let axWindows = ref as? [AXUIElement], !axWindows.isEmpty else {
+          continue
+        }
+        let appKitPos = CGWindowHelpers.cgToFlipped(cgBounds.origin)
+        let tol: CGFloat = 10
+        if let match = axWindows.first(where: { axw in
+          var pos = CGPoint.zero; var posRef: AnyObject?
+          AXUIElementCopyAttributeValue(axw, kAXPositionAttribute as CFString, &posRef)
+          if let v = posRef { AXValueGetValue(v as! AXValue, .cgPoint, &pos) }
+          var size = CGSize.zero; var sizeRef: AnyObject?
+          AXUIElementCopyAttributeValue(axw, kAXSizeAttribute as CFString, &sizeRef)
+          if let v = sizeRef { AXValueGetValue(v as! AXValue, .cgSize, &size) }
+          return abs(pos.x - appKitPos.x) < tol && abs(pos.y - appKitPos.y) < tol &&
+                 abs(size.width - cgBounds.width) < tol && abs(size.height - cgBounds.height) < tol
+        }) {
+          if !isResizable(match) { continue }
+          return IdentifiedWindow(pid: pid, windowID: windowID, axElement: match, bundleID: bundleID, appName: appName, windowTitle: title)
+        }
+        if !isResizable(axWindows[0]) { continue }
+        return IdentifiedWindow(pid: pid, windowID: windowID, axElement: axWindows[0], bundleID: bundleID, appName: appName, windowTitle: title)
+      }
+    }
+    return nil
+  }
+
+  private func isInTitleBar(mouseCG: CGPoint, windowID: CGWindowID) -> Bool {
+    guard let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return true }
+    for w in list {
+      guard let wid = CGWindowHelpers.parseWindowID(from: w), wid == windowID,
+            let cgBounds = CGWindowHelpers.parseBounds(from: w) else { continue }
+      let appKitBounds = CGWindowHelpers.cgRectToFlipped(cgBounds)
+      let mouseAppKit = CGWindowHelpers.cgToFlipped(mouseCG)
+      let windowTop = appKitBounds.maxY
+      let inH = mouseAppKit.x >= appKitBounds.minX && mouseAppKit.x <= appKitBounds.maxX
+      let inV = mouseAppKit.y >= (windowTop - titleBarHeight) && mouseAppKit.y <= windowTop + 10
+      return inH && inV
+    }
+    return true
+  }
+
+  private func isResizable(_ ax: AXUIElement) -> Bool {
+    var s: DarwinBoolean = false
+    AXUIElementIsAttributeSettable(ax, kAXSizeAttribute as CFString, &s)
+    return s.boolValue
+  }
+
+  func getAXPosition(_ ax: AXUIElement) -> CGPoint? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(ax, kAXPositionAttribute as CFString, &value) == .success, let v = value else { return nil }
+    var p = CGPoint.zero; AXValueGetValue(v as! AXValue, .cgPoint, &p); return p
+  }
+
+  func getAXSize(_ ax: AXUIElement) -> CGSize? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(ax, kAXSizeAttribute as CFString, &value) == .success, let v = value else { return nil }
+    var s = CGSize.zero; AXValueGetValue(v as! AXValue, .cgSize, &s); return s
+  }
+
+  func setAXPosition(_ ax: AXUIElement, position: CGPoint) {
+    var pos = position
+    if let value = AXValueCreate(.cgPoint, &pos) { AXUIElementSetAttributeValue(ax, kAXPositionAttribute as CFString, value) }
+  }
+
+  func setAXSize(_ ax: AXUIElement, size: CGSize) {
+    var sz = size
+    if let value = AXValueCreate(.cgSize, &sz) { AXUIElementSetAttributeValue(ax, kAXSizeAttribute as CFString, value) }
+  }
+
+  // MARK: - Coordinate Conversion
+
+  private func axToNSScreenPosition(_ axPos: CGPoint, windowSize: CGSize) -> CGPoint {
+    guard let ps = NSScreen.screens.first else { return axPos }
+    return CGPoint(x: axPos.x, y: ps.frame.height - axPos.y - windowSize.height)
+  }
+
+  private func nsscreenToAXPosition(_ nsPos: CGPoint, windowSize: CGSize) -> CGPoint {
+    guard let ps = NSScreen.screens.first else { return nsPos }
+    return CGPoint(x: nsPos.x, y: ps.frame.height - nsPos.y - windowSize.height)
+  }
+
+  private func getCGWindowBounds(windowID: CGWindowID) -> CGRect? {
+    guard let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return nil }
+    for w in list { if let id = CGWindowHelpers.parseWindowID(from: w), id == windowID { return CGWindowHelpers.parseBounds(from: w) } }
+    return nil
+  }
+}

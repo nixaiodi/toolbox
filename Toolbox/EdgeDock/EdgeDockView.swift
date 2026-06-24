@@ -1,0 +1,461 @@
+// Copyright 2026 Toolbox. All rights reserved.
+//
+// EdgeDockView.swift
+// EdgeDock overlay window and all visual components
+//
+// Overlay is 40px wide to ensure macOS delivers mouse events reliably.
+// Frosted bar is 8px wide (expands to 12px on hover).
+// Line strip uses 50px wide container inside the 40px overlay (clips are fine,
+// the clickable bar portion is within 40px).
+
+import AppKit
+import CoreGraphics
+
+// MARK: - Color Palette
+
+enum EdgeDockColors {
+  static let lineColors: [(r: CGFloat, g: CGFloat, b: CGFloat)] = [
+    (0x42/255, 0x85/255, 0xF4/255),  // blue
+    (0x5A/255, 0xC8/255, 0xFA/255),  // cyan
+    (0xF2/255, 0x4E/255, 0x1E/255),  // orange
+    (0x4C/255, 0xD9/255, 0x64/255),  // green
+    (0xF5/255, 0x9E/255, 0x1F/255),  // amber
+    (0xB3/255, 0x54/255, 0xF2/255),  // purple
+  ]
+  static func nsColor(at index: Int) -> NSColor {
+    let c = lineColors[index % lineColors.count]
+    return NSColor(calibratedRed: c.r, green: c.g, blue: c.b, alpha: 1.0)
+  }
+}
+
+// MARK: - Docked Window Entry
+
+struct DockedWindowEntry {
+  let pid: pid_t
+  let windowID: CGWindowID
+  let axElement: AXUIElement
+  let bundleID: String
+  let appName: String
+  let windowTitle: String
+  let savedFrame: NSRect
+  let preDockFrame: NSRect?
+  let edge: String
+  let screenID: String
+  let colorIndex: Int
+}
+
+// MARK: - EdgeDockOverlayWindow
+
+class EdgeDockOverlayWindow: NSWindow {
+
+  enum Mode { case hidden, bar, lineStrip }
+
+  var currentMode: Mode = .hidden
+  var associatedScreen: NSScreen?
+  var associatedEdge: String = "left"
+
+  var onBarClicked: (() -> Void)?
+  var onLineHover: ((DockedWindowEntry) -> Void)?
+  var onLineUnhover: (() -> Void)?
+  var onLineClicked: ((DockedWindowEntry) -> Void)?
+
+  // Internal
+  private let barLayer = CALayer()
+  private let dockLineLayer = CALayer()
+  private var stripView: NSView?
+  private var lineViews: [EdgeDockLineView] = []
+  private var hoveredLineIndex: Int?
+
+  static let overlayWidth: CGFloat = 40
+
+  var isOverlayVisible: Bool { currentMode != .hidden }
+
+  // Tracking areas for hover detection
+  private var lineTrackingAreas: [NSTrackingArea] = []
+
+  // MARK: - Init
+
+  init(edge: String) {
+    let w = EdgeDockOverlayWindow.overlayWidth
+    super.init(contentRect: NSRect(x: 0, y: 0, width: w, height: 100),
+               styleMask: .borderless, backing: .buffered, defer: false)
+
+    associatedEdge = edge
+    isOpaque = false
+    backgroundColor = NSColor.black.withAlphaComponent(0.001) // ensures mouse delivery
+    hasShadow = false
+    level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 5)
+    isMovableByWindowBackground = false
+    collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+    ignoresMouseEvents = false
+    acceptsMouseMovedEvents = true
+
+    let cv = NSView(frame: NSRect(x: 0, y: 0, width: w, height: 100))
+    cv.wantsLayer = true
+    cv.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.001).cgColor
+    self.contentView = cv
+
+    cv.layer?.addSublayer(dockLineLayer)
+    dockLineLayer.isHidden = true
+
+    cv.layer?.addSublayer(barLayer)
+    barLayer.isHidden = true
+
+    orderOut(nil)
+  }
+
+  // MARK: - Position
+
+  func positionOnScreen(_ screen: NSScreen, edge: String) {
+    let f = screen.frame
+    let w = EdgeDockOverlayWindow.overlayWidth
+    let x = (edge == "left") ? f.minX : (f.maxX - w)
+    setFrame(NSRect(x: x, y: f.minY, width: w, height: f.height), display: true)
+  }
+
+  // MARK: - Dock Animation (colored lines → frosted bar)
+
+  func showDockAnimation(entries: [DockedWindowEntry], edge: String, screen: NSScreen) {
+    associatedEdge = edge
+    associatedScreen = screen
+    positionOnScreen(screen, edge: edge)
+
+    Logger.debug("showDockAnimation: edge=\(edge) entries=\(entries.count)", module: "EdgeDockUI")
+
+    // Phase 1: thin colored gradient line (3px, 0.35s)
+    currentMode = .bar // set early so click during animation doesn't break
+    barLayer.isHidden = false
+    dockLineLayer.isHidden = false
+
+    let h = frame.height
+    let barH: CGFloat = 80
+    let isLeft = (edge == "left")
+    let barY = (h - barH) / 2
+
+    let lineX: CGFloat = isLeft ? 0 : (frame.width - 3)
+    dockLineLayer.frame = CGRect(x: lineX, y: barY, width: 3, height: barH)
+    dockLineLayer.cornerRadius = 1.5
+    dockLineLayer.backgroundColor = NSColor.white.withAlphaComponent(0.5).cgColor
+    dockLineLayer.shadowColor = EdgeDockColors.nsColor(at: entries.first?.colorIndex ?? 0).withAlphaComponent(0.4).cgColor
+    dockLineLayer.shadowOffset = .zero; dockLineLayer.shadowRadius = 10; dockLineLayer.shadowOpacity = 1.0
+    dockLineLayer.opacity = 0
+
+    CATransaction.begin(); CATransaction.setAnimationDuration(0.3)
+    dockLineLayer.opacity = 1
+    CATransaction.commit()
+
+    orderFrontRegardless()
+
+    // Phase 2: morph to frosted bar (after 0.35s)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+      guard let self = self else { return }
+      CATransaction.begin()
+      CATransaction.setAnimationDuration(0.4)
+      CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
+      self.dockLineLayer.opacity = 0
+      self.setupBarLayer(edge: edge)
+      CATransaction.commit()
+
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+        self?.dockLineLayer.isHidden = true
+        Logger.debug("showDockAnimation: frosted bar ready", module: "EdgeDockUI")
+      }
+    }
+  }
+
+  private func setupBarLayer(edge: String) {
+    let h = frame.height
+    let barH: CGFloat = 140
+    let barY = (h - barH) / 2
+    let isLeft = (edge == "left")
+
+    barLayer.isHidden = false
+    barLayer.frame = CGRect(x: isLeft ? 0 : (frame.width - 8), y: barY, width: 8, height: barH)
+    barLayer.backgroundColor = NSColor(calibratedRed: 28/255, green: 28/255, blue: 32/255, alpha: 0.72).cgColor
+    barLayer.cornerRadius = 3
+    barLayer.borderWidth = 0.5
+    barLayer.borderColor = NSColor.white.withAlphaComponent(0.1).cgColor
+    barLayer.maskedCorners = isLeft
+      ? [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+      : [.layerMinXMinYCorner, .layerMinXMaxYCorner]
+    barLayer.opacity = 1
+    currentMode = .bar
+  }
+
+  func showBar(edge: String) {
+    setupBarLayer(edge: edge)
+    stripView?.isHidden = true
+    orderFrontRegardless()
+  }
+
+  func hideBar() {
+    CATransaction.begin(); CATransaction.setAnimationDuration(0.25)
+    barLayer.opacity = 0
+    CATransaction.commit()
+  }
+
+  // MARK: - Line Strip
+
+  func showLineStrip(entries: [DockedWindowEntry], edge: String, screen: NSScreen) {
+    associatedEdge = edge
+    associatedScreen = screen
+    positionOnScreen(screen, edge: edge)
+    orderFrontRegardless()
+
+    cleanupHoverTracking()
+    stripView?.removeFromSuperview()
+    lineViews.removeAll()
+
+    guard let cv = self.contentView else { return }
+    let stripContainer = NSView()
+    stripContainer.wantsLayer = true
+
+    let lineHeight: CGFloat = 58; let lineGap: CGFloat = 4
+    let totalH = CGFloat(entries.count) * lineHeight + CGFloat(max(0, entries.count - 1)) * lineGap
+
+    for (i, entry) in entries.enumerated() {
+      let lv = EdgeDockLineView(entry: entry, edge: edge, color: EdgeDockColors.nsColor(at: entry.colorIndex))
+      let yPos = totalH - CGFloat(i + 1) * lineHeight - CGFloat(i) * lineGap
+      lv.frame = NSRect(x: 0, y: yPos, width: 40, height: lineHeight)
+      stripContainer.addSubview(lv)
+      lineViews.append(lv)
+
+      // Add NSTrackingArea to each line view for reliable hover detection
+      let ta = NSTrackingArea(
+        rect: lv.bounds,
+        options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+        owner: self,
+        userInfo: ["lineIndex": i]
+      )
+      lv.addTrackingArea(ta)
+      lineTrackingAreas.append(ta)
+    }
+
+    let h = frame.height
+    let stripY = (h - totalH) / 2
+    stripContainer.frame = NSRect(x: 0, y: stripY, width: 40, height: totalH)
+    stripContainer.alphaValue = 0
+    cv.addSubview(stripContainer)
+    self.stripView = stripContainer
+
+    // Add full-window tracking area for mouseMoved fallback
+    let windowTA = NSTrackingArea(
+      rect: .zero,
+      options: [.mouseMoved, .activeAlways, .inVisibleRect],
+      owner: self,
+      userInfo: nil
+    )
+    cv.addTrackingArea(windowTA)
+    lineTrackingAreas.append(windowTA)
+
+    barLayer.isHidden = true
+    NSAnimationContext.runAnimationGroup { ctx in
+      ctx.duration = 0.25
+      stripContainer.animator().alphaValue = 1
+    }
+
+    currentMode = .lineStrip
+    Logger.debug("showLineStrip: \(entries.count) lines, edge=\(edge), trackingAreas=\(lineTrackingAreas.count)", module: "EdgeDockUI")
+  }
+
+  func collapseToBar() {
+    guard currentMode == .lineStrip else { return }
+    cleanupHoverTracking()
+    if let sv = stripView {
+      NSAnimationContext.runAnimationGroup({ ctx in ctx.duration = 0.25; sv.animator().alphaValue = 0 },
+        completionHandler: { [weak self] in
+          sv.removeFromSuperview(); self?.stripView = nil; self?.lineViews.removeAll()
+          if let edge = self?.associatedEdge { self?.showBar(edge: edge) }
+        })
+    }
+  }
+
+  func hideOverlay() {
+    cleanupHoverTracking()
+    currentMode = .hidden
+    barLayer.isHidden = true; dockLineLayer.isHidden = true
+    stripView?.removeFromSuperview(); stripView = nil; lineViews.removeAll()
+    orderOut(nil)
+  }
+
+  // MARK: - Mouse Events
+
+  override func mouseDown(with event: NSEvent) {
+    let screenPoint = event.locationInWindow
+    guard let cv = self.contentView else { return }
+    let localPoint = cv.convert(screenPoint, from: nil)
+
+    Logger.debug("Overlay mouseDown: local=\(localPoint) mode=\(currentMode) lines=\(lineViews.count)", module: "EdgeDockUI")
+
+    // Check line items first
+    for lineView in lineViews {
+      let lineLocal = lineView.convert(localPoint, from: cv)
+      if lineView.bounds.contains(lineLocal) {
+        Logger.debug("Overlay: line clicked app=\(lineView.entry.appName)", module: "EdgeDockUI")
+        onLineClicked?(lineView.entry)
+        return
+      }
+    }
+
+    // In bar mode: only trigger when click is precisely on the frosted bar
+    if currentMode == .bar {
+      let barRect = barLayer.frame
+      if barRect.contains(localPoint) {
+        Logger.debug("Overlay: bar clicked", module: "EdgeDockUI")
+        onBarClicked?()
+      }
+      return
+    }
+  }
+
+  override func mouseEntered(with event: NSEvent) {
+    guard currentMode == .lineStrip,
+          let idx = event.trackingArea?.userInfo?["lineIndex"] as? Int,
+          idx < lineViews.count else { return }
+    Logger.debug("mouseEntered: line[\(idx)] app=\(lineViews[idx].entry.appName)", module: "EdgeDockUI")
+    updateHoveredLine(index: idx)
+  }
+
+  override func mouseExited(with event: NSEvent) {
+    guard currentMode == .lineStrip,
+          let idx = event.trackingArea?.userInfo?["lineIndex"] as? Int else { return }
+    Logger.debug("mouseExited: line[\(idx)]", module: "EdgeDockUI")
+    // Only clear hover if this is the currently hovered line
+    // (prevents race condition when moving between adjacent lines)
+    if hoveredLineIndex == idx {
+      updateHoveredLine(index: nil)
+    }
+  }
+
+  override func mouseMoved(with event: NSEvent) {
+    guard currentMode == .lineStrip, let cv = self.contentView else { return }
+    let localPoint = cv.convert(event.locationInWindow, from: nil)
+    var foundIndex: Int?
+    for (i, lv) in lineViews.enumerated() {
+      if lv.bounds.contains(lv.convert(localPoint, from: cv)) { foundIndex = i; break }
+    }
+    if foundIndex != hoveredLineIndex {
+      updateHoveredLine(index: foundIndex)
+    }
+  }
+
+  // MARK: - Hover Management
+
+  private func updateHoveredLine(index: Int?) {
+    guard index != hoveredLineIndex else { return }
+    if let old = hoveredLineIndex, old < lineViews.count {
+      lineViews[old].setHovered(false)
+    }
+    if let new = index, new < lineViews.count {
+      lineViews[new].setHovered(true)
+      onLineHover?(lineViews[new].entry)
+      Logger.debug("Hover → \(lineViews[new].entry.appName)", module: "EdgeDockUI")
+    } else if hoveredLineIndex != nil {
+      onLineUnhover?()
+      Logger.debug("Hover → none (unhover)", module: "EdgeDockUI")
+    }
+    hoveredLineIndex = index
+  }
+
+  private func cleanupHoverTracking() {
+    // Remove all tracking areas from line views and content view
+    for lv in lineViews {
+      for ta in lv.trackingAreas { lv.removeTrackingArea(ta) }
+    }
+    if let cv = self.contentView {
+      for ta in cv.trackingAreas { cv.removeTrackingArea(ta) }
+    }
+    lineTrackingAreas.removeAll()
+    hoveredLineIndex = nil
+  }
+}
+
+// MARK: - EdgeDockLineView
+
+class EdgeDockLineView: NSView {
+  let entry: DockedWindowEntry
+  let edge: String
+  let color: NSColor
+  private let barLayer = CALayer()
+  private var iconView: NSView?
+  private var labelView: NSTextField?
+  private var isHovered = false
+
+  init(entry: DockedWindowEntry, edge: String, color: NSColor) {
+    self.entry = entry; self.edge = edge; self.color = color
+    super.init(frame: NSRect(x: 0, y: 0, width: 40, height: 58))
+    wantsLayer = true; setupViews()
+  }
+  required init?(coder: NSCoder) { return nil }
+
+  private func setupViews() {
+    let isLeft = (edge == "left")
+    let barW: CGFloat = 8; let barH: CGFloat = 44
+    let barX: CGFloat = isLeft ? 0 : (40 - barW)
+    let barY = (58 - barH) / 2
+
+    barLayer.frame = CGRect(x: barX, y: barY, width: barW, height: barH)
+    barLayer.backgroundColor = color.cgColor; barLayer.cornerRadius = 2
+    barLayer.maskedCorners = isLeft
+      ? [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+      : [.layerMinXMinYCorner, .layerMinXMaxYCorner]
+    layer?.addSublayer(barLayer)
+
+    // Icon
+    let iconSize: CGFloat = 22
+    let iconX: CGFloat = isLeft ? (barW + 2) : (barX - iconSize - 2)
+    let icon = NSView(frame: NSRect(x: iconX, y: (58 - iconSize) / 2, width: iconSize, height: iconSize))
+    icon.wantsLayer = true; icon.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+    icon.layer?.cornerRadius = 5; icon.alphaValue = 0; addSubview(icon); iconView = icon
+    if let app = NSRunningApplication(processIdentifier: entry.pid), let url = app.bundleURL {
+      let iv = NSImageView(frame: NSRect(x: 2, y: 2, width: 18, height: 18))
+      iv.image = NSWorkspace.shared.icon(forFile: url.path)
+      iv.imageScaling = .scaleProportionallyUpOrDown; icon.addSubview(iv)
+    }
+
+    // Label
+    let label = NSTextField(labelWithString: entry.appName)
+    label.font = .systemFont(ofSize: 12, weight: .medium)
+    label.textColor = NSColor.white.withAlphaComponent(0.9)
+    label.backgroundColor = NSColor(calibratedRed: 30/255, green: 30/255, blue: 40/255, alpha: 0.88)
+    label.isBordered = false; label.isEditable = false; label.lineBreakMode = .byClipping
+    label.sizeToFit()
+    let labelX: CGFloat = isLeft ? 30 : -(label.frame.width + 5)
+    label.frame.origin = NSPoint(x: labelX, y: (58 - label.frame.height) / 2)
+    label.wantsLayer = true; label.layer?.cornerRadius = 6
+    label.layer?.borderWidth = 1; label.layer?.borderColor = NSColor.white.withAlphaComponent(0.08).cgColor
+    label.alphaValue = 0; addSubview(label); labelView = label
+  }
+
+  func setHovered(_ hovered: Bool) {
+    guard hovered != isHovered else { return }
+    isHovered = hovered
+    let isLeft = (edge == "left")
+    CATransaction.begin(); CATransaction.setAnimationDuration(0.25)
+    CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
+    if hovered {
+      barLayer.frame = CGRect(x: isLeft ? 0 : (40 - 10), y: (58 - 50) / 2, width: 10, height: 50)
+      barLayer.shadowColor = color.cgColor; barLayer.shadowRadius = 7; barLayer.shadowOpacity = 0.6
+      NSAnimationContext.runAnimationGroup { c in c.duration = 0.2; iconView?.animator().alphaValue = 1; labelView?.animator().alphaValue = 1 }
+    } else {
+      barLayer.frame = CGRect(x: isLeft ? 0 : (40 - 8), y: (58 - 44) / 2, width: 8, height: 44)
+      barLayer.shadowColor = nil; barLayer.shadowRadius = 0; barLayer.shadowOpacity = 0
+      NSAnimationContext.runAnimationGroup { c in c.duration = 0.2; iconView?.animator().alphaValue = 0; labelView?.animator().alphaValue = 0 }
+    }
+    CATransaction.commit()
+  }
+}
+
+// MARK: - Peek Color Border
+
+class EdgeDockPeekBorder: NSWindow {
+  init(frame: NSRect, color: NSColor) {
+    super.init(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+    isOpaque = false; backgroundColor = .clear; hasShadow = false
+    level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)))
+    ignoresMouseEvents = true; collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+    let v = NSView(frame: NSRect(origin: .zero, size: frame.size))
+    v.wantsLayer = true; v.layer?.backgroundColor = color.cgColor; v.layer?.cornerRadius = 1.5
+    contentView = v; orderFrontRegardless()
+  }
+}

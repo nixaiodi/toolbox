@@ -1,0 +1,24 @@
+// Copyright 2026 Toolbox. All rights reserved.
+//
+// AppSettings.swift
+// 工具箱 设置 Key 常量
+//
+// 集中管理 UserDefaults 中使用的 Key 字符串，避免硬编码和拼写错误。
+
+/// 设置 Key 常量枚举，不可实例化
+enum AppSettings {
+  /// Cmd+Q 退出应用开关
+  static let enableCmdQ = "enableCmdQ"
+  /// Cmd+W 关闭窗口开关
+  static let enableCmdW = "enableCmdW"
+  /// 开机自启开关
+  static let autoLaunch = "autoLaunch"
+  /// 暂停功能开关
+  static let isPaused = "isPaused"
+  /// 窗口排列开关
+  static let enableWindowArrangement = "enableWindowArrangement"
+  /// 窗口排列停留时长（秒）
+  static let arrangementHoldDuration = "arrangementHoldDuration"
+  /// 窗口吸附开关
+  static let enableEdgeDock = "enableEdgeDock"
+}

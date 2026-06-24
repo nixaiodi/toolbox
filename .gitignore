@@ -1,0 +1,30 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Build
+*.app/
+*.dmg
+*.zip
+
+# Logs
+*.log
+
+# Config
+.missioncontrolpro/
+.workbuddy/
+
+# Editor
+*.swp
+*.swo
+*~
+
+# Temporary
+tmp/
+temp/
+
+# Misc
+Applications/
+website/
+*.docx

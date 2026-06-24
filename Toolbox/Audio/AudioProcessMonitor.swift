@@ -1,0 +1,408 @@
+// Copyright 2026 Toolbox. All rights reserved.
+//
+// AudioProcessMonitor.swift
+// 基于 CoreAudio Process Object API 的音频进程检测器
+//
+// 使用 kAudioHardwarePropertyProcessObjectList 枚举所有音频进程，
+// 使用 kAudioProcessPropertyPID 获取 PID，
+// 通过 responsibility_get_pid_responsible_for_pid 将 helper 进程映射到主应用。
+
+import Foundation
+import CoreAudio
+import AppKit
+import CoreGraphics
+
+/// 音频进程信息
+struct AudioProcessInfo {
+    let pid: pid_t
+    let audioObjectIDs: [AudioObjectID]
+    let bundleID: String
+    let name: String
+    let icon: NSImage?
+}
+
+/// 音频进程检测器
+class AudioProcessMonitor {
+
+    // MARK: - Types
+
+    typealias ProcessChangeHandler = ([AudioProcessInfo]) -> Void
+
+    // MARK: - Properties
+
+    private var onChange: ProcessChangeHandler?
+    private var propertyListenerInstalled = false
+    private var refreshTask: Task<Void, Never>?
+    private var lastPIDs: Set<pid_t> = []
+
+    /// 系统守护进程/服务 的 bundle ID 前缀或完整 ID（排除）
+    private let excludedPatterns: Set<String> = [
+        "com.apple.controlcenter",
+        "com.apple.loginwindow",
+        "com.apple.corespeech",
+        "com.apple.cloudpaird",
+        "com.apple.mediaremoted",
+        "com.apple.telephonyutilities",
+        "com.apple.mediaanalysisd",
+        "com.apple.cmio.continuitycaptureagent",
+        "com.apple.universalaccessd",
+        "com.apple.audiomxd",
+        "com.apple.accessibility.heard",
+        "com.apple.avconferenced",
+        "com.apple.powerchime",
+        "com.apple.quicklook.quicklookuiservice",
+        "systemsoundserverd",
+    ]
+
+    // MARK: - Public API
+
+    /// 启动监控
+    func start(handler: @escaping ProcessChangeHandler) {
+        self.onChange = handler
+        installPropertyListener()
+        refreshProcesses()
+        Logger.info("AudioProcessMonitor started", module: "AudioMonitor")
+
+        // 每 10 秒定时刷新（安全网，防止漏掉 HAL 通知）
+        refreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                self?.refreshProcesses()
+            }
+        }
+    }
+
+    /// 停止监控
+    func stop() {
+        refreshTask?.cancel()
+        refreshTask = nil
+        removePropertyListener()
+    }
+
+    // MARK: - CoreAudio Property Listener
+
+    private func installPropertyListener() {
+        guard !propertyListenerInstalled else { return }
+
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyProcessObjectList,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+
+        let status = AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &addr,
+            DispatchQueue.main
+        ) { [weak self] _, _ in
+            self?.refreshProcesses()
+        }
+
+        propertyListenerInstalled = (status == noErr)
+    }
+
+    private func removePropertyListener() {
+        guard propertyListenerInstalled else { return }
+
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyProcessObjectList,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+
+        AudioObjectRemovePropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &addr,
+            DispatchQueue.main,
+            { [weak self] _, _ in self?.refreshProcesses() }
+        )
+        propertyListenerInstalled = false
+    }
+
+    // MARK: - Process Enumeration
+
+    /// 刷新音频进程列表
+    func refreshProcesses() {
+        let processInfos = enumerateAudioProcesses()
+        let currentPIDs = Set(processInfos.map { $0.pid })
+        if currentPIDs != lastPIDs {
+            lastPIDs = currentPIDs
+            if !processInfos.isEmpty {
+                let names = processInfos.map { "\($0.name)(\($0.pid))" }.joined(separator: ", ")
+                Logger.info("Audio processes changed: \(processInfos.count) [\(names)]", module: "AudioMonitor")
+            } else {
+                Logger.info("No audio processes", module: "AudioMonitor")
+            }
+        }
+        onChange?(processInfos)
+    }
+
+    /// 枚举当前所有音频进程
+    private func enumerateAudioProcesses() -> [AudioProcessInfo] {
+        // 1. 获取 ProcessObjectList
+        var size: UInt32 = 0
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyProcessObjectList,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+
+        var status = AudioObjectGetPropertyDataSize(
+            AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size
+        )
+        guard status == noErr, size > 0 else { return [] }
+
+        let count = Int(size) / MemoryLayout<AudioObjectID>.size
+        var objectIDs = [AudioObjectID](repeating: 0, count: count)
+        status = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &objectIDs
+        )
+        guard status == noErr else {
+            Logger.warning("ProcessObjectList: GetPropertyData failed (\(status))", module: "AudioMonitor")
+            return []
+        }
+
+        // 2. 按 PID 分组（同一应用可能有多个 AudioObjectID，如 Safari + WebKit helpers）
+        var pidToObjectIDs: [pid_t: [AudioObjectID]] = [:]
+        var pidToBundleID: [pid_t: String] = [:]
+
+        let selfPid = ProcessInfo.processInfo.processIdentifier
+
+        for objID in objectIDs {
+            guard let pid = getProcessPID(objID) else { continue }
+            guard pid != selfPid else { continue }
+
+            let bundleID = getProcessBundleID(objID) ?? ""
+
+            // 排除系统守护进程
+            if isExcluded(bundleID: bundleID, pid: pid) {
+                Logger.info("排除系统进程: bundleID=\(bundleID), pid=\(pid)", module: "AudioMonitor")
+                continue
+            }
+
+            // 解析 helper 进程到主应用
+            let resolvedPid = resolveToParentPID(pid) ?? pid
+            let resolvedBundleID = pidToBundleID[resolvedPid]
+                ?? NSRunningApplication(processIdentifier: resolvedPid)?.bundleIdentifier
+                ?? bundleID
+
+            pidToObjectIDs[resolvedPid, default: []].append(objID)
+            if pidToBundleID[resolvedPid] == nil {
+                pidToBundleID[resolvedPid] = resolvedBundleID
+            }
+        }
+
+        // 3. 构建基础列表：必须是正在运行的 .regular 应用
+        let runningApps = NSWorkspace.shared.runningApplications
+        var pidToApp: [pid_t: NSRunningApplication] = [:]
+        for app in runningApps {
+            if pidToApp[app.processIdentifier] == nil {
+                pidToApp[app.processIdentifier] = app
+            }
+        }
+
+        // 获取当前有可见窗口的应用 PID（用于过滤后台空闲应用）
+        let pidsWithWindows = getOnScreenWindowPIDs()
+
+        // 每个 PID 的原始信息
+        struct RawEntry {
+            let pid: pid_t
+            let audioObjIDs: [AudioObjectID]
+            let app: NSRunningApplication
+            let bundleID: String
+            let name: String
+        }
+
+        var rawEntries: [RawEntry] = []
+
+        for (pid, audioObjIDs) in pidToObjectIDs {
+            guard let app = pidToApp[pid] else {
+                Logger.info("PID \(pid) 无对应 NSRunningApplication，跳过", module: "AudioMonitor")
+                continue
+            }
+            guard app.activationPolicy == .regular else { continue }
+
+            let bundleID = app.bundleIdentifier ?? pidToBundleID[pid] ?? "unknown_\(pid)"
+            let name = app.localizedName ?? "未知应用"
+
+            rawEntries.append(RawEntry(
+                pid: pid,
+                audioObjIDs: audioObjIDs,
+                app: app,
+                bundleID: bundleID,
+                name: name
+            ))
+        }
+
+        // 4. 按 bundleID 去重（同一应用可能有多个音频进程，如企业微信主进程+辅助进程）
+        var bundleIDToEntries: [String: [RawEntry]] = [:]
+        for entry in rawEntries {
+            bundleIDToEntries[entry.bundleID, default: []].append(entry)
+        }
+
+        var result: [AudioProcessInfo] = []
+
+        for (bundleID, entries) in bundleIDToEntries {
+            // 选择主进程：优先选有可见窗口的，其次选 audioObjectIDs 最多的
+            let best = entries.max { a, b in
+                let aHasWindow = pidsWithWindows.contains(a.pid)
+                let bHasWindow = pidsWithWindows.contains(b.pid)
+                if aHasWindow != bHasWindow { return !aHasWindow }  // 有窗口的优先
+                return a.audioObjIDs.count < b.audioObjIDs.count    // objectIDs 多的优先
+            }!
+
+            // 合并所有进程的 AudioObjectIDs
+            let allObjIDs = entries.flatMap { $0.audioObjIDs }
+
+            // 过滤：只显示有可见窗口的应用（排除仅注册音频但未使用的应用）
+            // 例外：如果应用当前是活跃应用（前台），也显示
+            let hasWindow = pidsWithWindows.contains(best.pid)
+            let isActive = best.app.isActive
+            if !hasWindow && !isActive {
+                Logger.info("应用 \(best.name)(\(best.pid)) 无可见窗口且非活跃，过滤", module: "AudioMonitor")
+                continue
+            }
+
+            result.append(AudioProcessInfo(
+                pid: best.pid,
+                audioObjectIDs: allObjIDs,
+                bundleID: bundleID,
+                name: best.name,
+                icon: best.app.icon
+            ))
+        }
+
+        return result.sorted { $0.name < $1.name }
+    }
+
+    // MARK: - CoreAudio Helpers
+
+    /// 获取进程的 PID
+    private func getProcessPID(_ objectID: AudioObjectID) -> pid_t? {
+        var pid: pid_t = 0
+        var size = UInt32(MemoryLayout<pid_t>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyPID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(objectID, &addr, 0, nil, &size, &pid)
+        return status == noErr ? pid : nil
+    }
+
+    /// 获取进程的 Bundle ID
+    private func getProcessBundleID(_ objectID: AudioObjectID) -> String? {
+        var cfStr: CFString?
+        var size = UInt32(MemoryLayout<CFString?>.size)
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyBundleID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(objectID, &addr, 0, nil, &size, &cfStr)
+        guard status == noErr, let s = cfStr else { return nil }
+        return s as String
+    }
+
+    // MARK: - Process Resolution
+
+    /// 解析 helper 进程到其父应用 PID
+    /// 使用 Apple 私有 API responsibility_get_pid_responsible_for_pid
+    private func resolveToParentPID(_ pid: pid_t) -> pid_t? {
+        // 尝试 Apple 私有 API
+        typealias ResponsibilityFunc = @convention(c) (pid_t) -> pid_t
+        if let sym = dlsym(dlopen(nil, RTLD_NOW), "responsibility_get_pid_responsible_for_pid") {
+            let fn = unsafeBitCast(sym, to: ResponsibilityFunc.self)
+            let parentPid = fn(pid)
+            if parentPid > 0 && parentPid != pid {
+                // 确认父进程是一个 .app
+                if let app = NSRunningApplication(processIdentifier: parentPid),
+                   app.bundleURL?.pathExtension == "app" {
+                    return parentPid
+                }
+            }
+        }
+
+        // Fallback: 通过 sysctl 遍历进程树
+        return resolveViaSysctl(pid)
+    }
+
+    /// 通过 sysctl 遍历进程树找到 .app 父进程
+    private func resolveViaSysctl(_ pid: pid_t) -> pid_t? {
+        var currentPid = pid
+        var visited = Set<pid_t>()
+        visited.insert(currentPid)
+
+        for _ in 0..<10 { // 最多向上 10 层
+            var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, currentPid]
+            var info = kinfo_proc()
+            var size = MemoryLayout<kinfo_proc>.size
+
+            guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return nil }
+
+            let ppid = info.kp_eproc.e_ppid
+            guard ppid > 0, !visited.contains(ppid) else { return nil }
+            visited.insert(ppid)
+
+            if let app = NSRunningApplication(processIdentifier: ppid),
+               app.bundleURL?.pathExtension == "app" {
+                return ppid
+            }
+
+            currentPid = ppid
+        }
+
+        return nil
+    }
+
+    // MARK: - Filtering
+
+    /// 获取当前有可见屏幕窗口的应用 PID 集合
+    /// 用于过滤仅注册了音频对象但实际未在使用的应用（如后台微信）
+    private func getOnScreenWindowPIDs() -> Set<pid_t> {
+        guard let windowList = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else {
+            return []
+        }
+
+        var pids = Set<pid_t>()
+        for window in windowList {
+            if let ownerPID = window[kCGWindowOwnerPID as String] as? pid_t {
+                pids.insert(ownerPID)
+            }
+        }
+        return pids
+    }
+
+    /// 判断是否为排除的系统进程
+    private func isExcluded(bundleID: String, pid: pid_t) -> Bool {
+        let lower = bundleID.lowercased()
+        return excludedPatterns.contains(lower) ||
+               lower.hasPrefix("com.apple.") && isAppleSystemService(lower)
+    }
+
+    /// 判断 Apple 系统服务（保守策略：排除已知系统服务，保留 Safari 等用户应用）
+    private func isAppleSystemService(_ bundleID: String) -> Bool {
+        let allowed = [
+            "com.apple.safari",
+            "com.apple.music",
+            "com.apple.podcasts",
+            "com.apple.tvmusic",
+            "com.apple.facetime",
+            "com.apple.messages",
+            "com.apple.zoomwindow",
+        ]
+        // 也允许 WebKit 和 Safari 子进程（Safari 的音频由 WebKit WebContent 产生）
+        let allowedPrefixes = [
+            "com.apple.webkit.",
+            "com.apple.safari.",
+        ]
+        if allowed.contains(bundleID) { return false }
+        for prefix in allowedPrefixes {
+            if bundleID.hasPrefix(prefix) { return false }
+        }
+        return true
+    }
+}

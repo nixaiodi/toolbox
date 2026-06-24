@@ -1,0 +1,407 @@
+import AppKit
+import ApplicationServices
+
+class DockAXInspector {
+
+  struct MCThumbnail {
+    let axElement: AXUIElement
+    let axFrame: CGRect
+    let title: String
+    var resolvedTitle: String?
+    let pid: pid_t?
+    let windowID: CGWindowID?
+
+    /// 标题来源：original=AX树原始标题, resolvedFromOwner=从ownerName解析的
+    /// resolvedFromOwner 的标题不可靠，不应参与 windowName 精确匹配
+    var titleSource: TitleSource = .original
+
+    enum TitleSource {
+      case original          // AX 树中直接获取的标题
+      case resolvedFromOwner // resolveEmptyTitles 从 ownerName 解析的
+    }
+
+    var displayTitle: String {
+      resolvedTitle ?? title
+    }
+  }
+
+  private var cachedThumbnails: [MCThumbnail] = []
+  private var lastCacheTime: Date = .distantPast
+  private let cacheDuration: TimeInterval = 0.08
+  private let lock = NSLock()
+
+  private var dockPID: pid_t? {
+    NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier
+  }
+
+  func isMissionControlActive() -> Bool {
+    guard let pid = dockPID else { return false }
+
+    let dockApp = AXUIElementCreateApplication(pid)
+    let primaryScreen = NSScreen.screens.first?.frame ?? CGRect(x: 0, y: 0, width: 1920, height: 1080)
+    let screenArea = primaryScreen.width * primaryScreen.height
+
+    var largeCount = 0
+    countLargeThumbnails(element: dockApp, screenArea: screenArea, screen: primaryScreen, count: &largeCount, depth: 0)
+    return largeCount >= 2
+  }
+
+  private func countLargeThumbnails(element: AXUIElement, screenArea: CGFloat, screen: CGRect, count: inout Int, depth: Int) {
+    guard depth < 15 else { return }
+
+    if let title = getStringAttribute(element, kAXTitleAttribute), !title.isEmpty,
+       let pos = getPointAttribute(element, kAXPositionAttribute),
+       let size = getSizeAttribute(element, kAXSizeAttribute),
+       size.width > 50, size.height > 50 {
+      let area = size.width * size.height
+      let areaRatio = area / screenArea
+      if areaRatio > 0.003, areaRatio < 0.6 {
+        let frame = CGRect(origin: pos, size: size)
+        if frame.minY < screen.height - 100 {
+          count += 1
+        }
+      }
+    }
+
+    var childrenRef: AnyObject?
+    guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+          let children = childrenRef as? [AXUIElement] else { return }
+
+    for child in children {
+      countLargeThumbnails(element: child, screenArea: screenArea, screen: screen, count: &count, depth: depth + 1)
+      if count >= 2 { return }
+    }
+  }
+
+  func getThumbnailAt(mouseLocation: CGPoint) -> MCThumbnail? {
+    let thumbnails = getCachedThumbnails()
+    guard !thumbnails.isEmpty else { return nil }
+
+    let cgMouse = CGWindowHelpers.flippedPointToCG(mouseLocation)
+    var bestMatch: MCThumbnail?
+    var bestArea: CGFloat = .greatestFiniteMagnitude
+
+    for thumb in thumbnails {
+      let hitFrame = thumb.axFrame.insetBy(dx: -8, dy: -8)
+      if hitFrame.contains(cgMouse) {
+        let area = thumb.axFrame.width * thumb.axFrame.height
+        if area < bestArea {
+          bestArea = area
+          bestMatch = thumb
+        }
+      }
+    }
+
+    if let match = bestMatch {
+      Logger.debug("AX-HIT: cgMouse=\(cgMouse) thumb=\(match.axFrame) title=\(match.title)", module: "DockAX")
+    }
+
+    return bestMatch
+  }
+
+  func matchThumbnailToCGWindow(thumbnail: MCThumbnail) -> (pid: pid_t, windowID: CGWindowID, ownerName: String, windowName: String?, bounds: CGRect)? {
+    guard let windowList = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else {
+      return nil
+    }
+
+    let title = thumbnail.displayTitle
+    let thumbAspect = thumbnail.axFrame.width / max(thumbnail.axFrame.height, 1)
+    Logger.debug("MATCH: axTitle='\(thumbnail.title)' displayTitle='\(title)' aspect=\(String(format: "%.2f", thumbAspect))", module: "DockAX")
+
+    var candidates: [(window: [String: Any], bounds: CGRect, pid: pid_t, ownerName: String, windowID: CGWindowID, windowName: String?)] = []
+    for w in windowList {
+      guard let pid = CGWindowHelpers.parsePID(from: w) else { continue }
+      guard CGWindowHelpers.parseIsOnScreen(from: w) else { continue }
+      guard CGWindowHelpers.parseLayer(from: w) == 0 else { continue }
+      guard let name = CGWindowHelpers.parseOwnerName(from: w) else { continue }
+      if ["Dock", "程序坞", "WindowServer", "Window Server"].contains(name) { continue }
+      guard let bounds = CGWindowHelpers.parseBounds(from: w), bounds.width >= 40, bounds.height >= 40 else { continue }
+      guard let windowID = CGWindowHelpers.parseWindowID(from: w) else { continue }
+      let wName = CGWindowHelpers.parseWindowName(from: w)
+      candidates.append((window: w, bounds: bounds, pid: pid, ownerName: name, windowID: windowID, windowName: wName))
+      Logger.debug("  CAND: owner='\(name)' wName='\(wName ?? "nil")' wid=\(windowID) aspect=\(String(format: "%.2f", bounds.width / max(bounds.height, 1)))", module: "DockAX")
+    }
+
+    // MARK: Helper - 宽高比相似判断
+
+    func hasSimilarAspectRatio(_ c: (window: [String: Any], bounds: CGRect, pid: pid_t, ownerName: String, windowID: CGWindowID, windowName: String?)) -> Bool {
+      let winAspect = c.bounds.width / max(c.bounds.height, 1)
+      return abs(thumbAspect - winAspect) < 0.3
+    }
+
+    // MARK: Helper - 宽高比最优匹配
+
+    func bestAspectMatch(from pool: [(window: [String: Any], bounds: CGRect, pid: pid_t, ownerName: String, windowID: CGWindowID, windowName: String?)]) -> (window: [String: Any], bounds: CGRect, pid: pid_t, ownerName: String, windowID: CGWindowID, windowName: String?)? {
+      guard !pool.isEmpty else { return nil }
+      return pool.min { a, b in
+        let aspectA = a.bounds.width / max(a.bounds.height, 1)
+        let aspectB = b.bounds.width / max(b.bounds.height, 1)
+        return abs(aspectA - thumbAspect) < abs(aspectB - thumbAspect)
+      }
+    }
+
+    // === 匹配策略（按优先级递减）===
+
+    // 当 titleSource == .resolvedFromOwner 时，标题来自 ownerName，不可靠
+    // 不应参与 windowName 精确匹配（否则会匹配到同应用的错误窗口）
+    let titleIsReliable = thumbnail.titleSource == .original
+
+    if !title.isEmpty {
+
+      if titleIsReliable {
+        // 1. windowName 精确匹配（仅原始标题才尝试）
+        let wNameExact = candidates.filter { c in
+          guard let wName = c.windowName, !wName.isEmpty else { return false }
+          return title == wName
+        }
+        if wNameExact.count == 1 {
+          let m = wNameExact[0]
+          Logger.debug("MATCH: windowName exact -> \(m.ownerName)/\(m.windowName ?? "") wid=\(m.windowID)", module: "DockAX")
+          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+        }
+        if wNameExact.count > 1, let m = bestAspectMatch(from: wNameExact) {
+          Logger.debug("MATCH: windowName exact+aspect -> \(m.ownerName)/\(m.windowName ?? "") wid=\(m.windowID)", module: "DockAX")
+          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+        }
+      } else {
+        Logger.debug("MATCH: skipping windowName strategies (titleSource=resolvedFromOwner)", module: "DockAX")
+      }
+
+      // 2. ownerName 精确匹配（始终尝试，因为 ownerName 匹配依赖宽高比来区分窗口）
+      let ownerExact = candidates.filter { $0.ownerName == title }
+      if ownerExact.count == 1 {
+        let m = ownerExact[0]
+        Logger.debug("MATCH: ownerName exact -> \(m.ownerName) wid=\(m.windowID)", module: "DockAX")
+        return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+      }
+      if ownerExact.count > 1 {
+        // 多个同应用窗口：先按宽高比过滤，再用最优匹配
+        let filtered = ownerExact.filter(hasSimilarAspectRatio)
+        if filtered.count == 1 {
+          let m = filtered[0]
+          Logger.debug("MATCH: ownerName exact+aspect -> \(m.ownerName)/\(m.windowName ?? "nil") wid=\(m.windowID)", module: "DockAX")
+          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+        }
+        if filtered.count > 1, let m = bestAspectMatch(from: filtered) {
+          Logger.debug("MATCH: ownerName exact+bestAspect -> \(m.ownerName)/\(m.windowName ?? "nil") wid=\(m.windowID)", module: "DockAX")
+          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+        }
+        // 无宽高比相似候选 → 从全部 ownerExact 中选最优宽高比
+        if let m = bestAspectMatch(from: ownerExact) {
+          Logger.debug("MATCH: ownerName exact (no aspect filter) -> \(m.ownerName)/\(m.windowName ?? "nil") wid=\(m.windowID)", module: "DockAX")
+          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+        }
+        Logger.debug("MATCH: ownerName exact but no match found, skipping", module: "DockAX")
+      }
+
+      if titleIsReliable {
+        // 3. windowName 包含匹配（仅原始标题才尝试）
+        let wNameContains = candidates.filter { c in
+          guard let wName = c.windowName, !wName.isEmpty, wName.count >= 2 else { return false }
+          return wName.contains(title) || title.contains(wName)
+        }
+        if wNameContains.count == 1 {
+          let m = wNameContains[0]
+          Logger.debug("MATCH: windowName contains -> \(m.ownerName)/\(m.windowName ?? "") wid=\(m.windowID)", module: "DockAX")
+          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+        }
+        if wNameContains.count > 1, let m = bestAspectMatch(from: wNameContains) {
+          Logger.debug("MATCH: windowName contains+aspect -> \(m.ownerName)/\(m.windowName ?? "") wid=\(m.windowID)", module: "DockAX")
+          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+        }
+      }
+
+      // 4. ownerName 包含匹配（始终尝试）
+      let ownerContains = candidates.filter {
+        let name = $0.ownerName
+        guard name.count >= 2 else { return false }
+        return title.contains(name) || name.contains(title)
+      }
+      if ownerContains.count == 1 {
+        let m = ownerContains[0]
+        Logger.debug("MATCH: ownerContains -> \(m.ownerName) wid=\(m.windowID)", module: "DockAX")
+        return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+      }
+      if ownerContains.count > 1 {
+        let filtered = ownerContains.filter(hasSimilarAspectRatio)
+        if filtered.count == 1 {
+          let m = filtered[0]
+          Logger.debug("MATCH: ownerContains+aspect -> \(m.ownerName) wid=\(m.windowID)", module: "DockAX")
+          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+        }
+        if filtered.count > 1, let m = bestAspectMatch(from: filtered) {
+          Logger.debug("MATCH: ownerContains+bestAspect -> \(m.ownerName) wid=\(m.windowID)", module: "DockAX")
+          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+        }
+      }
+    }
+
+    // === 标题为空 或 所有名称匹配都失败 → 回退到 ownerName + 宽高比 ===
+
+    let allWithAspect = candidates.filter(hasSimilarAspectRatio)
+    if allWithAspect.count == 1 {
+      let m = allWithAspect[0]
+      Logger.debug("MATCH: aspect fallback -> \(m.ownerName)/\(m.windowName ?? "nil") wid=\(m.windowID)", module: "DockAX")
+      return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+    }
+
+    Logger.debug("MATCH: no match for '\(title)'", module: "DockAX")
+    return nil
+  }
+
+  /// 收集当前所有 MC 缩略图的标题和位置（用于动画稳定性检测）
+  func collectThumbnailFrames() -> [(title: String, frame: CGRect)] {
+    guard let pid = dockPID else { return [] }
+    let dockApp = AXUIElementCreateApplication(pid)
+    let screen = NSScreen.main?.frame ?? CGRect(x: 0, y: 0, width: 1920, height: 1080)
+    let screenArea = screen.width * screen.height
+
+    var results: [MCThumbnail] = []
+    collectThumbnails(element: dockApp, screenArea: screenArea, screen: screen, results: &results, depth: 0)
+    return results.map { (title: $0.displayTitle, frame: $0.axFrame) }
+  }
+
+  private func getCachedThumbnails() -> [MCThumbnail] {
+    lock.lock()
+    if Date().timeIntervalSince(lastCacheTime) < cacheDuration {
+      let cached = cachedThumbnails
+      lock.unlock()
+      return cached
+    }
+    lock.unlock()
+
+    let thumbs = fetchThumbnails()
+
+    lock.lock()
+    cachedThumbnails = thumbs
+    lastCacheTime = Date()
+    lock.unlock()
+
+    return thumbs
+  }
+
+  private func fetchThumbnails() -> [MCThumbnail] {
+    guard let pid = dockPID else { return [] }
+
+    let dockApp = AXUIElementCreateApplication(pid)
+    let screen = NSScreen.main?.frame ?? CGRect(x: 0, y: 0, width: 1920, height: 1080)
+    let screenArea = screen.width * screen.height
+
+    var results: [MCThumbnail] = []
+    collectThumbnails(element: dockApp, screenArea: screenArea, screen: screen, results: &results, depth: 0)
+    resolveEmptyTitles(&results)
+    return results
+  }
+
+  private func resolveEmptyTitles(_ thumbnails: inout [MCThumbnail]) {
+    guard let windowList = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return }
+
+    var cgWindows: [(name: String, windowName: String?, bounds: CGRect)] = []
+    for w in windowList {
+      guard let name = CGWindowHelpers.parseOwnerName(from: w), !name.isEmpty else { continue }
+      guard CGWindowHelpers.parseLayer(from: w) == 0 else { continue }
+      if ["Dock", "程序坞", "WindowServer", "Window Server"].contains(name) { continue }
+      guard let bounds = CGWindowHelpers.parseBounds(from: w), bounds.width >= 40, bounds.height >= 40 else { continue }
+      let wName = CGWindowHelpers.parseWindowName(from: w)
+      cgWindows.append((name: name, windowName: wName, bounds: bounds))
+    }
+
+    for i in thumbnails.indices {
+      if thumbnails[i].title.isEmpty {
+        let axFrame = thumbnails[i].axFrame
+        let thumbAspect = axFrame.width / max(axFrame.height, 1)
+
+        // 使用宽高比匹配而非位置重叠匹配
+        // MC 中缩略图按网格排列，位置与实际窗口完全不同
+        var bestMatch: (name: String, windowName: String?, diff: CGFloat)?
+        for cgWin in cgWindows {
+          let winAspect = cgWin.bounds.width / max(cgWin.bounds.height, 1)
+          let aspectDiff = abs(thumbAspect - winAspect)
+          if aspectDiff < 0.25 {
+            if bestMatch == nil || aspectDiff < bestMatch!.diff {
+              bestMatch = (name: cgWin.name, windowName: cgWin.windowName, diff: aspectDiff)
+            }
+          }
+        }
+
+        if let match = bestMatch {
+          // 优先使用 windowName（更具体），仅当 windowName 为空或不存在时才用 ownerName
+          // 这避免把同应用的多个窗口都解析为相同的 ownerName（如"企业微信"）
+          let resolvedName: String
+          let source: MCThumbnail.TitleSource
+          if let wName = match.windowName, !wName.isEmpty, wName != match.name {
+            resolvedName = wName
+            source = .original  // windowName 是可靠的
+          } else {
+            resolvedName = match.name
+            source = .resolvedFromOwner  // 从 ownerName 来的，不可靠
+          }
+          thumbnails[i] = MCThumbnail(axElement: thumbnails[i].axElement, axFrame: axFrame, title: resolvedName, resolvedTitle: resolvedName, pid: nil, windowID: nil, titleSource: source)
+          Logger.debug("RESOLVED: title='\(resolvedName)' (owner='\(match.name)', wName='\(match.windowName ?? "nil")', source=\(source)) aspectDiff=\(String(format: "%.2f", match.diff))", module: "DockAX")
+        }
+      }
+    }
+  }
+
+  private func collectThumbnails(element: AXUIElement, screenArea: CGFloat, screen: CGRect, results: inout [MCThumbnail], depth: Int) {
+    guard depth < 15 else { return }
+
+    let role = getStringAttribute(element, kAXRoleAttribute) ?? "nil"
+    let title = getStringAttribute(element, kAXTitleAttribute) ?? ""
+    let pos = getPointAttribute(element, kAXPositionAttribute)
+    let size = getSizeAttribute(element, kAXSizeAttribute)
+
+    if let p = pos, let s = size, s.width > 20, s.height > 20, depth > 2 {
+      Logger.debug("AX[\(depth)]: role=\(role) title='\(title)' size=(\(Int(s.width)),\(Int(s.height))) pos=(\(Int(p.x)),\(Int(p.y)))", module: "DockAX")
+    }
+
+    if role == kAXButtonRole {
+      if let p = pos, let s = size, s.width > 50, s.height > 50 {
+        let area = s.width * s.height
+        let areaRatio = area / screenArea
+        if areaRatio > 0.002, areaRatio < 0.6 {
+          let frame = CGRect(origin: p, size: s)
+          let cgScreenHeight = screen.height
+          if frame.minY < cgScreenHeight - 100 {
+            if !title.hasPrefix("桌面") && !title.hasPrefix("Desktop") {
+              Logger.debug("THUMB: title='\(title)' role=\(role) frame=(\(Int(p.x)),\(Int(p.y)),\(Int(s.width)),\(Int(s.height)))", module: "DockAX")
+              results.append(MCThumbnail(axElement: element, axFrame: frame, title: title, resolvedTitle: nil, pid: nil, windowID: nil))
+            }
+          }
+        }
+      }
+    }
+
+    var childrenRef: AnyObject?
+    guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+          let children = childrenRef as? [AXUIElement] else { return }
+
+    for child in children {
+      collectThumbnails(element: child, screenArea: screenArea, screen: screen, results: &results, depth: depth + 1)
+    }
+  }
+
+  private func getStringAttribute(_ element: AXUIElement, _ attribute: String) -> String? {
+    var ref: AnyObject?
+    guard AXUIElementCopyAttributeValue(element, attribute as CFString, &ref) == .success else { return nil }
+    return ref as? String
+  }
+
+  private func getPointAttribute(_ element: AXUIElement, _ attribute: String) -> CGPoint? {
+    var ref: AnyObject?
+    guard AXUIElementCopyAttributeValue(element, attribute as CFString, &ref) == .success,
+          let value = ref else { return nil }
+    var point = CGPoint.zero
+    AXValueGetValue(value as! AXValue, .cgPoint, &point)
+    return point
+  }
+
+  private func getSizeAttribute(_ element: AXUIElement, _ attribute: String) -> CGSize? {
+    var ref: AnyObject?
+    guard AXUIElementCopyAttributeValue(element, attribute as CFString, &ref) == .success,
+          let value = ref else { return nil }
+    var size = CGSize.zero
+    AXValueGetValue(value as! AXValue, .cgSize, &size)
+    return size
+  }
+}
