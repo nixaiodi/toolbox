@@ -63,7 +63,7 @@ mkdir -p "$APP_BUNDLE/Contents/Resources"
 cp "$SRC_DIR/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 
 # Copy AppIcon
-ICON_SRC="$BUILD_DIR/AppIcon.icns"
+ICON_SRC="$SRC_DIR/Resources/AppIcon.icns"
 if [[ -f "$ICON_SRC" ]]; then
   cp "$ICON_SRC" "$APP_BUNDLE/Contents/Resources/"
 fi
