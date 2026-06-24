@@ -83,9 +83,10 @@ swiftc \
 
 echo "Build succeeded: $BINARY"
 
-# Code sign (ad-hoc)
-codesign --force --sign - "$APP_BUNDLE" 2>/dev/null
-echo "Code signed (ad-hoc)"
+# Code sign (fixed certificate)
+SIGNING_IDENTITY="${TOOLBOX_SIGNING_IDENTITY:-Toolbox Developer}"
+codesign --force --sign "$SIGNING_IDENTITY" "$APP_BUNDLE" 2>/dev/null
+echo "Code signed ($SIGNING_IDENTITY)"
 
 # Run if requested
 if [[ "${1:-}" == "run" ]]; then
