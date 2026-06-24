@@ -21,4 +21,6 @@ enum AppSettings {
   static let arrangementHoldDuration = "arrangementHoldDuration"
   /// 窗口吸附开关
   static let enableEdgeDock = "enableEdgeDock"
+  /// 鼠标滚轮方向翻转开关
+  static let enableScrollWheelFlip = "enableScrollWheelFlip"
 }

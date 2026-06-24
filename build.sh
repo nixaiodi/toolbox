@@ -25,6 +25,7 @@ SOURCES=(
   "$SRC_DIR/Core/WindowArrangementExecutor.swift"
   "$SRC_DIR/Core/WindowArrangementManager.swift"
   "$SRC_DIR/Core/WindowHoverTracker.swift"
+  "$SRC_DIR/Core/ScrollWheelFlipper.swift"
   "$SRC_DIR/EdgeDock/EdgeDockCoordinator.swift"
   "$SRC_DIR/EdgeDock/EdgeDockSession.swift"
   "$SRC_DIR/EdgeDock/EdgeDockView.swift"

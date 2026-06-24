@@ -35,6 +35,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   private var edgeDockCoordinator: EdgeDockCoordinator?
 
+  // MARK: - 鼠标滚轮翻转
+
+  private var scrollWheelFlipper: ScrollWheelFlipper?
+
   // MARK: - UI
 
   private var menuBarController: MenuBarController?
@@ -141,6 +145,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     AppDelegate.sharedEdgeDock = self.edgeDockCoordinator
     setupSignalHandlers()
 
+    // --- 鼠标滚轮翻转功能 ---
+    self.scrollWheelFlipper = ScrollWheelFlipper(settingsService: settings)
+    if settings.enableScrollWheelFlip {
+      self.scrollWheelFlipper?.install()
+    }
+
     // 互斥：窗口排列拖拽期间，暂停窗口吸附追踪
     arrangementManager.onArrangementStateChange = { [weak self] isActive in
       self?.edgeDockCoordinator?.setArrangementActive(isActive)
@@ -208,6 +218,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     keyboardInterceptor?.uninstall()
     windowArrangementManager?.uninstall()
     edgeDockCoordinator?.uninstall()
+    scrollWheelFlipper?.uninstall()
     missionControlDetector?.stopDetection()
     windowHoverTracker?.stopTracking()
     highlightManager?.hideHighlight()

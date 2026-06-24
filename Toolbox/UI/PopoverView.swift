@@ -147,6 +147,15 @@ struct PopoverView: View {
       Divider()
         .background(Color.white.opacity(0.08))
 
+      HStack(spacing: 20) {
+        settingToggle(label: "翻转滚轮", isOn: $settingsService.enableScrollWheelFlip)
+      }
+      .padding(.horizontal, 20)
+      .padding(.vertical, 12)
+
+      Divider()
+        .background(Color.white.opacity(0.08))
+
       HStack {
         Button(action: {
           NSApp.activate(ignoringOtherApps: true)

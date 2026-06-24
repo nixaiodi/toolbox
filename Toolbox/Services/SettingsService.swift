@@ -65,6 +65,13 @@ class SettingsService: ObservableObject {
     }
   }
 
+  /// 是否翻转鼠标滚轮方向（默认 false）
+  @Published var enableScrollWheelFlip: Bool {
+    didSet {
+      UserDefaults.standard.set(enableScrollWheelFlip, forKey: AppSettings.enableScrollWheelFlip)
+    }
+  }
+
   // MARK: - Initialization
 
   init() {
@@ -75,5 +82,6 @@ class SettingsService: ObservableObject {
     self.enableWindowArrangement = UserDefaults.standard.object(forKey: AppSettings.enableWindowArrangement) as? Bool ?? true
     self.arrangementHoldDuration = UserDefaults.standard.object(forKey: AppSettings.arrangementHoldDuration) as? Double ?? 0.7
     self.enableEdgeDock = UserDefaults.standard.object(forKey: AppSettings.enableEdgeDock) as? Bool ?? true
+    self.enableScrollWheelFlip = UserDefaults.standard.object(forKey: AppSettings.enableScrollWheelFlip) as? Bool ?? false
   }
 }
