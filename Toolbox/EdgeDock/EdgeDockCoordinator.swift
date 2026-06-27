@@ -299,8 +299,16 @@ class EdgeDockCoordinator {
         }
         if distFromEdge > Self.unlockDistance {
           Logger.info("Drag-to-unlock: \(session.appName) moved \(distFromEdge)px from edge", module: "EdgeDock")
-          unlockSession(sessionID: sessionID)
-          performUndock(key: sessionID)
+          // Clean up lock state directly (skip unlockSession's hide animation)
+          session.isLocked = false
+          session.isPeeking = false
+          lockedSessionIDs.remove(sessionID)
+          lockOrder.removeAll { $0 == sessionID }
+          if targetSessionID == sessionID { targetSessionID = nil }
+          stopLockPositionTracking(sessionID: sessionID)
+          highlightBorders[sessionID]?.orderOut(nil)
+          highlightBorders.removeValue(forKey: sessionID)
+          performUndock(key: sessionID, animated: false)
           resetDragState()
         }
       }
@@ -725,7 +733,7 @@ class EdgeDockCoordinator {
 
   // MARK: - Perform Undock
 
-  func performUndock(key: String) {
+  func performUndock(key: String, animated: Bool = true) {
     assertOnMainThread()
     guard let session = sessions[key] else {
       Logger.warning("performUndock: no session for key=\(key)", module: "EdgeDock")
@@ -766,7 +774,7 @@ class EdgeDockCoordinator {
       stopLockPositionTracking(sessionID: key)
     }
     
-    restoreWindowToVisible(session: session)
+    restoreWindowToVisible(session: session, animated: animated)
     sessions.removeValue(forKey: key)
     updateOverlayForEdge(session.edge)
     savePersistence()
@@ -774,7 +782,7 @@ class EdgeDockCoordinator {
     Logger.info("Undocked: \(session.appName) (\(session.windowID))", module: "EdgeDock")
   }
 
-  private func restoreWindowToVisible(session: EdgeDockSession) {
+  private func restoreWindowToVisible(session: EdgeDockSession, animated: Bool = true) {
     // 1. Restore alpha
     showWindow(axElement: session.axElement, windowID: session.windowID)
 
@@ -809,21 +817,24 @@ class EdgeDockCoordinator {
     let clampedY = max(vf.minY, min(targetFrame.origin.y, vf.maxY - h))
     let clampedFrame = NSRect(x: clampedX, y: clampedY, width: w, height: h)
 
-    // 5. Start from off-screen, animate to clamped target position
+    // 5. Position window
     let axTarget = nsscreenToAXPosition(clampedFrame.origin, windowSize: clampedFrame.size)
-    let startX = slideStartX(edge: session.edge, windowWidth: session.savedFrame.width, screen: restoreScreen)
 
-    setAXPosition(session.axElement, position: CGPoint(x: startX, y: axTarget.y))
-
-    animateSmoothX(from: startX, to: axTarget.x, y: axTarget.y,
-                   axElement: session.axElement, windowID: nil,
-                   alphaFrom: 1.0, alphaTo: 1.0,
-                   duration: 0.4, easeOut: true)
+    if animated {
+      let startX = slideStartX(edge: session.edge, windowWidth: session.savedFrame.width, screen: restoreScreen)
+      setAXPosition(session.axElement, position: CGPoint(x: startX, y: axTarget.y))
+      animateSmoothX(from: startX, to: axTarget.x, y: axTarget.y,
+                     axElement: session.axElement, windowID: nil,
+                     alphaFrom: 1.0, alphaTo: 1.0,
+                     duration: 0.4, easeOut: true)
+    } else {
+      setAXPosition(session.axElement, position: axTarget)
+    }
 
     // Raise window to front so it's always on top after undock
     AXUIElementPerformAction(session.axElement, kAXRaiseAction as CFString)
 
-    Logger.info("Restoring \(session.appName) x: \(startX) → \(axTarget.x)", module: "EdgeDock")
+    Logger.info("Restoring \(session.appName) animated=\(animated) → \(axTarget)", module: "EdgeDock")
   }
 
   // MARK: - Peek
