@@ -29,6 +29,7 @@ SOURCES=(
   "$SRC_DIR/EdgeDock/EdgeDockCoordinator.swift"
   "$SRC_DIR/EdgeDock/EdgeDockSession.swift"
   "$SRC_DIR/EdgeDock/EdgeDockView.swift"
+  "$SRC_DIR/EdgeDock/EdgeDockPeekOverlay.swift"
   "$SRC_DIR/Models/AppSettings.swift"
   "$SRC_DIR/Models/AudioApp.swift"
   "$SRC_DIR/Models/HoverWindow.swift"

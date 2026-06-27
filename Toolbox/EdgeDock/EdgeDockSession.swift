@@ -57,6 +57,8 @@ class EdgeDockSession {
   // State flags
   var isSnapped: Bool = false
   var isPeeking: Bool = false
+  var isLocked: Bool = false
+  var lastPeekFrame: NSRect?
 
   // Timers
   private var peekLeaveTimer: Timer?

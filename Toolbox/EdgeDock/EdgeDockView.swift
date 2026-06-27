@@ -42,6 +42,7 @@ struct DockedWindowEntry {
   let edge: String
   let screenID: String
   let colorIndex: Int
+  var isLocked: Bool = false
 }
 
 // MARK: - EdgeDockOverlayWindow
@@ -73,6 +74,76 @@ class EdgeDockOverlayWindow: NSWindow {
   // Tracking areas for hover detection
   private var lineTrackingAreas: [NSTrackingArea] = []
 
+  // MARK: - Bar Mode Sizing (shrink overlay to bar dimensions)
+
+  private static let barHeight: CGFloat = 140
+
+  private func resizeForBarMode() {
+    guard let screen = associatedScreen else { return }
+    let w = EdgeDockOverlayWindow.overlayWidth
+    let barH = EdgeDockOverlayWindow.barHeight
+    let screenH = screen.frame.height
+    let barY = (screenH - barH) / 2
+    let screenX = (associatedEdge == "left") ? screen.frame.minX : (screen.frame.maxX - w)
+    setFrame(NSRect(x: screenX, y: screen.frame.minY + barY, width: w, height: barH), display: true)
+  }
+
+  private func resizeForLineStripMode(_ screen: NSScreen) {
+    positionOnScreen(screen, edge: associatedEdge)
+  }
+
+  // MARK: - Bar Click Tap (CGEvent tap for bar mode only)
+
+  private var barClickTap: CFMachPort?
+  private var barClickTapSource: CFRunLoopSource?
+
+  private func startBarClickTap() {
+    stopBarClickTap()
+    let mask: CGEventMask = (1 << CGEventType.leftMouseDown.rawValue)
+    let tap = CGEvent.tapCreate(
+      tap: .cghidEventTap,
+      place: .headInsertEventTap,
+      options: .defaultTap,
+      eventsOfInterest: mask,
+      callback: { proxy, type, event, refcon -> Unmanaged<CGEvent>? in
+        guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
+        let ov = Unmanaged<EdgeDockOverlayWindow>.fromOpaque(refcon).takeUnretainedValue()
+        return ov.handleBarClickTap(proxy: proxy, type: type, event: event)
+      },
+      userInfo: Unmanaged.passUnretained(self).toOpaque()
+    )
+    guard let tap = tap else { return }
+    barClickTap = tap
+    let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+    barClickTapSource = source
+    CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+    CGEvent.tapEnable(tap: tap, enable: true)
+  }
+
+  private func stopBarClickTap() {
+    if let tap = barClickTap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap) }
+    if let src = barClickTapSource { CFRunLoopSourceInvalidate(src) }
+    barClickTap = nil; barClickTapSource = nil
+  }
+
+  private func handleBarClickTap(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+    guard isOverlayVisible, currentMode == .bar else { return Unmanaged.passUnretained(event) }
+
+    let primaryH = NSScreen.screens.first?.frame.height ?? 1080
+    let loc = event.location
+    let appKitY = primaryH - loc.y
+    let barOrigin = convertPoint(toScreen: barLayer.frame.origin)
+    let barSize = barLayer.frame.size
+    let mouseOnBar = loc.x >= barOrigin.x && loc.x <= barOrigin.x + barSize.width
+      && appKitY >= barOrigin.y && appKitY <= barOrigin.y + barSize.height
+
+    if mouseOnBar {
+      DispatchQueue.main.async { [weak self] in self?.onBarClicked?() }
+      return nil
+    }
+    return Unmanaged.passUnretained(event)
+  }
+
   // MARK: - Init
 
   init(edge: String) {
@@ -87,7 +158,7 @@ class EdgeDockOverlayWindow: NSWindow {
     level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 5)
     isMovableByWindowBackground = false
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-    ignoresMouseEvents = false
+    ignoresMouseEvents = true
     acceptsMouseMovedEvents = true
 
     let cv = NSView(frame: NSRect(x: 0, y: 0, width: w, height: 100))
@@ -118,7 +189,9 @@ class EdgeDockOverlayWindow: NSWindow {
   func showDockAnimation(entries: [DockedWindowEntry], edge: String, screen: NSScreen) {
     associatedEdge = edge
     associatedScreen = screen
-    positionOnScreen(screen, edge: edge)
+    ignoresMouseEvents = true
+    resizeForBarMode()
+    startBarClickTap()
 
     Logger.debug("showDockAnimation: edge=\(edge) entries=\(entries.count)", module: "EdgeDockUI")
 
@@ -183,6 +256,9 @@ class EdgeDockOverlayWindow: NSWindow {
   }
 
   func showBar(edge: String) {
+    ignoresMouseEvents = true
+    resizeForBarMode()
+    startBarClickTap()
     setupBarLayer(edge: edge)
     stripView?.isHidden = true
     orderFrontRegardless()
@@ -199,7 +275,9 @@ class EdgeDockOverlayWindow: NSWindow {
   func showLineStrip(entries: [DockedWindowEntry], edge: String, screen: NSScreen) {
     associatedEdge = edge
     associatedScreen = screen
-    positionOnScreen(screen, edge: edge)
+    resizeForLineStripMode(screen)
+    stopBarClickTap()
+    ignoresMouseEvents = false
     orderFrontRegardless()
 
     cleanupHoverTracking()
@@ -271,6 +349,7 @@ class EdgeDockOverlayWindow: NSWindow {
   }
 
   func hideOverlay() {
+    stopBarClickTap()
     cleanupHoverTracking()
     currentMode = .hidden
     barLayer.isHidden = true; dockLineLayer.isHidden = true
@@ -379,6 +458,7 @@ class EdgeDockLineView: NSView {
   private let barLayer = CALayer()
   private var iconView: NSView?
   private var labelView: NSTextField?
+  private var lockIconLayer: CALayer?
   private var isHovered = false
 
   init(entry: DockedWindowEntry, edge: String, color: NSColor) {
@@ -395,39 +475,99 @@ class EdgeDockLineView: NSView {
     let barY = (58 - barH) / 2
 
     barLayer.frame = CGRect(x: barX, y: barY, width: barW, height: barH)
-    barLayer.backgroundColor = color.cgColor; barLayer.cornerRadius = 2
+    barLayer.cornerRadius = 2
     barLayer.maskedCorners = isLeft
       ? [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
       : [.layerMinXMinYCorner, .layerMinXMaxYCorner]
     layer?.addSublayer(barLayer)
 
-    // Icon
-    let iconSize: CGFloat = 22
-    let iconX: CGFloat = isLeft ? (barW + 2) : (barX - iconSize - 2)
-    let icon = NSView(frame: NSRect(x: iconX, y: (58 - iconSize) / 2, width: iconSize, height: iconSize))
-    icon.wantsLayer = true; icon.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
-    icon.layer?.cornerRadius = 5; icon.alphaValue = 0; addSubview(icon); iconView = icon
-    if let app = NSRunningApplication(processIdentifier: entry.pid), let url = app.bundleURL {
-      let iv = NSImageView(frame: NSRect(x: 2, y: 2, width: 18, height: 18))
-      iv.image = NSWorkspace.shared.icon(forFile: url.path)
-      iv.imageScaling = .scaleProportionallyUpOrDown; icon.addSubview(iv)
-    }
+    if entry.isLocked {
+      // Locked: gray bar with lock icon
+      barLayer.backgroundColor = NSColor.white.withAlphaComponent(0.15).cgColor
+      
+      let lockSize: CGFloat = 14
+      let lockX = isLeft ? (barW + 3) : (barX - lockSize - 3)
+      let lockY = (58 - lockSize) / 2
+      let lockLayer = CALayer()
+      lockLayer.frame = CGRect(x: lockX, y: lockY, width: lockSize, height: lockSize)
+      
+      // Draw lock icon on layer
+      let lockImage = drawLockIconForLayer(size: NSSize(width: lockSize, height: lockSize))
+      lockLayer.contents = lockImage
+      lockLayer.opacity = 0.5
+      layer?.addSublayer(lockLayer)
+      lockIconLayer = lockLayer
+    } else {
+      // Normal: colored bar
+      barLayer.backgroundColor = color.cgColor
+      
+      // Icon
+      let iconSize: CGFloat = 22
+      let iconX: CGFloat = isLeft ? (barW + 2) : (barX - iconSize - 2)
+      let icon = NSView(frame: NSRect(x: iconX, y: (58 - iconSize) / 2, width: iconSize, height: iconSize))
+      icon.wantsLayer = true; icon.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+      icon.layer?.cornerRadius = 5; icon.alphaValue = 0; addSubview(icon); iconView = icon
+      if let app = NSRunningApplication(processIdentifier: entry.pid), let url = app.bundleURL {
+        let iv = NSImageView(frame: NSRect(x: 2, y: 2, width: 18, height: 18))
+        iv.image = NSWorkspace.shared.icon(forFile: url.path)
+        iv.imageScaling = .scaleProportionallyUpOrDown; icon.addSubview(iv)
+      }
 
-    // Label
-    let label = NSTextField(labelWithString: entry.appName)
-    label.font = .systemFont(ofSize: 12, weight: .medium)
-    label.textColor = NSColor.white.withAlphaComponent(0.9)
-    label.backgroundColor = NSColor(calibratedRed: 30/255, green: 30/255, blue: 40/255, alpha: 0.88)
-    label.isBordered = false; label.isEditable = false; label.lineBreakMode = .byClipping
-    label.sizeToFit()
-    let labelX: CGFloat = isLeft ? 30 : -(label.frame.width + 5)
-    label.frame.origin = NSPoint(x: labelX, y: (58 - label.frame.height) / 2)
-    label.wantsLayer = true; label.layer?.cornerRadius = 6
-    label.layer?.borderWidth = 1; label.layer?.borderColor = NSColor.white.withAlphaComponent(0.08).cgColor
-    label.alphaValue = 0; addSubview(label); labelView = label
+      // Label
+      let label = NSTextField(labelWithString: entry.appName)
+      label.font = .systemFont(ofSize: 12, weight: .medium)
+      label.textColor = NSColor.white.withAlphaComponent(0.9)
+      label.backgroundColor = NSColor(calibratedRed: 30/255, green: 30/255, blue: 40/255, alpha: 0.88)
+      label.isBordered = false; label.isEditable = false; label.lineBreakMode = .byClipping
+      label.sizeToFit()
+      let labelX: CGFloat = isLeft ? 30 : -(label.frame.width + 5)
+      label.frame.origin = NSPoint(x: labelX, y: (58 - label.frame.height) / 2)
+      label.wantsLayer = true; label.layer?.cornerRadius = 6
+      label.layer?.borderWidth = 1; label.layer?.borderColor = NSColor.white.withAlphaComponent(0.08).cgColor
+      label.alphaValue = 0; addSubview(label); labelView = label
+    }
+  }
+  
+  private func drawLockIconForLayer(size: NSSize) -> NSImage {
+    let img = NSImage(size: size)
+    img.lockFocus()
+    guard let ctx = NSGraphicsContext.current?.cgContext else { img.unlockFocus(); return img }
+    
+    ctx.translateBy(x: 0, y: size.height)
+    ctx.scaleBy(x: size.width / 14.0, y: -size.height / 14.0)
+    
+    ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 0.85)
+    let body = CGPath(roundedRect: CGRect(x: 3, y: 6.5, width: 8, height: 5.5),
+                       cornerWidth: 2.75, cornerHeight: 2.75, transform: nil)
+    ctx.addPath(body)
+    ctx.fillPath()
+    
+    ctx.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 0.85)
+    ctx.setLineWidth(1.6)
+    ctx.setLineCap(.round)
+    
+    let shackle = CGMutablePath()
+    shackle.move(to: CGPoint(x: 4.5, y: 6.5))
+    shackle.addLine(to: CGPoint(x: 4.5, y: 4.5))
+    shackle.addCurve(to: CGPoint(x: 9.5, y: 4.5),
+                     control1: CGPoint(x: 4.5, y: 1.5),
+                     control2: CGPoint(x: 9.5, y: 1.5))
+    shackle.addLine(to: CGPoint(x: 9.5, y: 6.5))
+    ctx.addPath(shackle)
+    ctx.strokePath()
+    
+    ctx.setFillColor(red: 0, green: 0, blue: 0, alpha: 0.8)
+    ctx.addEllipse(in: CGRect(x: 6.1, y: 8.3, width: 1.8, height: 1.8))
+    ctx.fillPath()
+    
+    img.unlockFocus()
+    return img
   }
 
   func setHovered(_ hovered: Bool) {
+    // Don't allow hover effects for locked entries
+    guard !entry.isLocked else { return }
+    
     guard hovered != isHovered else { return }
     isHovered = hovered
     let isLeft = (edge == "left")

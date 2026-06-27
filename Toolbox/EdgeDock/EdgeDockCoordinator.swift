@@ -91,6 +91,13 @@ class EdgeDockCoordinator {
   private var peekedSessionID: String?
   private var peekAnimationTimer: Timer?
   private var peekColorBorder: EdgeDockPeekBorder?
+  private var peekOverlays: [String: EdgeDockPeekOverlay] = [:] // sessionID -> overlay
+  
+  // MARK: - Lock State
+  private var lockedSessionIDs: Set<String> = []
+  private var lockOrder: [String] = [] // Tracks order of locked sessions (for z-order)
+  private var targetSessionID: String? // Session targeted by user click (for hotkey)
+  private var lockPositionTimers: [String: Timer] = [:] // Track locked window positions
 
   // MARK: - Auto-Hide Timer (2s)
   private var autoHideTimer: Timer?
@@ -122,7 +129,8 @@ class EdgeDockCoordinator {
     let eventMask: CGEventMask =
       (1 << CGEventType.leftMouseDown.rawValue) |
       (1 << CGEventType.leftMouseDragged.rawValue) |
-      (1 << CGEventType.leftMouseUp.rawValue)
+      (1 << CGEventType.leftMouseUp.rawValue) |
+      (1 << CGEventType.flagsChanged.rawValue)
 
     let tap = CGEvent.tapCreate(
       tap: .cgSessionEventTap,
@@ -164,6 +172,17 @@ class EdgeDockCoordinator {
     cancelPeekAnimation()
     dragIndicatorWindow?.orderOut(nil)
     dragIndicatorWindow = nil
+    
+    // Clean up all peek overlays
+    for (_, overlay) in peekOverlays { overlay.orderOut(nil) }
+    peekOverlays.removeAll()
+    lockedSessionIDs.removeAll()
+    lockOrder.removeAll()
+    targetSessionID = nil
+    
+    // Clean up position tracking timers
+    for (_, timer) in lockPositionTimers { timer.invalidate() }
+    lockPositionTimers.removeAll()
 
     if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap) }
     if let source = runLoopSource { CFRunLoopSourceInvalidate(source) }
@@ -202,6 +221,7 @@ class EdgeDockCoordinator {
     case .leftMouseDown: handleMouseDown(event: event)
     case .leftMouseDragged: handleMouseDragged(event: event)
     case .leftMouseUp: handleMouseUp(event: event)
+    case .flagsChanged: handleFlagsChanged(event: event)
     default: break
     }
   }
@@ -210,6 +230,20 @@ class EdgeDockCoordinator {
     resetDragState()
     let location = event.location
     guard let identified = identifyWindow(at: location) else { return }
+    
+    // Check if clicking on a locked session — update target for hotkey
+    let key = "\(identified.pid)_\(identified.windowID)"
+    if lockedSessionIDs.contains(key) {
+      targetSessionID = key
+      // Show overlay for clicked locked window, hide all others
+      showOverlayForSession(key)
+      Logger.debug("Target session updated: \(identified.appName)", module: "EdgeDock")
+    } else {
+      targetSessionID = nil
+      // Hide all overlays when clicking on non-locked window
+      hideAllOverlays()
+    }
+    
     guard isResizable(identified.axElement) else { return }
     guard isInTitleBar(mouseCG: location, windowID: identified.windowID) else { return }
     guard !ignoredBundleIDs.contains(identified.bundleID) else { return }
@@ -219,6 +253,23 @@ class EdgeDockCoordinator {
     hasWindowMoved = false
     if let cgBounds = getCGWindowBounds(windowID: identified.windowID) {
       initialWindowPosition = cgBounds.origin
+    }
+  }
+  
+  private func showOverlayForSession(_ sessionID: String) {
+    // Hide all overlays first
+    for (id, overlay) in peekOverlays {
+      if id != sessionID {
+        overlay.orderOut(nil)
+      }
+    }
+    // Show the target overlay
+    peekOverlays[sessionID]?.orderFrontRegardless()
+  }
+  
+  private func hideAllOverlays() {
+    for (_, overlay) in peekOverlays {
+      overlay.orderOut(nil)
     }
   }
 
@@ -240,6 +291,165 @@ class EdgeDockCoordinator {
     let location = event.location
     guard let edgeInfo = getScreenEdgeInfo(for: location, threshold: Self.dockDistance) else { return }
     performDock(edge: edgeInfo.edge, screen: edgeInfo.screen)
+  }
+  
+  // MARK: - Control+Option Hotkey
+  
+  // MARK: - Control+Option Hotkey (via CGEvent tap)
+  
+  private var wasControlOptionPressed = false
+  
+  private func handleFlagsChanged(event: CGEvent) {
+    let flags = event.flags
+    let controlOptionPressed = flags.contains(.maskControl) && flags.contains(.maskAlternate)
+    
+    // Only trigger on the transition: not pressed → pressed
+    if controlOptionPressed && !wasControlOptionPressed {
+      wasControlOptionPressed = true
+      // Priority: peekedSessionID (hovering) > targetSessionID (clicked locked window)
+      if let sessionID = peekedSessionID ?? targetSessionID {
+        toggleLock(sessionID: sessionID)
+      }
+    } else if !controlOptionPressed {
+      wasControlOptionPressed = false
+    }
+  }
+  
+  private func toggleLock(sessionID: String) {
+    guard let session = sessions[sessionID] else { return }
+    
+    if session.isLocked {
+      unlockSession(sessionID: sessionID)
+    } else {
+      lockSession(sessionID: sessionID)
+    }
+  }
+  
+  private func lockSession(sessionID: String) {
+    guard let session = sessions[sessionID], !session.isLocked else { return }
+    
+    session.isLocked = true
+    lockedSessionIDs.insert(sessionID)
+    lockOrder.append(sessionID)
+    
+    // Show overlay with frosted glass background
+    if let peekFrame = session.lastPeekFrame {
+      showPeekOverlay(session: session, peekFrame: peekFrame)
+    }
+    
+    // Start tracking locked window position
+    startLockPositionTracking(sessionID: sessionID)
+    
+    // Stop auto-hide timer for locked session
+    stopAutoHideTimer()
+    
+    // Update line strip immediately to remove locked session's line
+    updateOverlayForEdge(session.edge)
+    
+    // Ensure locked window is raised to front
+    NSRunningApplication(processIdentifier: session.pid)?.activate()
+    AXUIElementPerformAction(session.axElement, kAXRaiseAction as CFString)
+    
+    Logger.info("Session locked: \(session.appName)", module: "EdgeDock")
+  }
+  
+  // MARK: - Lock Position Tracking
+  
+  private func startLockPositionTracking(sessionID: String) {
+    stopLockPositionTracking(sessionID: sessionID)
+    
+    let timer = Timer(timeInterval: 0.1, target: self, selector: #selector(lockPositionTick(_:)), userInfo: sessionID, repeats: true)
+    RunLoop.main.add(timer, forMode: .common)
+    lockPositionTimers[sessionID] = timer
+  }
+  
+  private func stopLockPositionTracking(sessionID: String) {
+    lockPositionTimers[sessionID]?.invalidate()
+    lockPositionTimers.removeValue(forKey: sessionID)
+  }
+  
+  @objc private func lockPositionTick(_ timer: Timer) {
+    guard let sessionID = timer.userInfo as? String,
+          let session = sessions[sessionID],
+          session.isLocked else {
+      timer.invalidate()
+      return
+    }
+    
+    // Get current window position
+    guard let currentPos = getAXPosition(session.axElement),
+          let currentSize = getAXSize(session.axElement) else { return }
+    
+    // Calculate expected overlay position (top center of window)
+    let primaryH = NSScreen.screens.first?.frame.height ?? 1080
+    let nsY = primaryH - currentPos.y - currentSize.height
+    let overlayW: CGFloat = 68
+    let overlayH: CGFloat = 30
+    let gap: CGFloat = 6
+    let expectedFrame = NSRect(
+      x: currentPos.x + (currentSize.width - overlayW) / 2,
+      y: nsY - overlayH - gap,
+      width: overlayW,
+      height: overlayH
+    )
+    
+    // Update overlay position if changed
+    if let overlay = peekOverlays[sessionID] {
+      let currentFrame = overlay.frame
+      if abs(currentFrame.origin.x - expectedFrame.origin.x) > 1 ||
+         abs(currentFrame.origin.y - expectedFrame.origin.y) > 1 {
+        overlay.setFrame(expectedFrame, display: true)
+      }
+    }
+  }
+  
+  private func unlockSession(sessionID: String) {
+    guard let session = sessions[sessionID], session.isLocked else { return }
+    
+    session.isLocked = false
+    lockedSessionIDs.remove(sessionID)
+    lockOrder.removeAll { $0 == sessionID }
+    
+    // Stop position tracking
+    stopLockPositionTracking(sessionID: sessionID)
+    
+    // Hide overlay immediately
+    peekOverlays[sessionID]?.orderOut(nil)
+    peekOverlays.removeValue(forKey: sessionID)
+    
+    // If this is not the current peeked session, unpeek it immediately
+    if peekedSessionID != sessionID {
+      // Unpeek the window
+      session.isPeeking = false
+      let screen = screenForSession(session)
+      let axSavedPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
+      let hideX = visualHiddenX(edge: session.edge, windowWidth: session.savedFrame.width, screen: screen)
+      let currentPos = getAXPosition(session.axElement) ?? CGPoint(x: hideX, y: axSavedPos.y)
+      
+      animateSmoothX(from: currentPos.x, to: hideX, y: axSavedPos.y,
+                     axElement: session.axElement, windowID: session.windowID,
+                     alphaFrom: 1.0, alphaTo: 0.01,
+                     duration: 0.3, easeOut: false)
+    } else {
+      // This is the current peeked session — restart peek leave timer
+      // so it auto-hides when mouse moves away
+      session.startPeekLeaveTimer { [weak self] in
+        self?.unpeekWindow()
+        let mouseLoc = NSEvent.mouseLocation
+        let stillOverLeft = self?.leftOverlay?.frame.contains(mouseLoc) ?? false
+        let stillOverRight = self?.rightOverlay?.frame.contains(mouseLoc) ?? false
+        if !stillOverLeft && !stillOverRight {
+          self?.startAutoHideTimer()
+        }
+      }
+    }
+    
+    // Start auto-hide timer if no other sessions are locked
+    if lockedSessionIDs.isEmpty {
+      startAutoHideTimer()
+    }
+    
+    Logger.info("Session unlocked: \(session.appName)", module: "EdgeDock")
   }
 
   // MARK: - Polling
@@ -490,9 +700,23 @@ class EdgeDockCoordinator {
       setAXPosition(session.axElement, position: CGPoint(x: hideX, y: axPos.y))
       Logger.debug("performUndock: hid peeked \(session.appName) → x=\(hideX)", module: "EdgeDock")
     }
+    
+    // Clean up overlay for this session
+    peekOverlays[key]?.orderOut(nil)
+    peekOverlays.removeValue(forKey: key)
 
     cancelPeekAnimation()
     session.unsnap()
+    
+    // Clean up lock state before removing session
+    if session.isLocked {
+      session.isLocked = false
+      lockedSessionIDs.remove(key)
+      lockOrder.removeAll { $0 == key }
+      if targetSessionID == key { targetSessionID = nil }
+      stopLockPositionTracking(sessionID: key)
+    }
+    
     restoreWindowToVisible(session: session)
     sessions.removeValue(forKey: key)
     updateOverlayForEdge(session.edge)
@@ -527,9 +751,17 @@ class EdgeDockCoordinator {
       Logger.debug("Restoring to screen center: \(targetFrame)", module: "EdgeDock")
     }
 
-    // 4. Start from off-screen, animate to target position
+    // 4. Clamp target position to visible screen area
     let restoreScreen = screenForSession(session)
-    let axTarget = nsscreenToAXPosition(targetFrame.origin, windowSize: targetFrame.size)
+    let vf = restoreScreen.visibleFrame
+    let w = targetFrame.width
+    let h = targetFrame.height
+    let clampedX = max(vf.minX, min(targetFrame.origin.x, vf.maxX - w))
+    let clampedY = max(vf.minY, min(targetFrame.origin.y, vf.maxY - h))
+    let clampedFrame = NSRect(x: clampedX, y: clampedY, width: w, height: h)
+
+    // 5. Start from off-screen, animate to clamped target position
+    let axTarget = nsscreenToAXPosition(clampedFrame.origin, windowSize: clampedFrame.size)
     let startX = slideStartX(edge: session.edge, windowWidth: session.savedFrame.width, screen: restoreScreen)
 
     setAXPosition(session.axElement, position: CGPoint(x: startX, y: axTarget.y))
@@ -557,8 +789,9 @@ class EdgeDockCoordinator {
     guard let session = sessions[key] else { return }
 
     // Instantly hide any previously peeked window (no animation — must not coexist)
+    // But skip if the previous session is locked — keep it visible
     if let prevKey = peekedSessionID, prevKey != key,
-       let prevSession = sessions[prevKey], prevSession.isPeeking {
+       let prevSession = sessions[prevKey], prevSession.isPeeking, !prevSession.isLocked {
       prevSession.isPeeking = false
       let cid = CGSMainConnectionID()
       _ = CGSSetWindowAlpha(cid, CInt(prevSession.windowID), 0.01)
@@ -569,7 +802,14 @@ class EdgeDockCoordinator {
       Logger.debug("Instant hide previous peek: \(prevSession.appName)", module: "EdgeDock")
     }
 
-    cancelPeekAnimation()
+    // Only cancel animation if previous session is not locked
+    // (locked sessions should keep their overlay and border)
+    if let prevKey = peekedSessionID, let prevSession = sessions[prevKey], prevSession.isLocked {
+      // Just invalidate the timer, don't destroy overlay/border
+      peekAnimationTimer?.invalidate(); peekAnimationTimer = nil
+    } else {
+      cancelPeekAnimation()
+    }
 
     session.isPeeking = true
     peekedSessionID = key
@@ -584,11 +824,16 @@ class EdgeDockCoordinator {
 
     // Peek: fully visible, flush against the session's screen edge (not global edge)
     let screenFrame = screen.frame
+    let visibleFrame = screen.visibleFrame
     let peekX: CGFloat = (session.edge == "left")
       ? screenFrame.minX                                    // window's left edge at screen left
       : (screenFrame.maxX - session.savedFrame.width)       // window's right edge at screen right
+    
+    // Ensure Y position keeps window fully on screen
+    let windowH = session.savedFrame.height
+    let peekY: CGFloat = min(max(axSavedPos.y, visibleFrame.minY), visibleFrame.maxY - windowH)
 
-    animateSmoothX(from: startX, to: peekX, y: axSavedPos.y,
+    animateSmoothX(from: startX, to: peekX, y: peekY,
                    axElement: session.axElement, windowID: session.windowID,
                    alphaFrom: 1.0, alphaTo: 1.0,
                    duration: 0.35, easeOut: true)
@@ -597,13 +842,24 @@ class EdgeDockCoordinator {
     NSRunningApplication(processIdentifier: session.pid)?.activate()
     AXUIElementPerformAction(session.axElement, kAXRaiseAction as CFString)
 
-    showPeekColorBorder(session: session, peekX: peekX, peekY: axSavedPos.y, screen: screen)
+    showPeekColorBorder(session: session, peekX: peekX, peekY: peekY, screen: screen)
+    
+    // Don't show overlay on peek — only show on Control+Option
+    // Store the peek frame for later use when lock is toggled
+    let primaryH = NSScreen.screens.first?.frame.height ?? 1080
+    let peekNSY = primaryH - peekY - session.savedFrame.height
+    session.lastPeekFrame = NSRect(x: peekX, y: peekNSY, width: session.savedFrame.width, height: session.savedFrame.height)
+    
     Logger.debug("Peek: \(session.appName) x: \(startX) → \(peekX) screen=\(screen.localizedName)", module: "EdgeDock")
   }
 
   private func unpeekWindow() {
     assertOnMainThread()
     guard let key = peekedSessionID, let session = sessions[key] else { return }
+    
+    // Don't unpeek if session is locked
+    guard !session.isLocked else { return }
+    
     cancelPeekAnimation()
     session.isPeeking = false
 
@@ -624,6 +880,11 @@ class EdgeDockCoordinator {
   private func cancelPeekAnimation() {
     peekAnimationTimer?.invalidate(); peekAnimationTimer = nil
     peekColorBorder?.orderOut(nil); peekColorBorder = nil
+    // Only destroy current peek's overlay, not locked overlays
+    if let key = peekedSessionID, let overlay = peekOverlays[key] {
+      overlay.orderOut(nil)
+      peekOverlays.removeValue(forKey: key)
+    }
   }
 
   private func showPeekColorBorder(session: EdgeDockSession, peekX: CGFloat, peekY: CGFloat, screen: NSScreen) {
@@ -638,6 +899,54 @@ class EdgeDockCoordinator {
       : NSRect(x: peekX + session.savedFrame.width, y: nsY, width: bw, height: session.savedFrame.height)
 
     peekColorBorder = EdgeDockPeekBorder(frame: borderFrame, color: color)
+  }
+  
+  private func showPeekOverlay(session: EdgeDockSession, peekFrame: NSRect) {
+    // Hide all other overlays first
+    for (id, overlay) in peekOverlays {
+      if id != session.id {
+        overlay.orderOut(nil)
+      }
+    }
+    
+    // Remove existing overlay for this session if any
+    peekOverlays[session.id]?.orderOut(nil)
+    
+    let overlay = EdgeDockPeekOverlay(session: session, peekFrame: peekFrame)
+    
+    // Set initial lock state
+    overlay.setLocked(session.isLocked)
+    
+    // Set callbacks
+    overlay.onLockToggle = { [weak self] in
+      self?.toggleLock(sessionID: session.id)
+    }
+    
+    overlay.onRestore = { [weak self] in
+      self?.restoreWindowFromPeek(sessionID: session.id)
+    }
+    
+    peekOverlays[session.id] = overlay
+    overlay.orderFrontRegardless()
+  }
+  
+  private func restoreWindowFromPeek(sessionID: String) {
+    guard let session = sessions[sessionID] else { return }
+    
+    // Clean up this session's overlay
+    peekOverlays[sessionID]?.orderOut(nil)
+    peekOverlays.removeValue(forKey: sessionID)
+    
+    // Cancel any pending animations
+    cancelPeekAnimation()
+    
+    // Unlock if locked
+    if session.isLocked {
+      unlockSession(sessionID: sessionID)
+    }
+    
+    // Perform undock (restore window to original position)
+    performUndock(key: sessionID)
   }
 
   // MARK: - Overlay Management
@@ -667,12 +976,13 @@ class EdgeDockCoordinator {
     ov.associatedScreen = screen
     ov.associatedEdge = edge
 
+    // Include all sessions — locked ones will be displayed differently
     let entries = edgeSessions.map { s in
       DockedWindowEntry(pid: s.pid, windowID: s.windowID, axElement: s.axElement,
                         bundleID: s.bundleID, appName: s.appName, windowTitle: s.windowTitle,
                         savedFrame: s.savedFrame, preDockFrame: s.preDockFrame,
                         edge: s.edge, screenID: s.screenID,
-                        colorIndex: s.colorIndex)
+                        colorIndex: s.colorIndex, isLocked: s.isLocked)
     }
 
     switch ov.currentMode {
@@ -682,15 +992,18 @@ class EdgeDockCoordinator {
       ov.showLineStrip(entries: entries, edge: edge, screen: screen)
     }
 
-    ov.orderFrontRegardless()
+    // bar 模式由 BarClickWindow 处理视觉，overlay 保持隐藏不拦截事件
+    if ov.currentMode == .lineStrip {
+      ov.orderFrontRegardless()
+    }
     ensureOtherOverlayVisible(currentEdge: edge)
     startAutoHideTimer()
     Logger.debug("updateOverlayForEdge: overlay shown, mode=\(ov.currentMode)", module: "EdgeDock")
   }
 
   private func ensureOtherOverlayVisible(currentEdge: String) {
-    if currentEdge == "right", let left = leftOverlay, left.isOverlayVisible { left.orderFrontRegardless() }
-    else if currentEdge == "left", let right = rightOverlay, right.isOverlayVisible { right.orderFrontRegardless() }
+    if currentEdge == "right", let left = leftOverlay, left.isOverlayVisible, left.currentMode == .lineStrip { left.orderFrontRegardless() }
+    else if currentEdge == "left", let right = rightOverlay, right.isOverlayVisible, right.currentMode == .lineStrip { right.orderFrontRegardless() }
   }
 
   // MARK: - Overlay Callbacks
@@ -711,12 +1024,13 @@ class EdgeDockCoordinator {
     let edgeSessions = sessions.values.filter { $0.edge == edge && $0.isSnapped }
     guard !edgeSessions.isEmpty else { return }
 
+    // Include all sessions — locked ones will be displayed differently
     let entries = edgeSessions.map { s in
       DockedWindowEntry(pid: s.pid, windowID: s.windowID, axElement: s.axElement,
                         bundleID: s.bundleID, appName: s.appName, windowTitle: s.windowTitle,
                         savedFrame: s.savedFrame, preDockFrame: s.preDockFrame,
                         edge: s.edge, screenID: s.screenID,
-                        colorIndex: s.colorIndex)
+                        colorIndex: s.colorIndex, isLocked: s.isLocked)
     }
 
     Logger.info("Bar clicked: \(edge) edge, \(entries.count) entries", module: "EdgeDock")
@@ -729,12 +1043,21 @@ class EdgeDockCoordinator {
   }
 
   private func handleLineHover(entry: DockedWindowEntry) {
+    // Skip locked sessions — don't trigger peek
+    guard !entry.isLocked else { return }
+    
     stopAutoHideTimer()
     let key = "\(entry.pid)_\(entry.windowID)"
     // Stop the PREVIOUS peeked session's leave timer (not the new entry's),
     // because handleLineUnhover started the timer on the old session
     if let prevKey = peekedSessionID, prevKey != key {
       sessions[prevKey]?.stopPeekLeaveTimer()
+      
+      // If previous session is locked, ensure new peek appears above it
+      if let prevSession = sessions[prevKey], prevSession.isLocked {
+        // The new peek will automatically be on top due to window ordering
+        Logger.debug("Peeking over locked session: \(prevSession.appName)", module: "EdgeDock")
+      }
     }
     peekWindow(key: key)
   }
@@ -755,9 +1078,17 @@ class EdgeDockCoordinator {
 
   private func handleLineClicked(entry: DockedWindowEntry) {
     let key = "\(entry.pid)_\(entry.windowID)"
-    Logger.info("Line clicked: \(entry.appName) key=\(key)", module: "EdgeDock")
-    unpeekWindow()
-    performUndock(key: key)
+    
+    if entry.isLocked {
+      // Locked session: unlock instead of undock
+      Logger.info("Line clicked (locked): unlocking \(entry.appName)", module: "EdgeDock")
+      unlockSession(sessionID: key)
+    } else {
+      // Normal session: undock
+      Logger.info("Line clicked: \(entry.appName) key=\(key)", module: "EdgeDock")
+      unpeekWindow()
+      performUndock(key: key)
+    }
   }
 
   // MARK: - Auto-Hide Timer (2s)
