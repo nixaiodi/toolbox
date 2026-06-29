@@ -890,8 +890,13 @@ class EdgeDockCoordinator {
       : (screenFrame.maxX - session.savedFrame.width)       // window's right edge at screen right
     
     // Ensure Y position keeps window fully on screen
+    // visibleFrame is in AppKit coords (Y up from bottom); axSavedPos is in CG/AX coords (Y down from primary top).
+    // Convert visibleFrame bounds to CG/AX coords before clamping.
     let windowH = session.savedFrame.height
-    let peekY: CGFloat = min(max(axSavedPos.y, visibleFrame.minY), visibleFrame.maxY - windowH)
+    let primaryH = NSScreen.screens.first?.frame.height ?? 1080
+    let cgVisTopY = primaryH - visibleFrame.maxY
+    let cgVisBottomY = primaryH - visibleFrame.minY - windowH
+    let peekY: CGFloat = min(max(axSavedPos.y, cgVisTopY), cgVisBottomY)
 
     animateSmoothX(from: startX, to: peekX, y: peekY,
                    axElement: session.axElement, windowID: session.windowID,
@@ -909,7 +914,6 @@ class EdgeDockCoordinator {
     
     // Don't show overlay on peek — only show on Control+Option
     // Store the peek frame for later use when lock is toggled
-    let primaryH = NSScreen.screens.first?.frame.height ?? 1080
     let peekNSY = primaryH - peekY - session.savedFrame.height
     session.lastPeekFrame = NSRect(x: peekX, y: peekNSY, width: session.savedFrame.width, height: session.savedFrame.height)
     
