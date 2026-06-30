@@ -370,6 +370,14 @@ class EdgeDockCoordinator {
   private func lockSession(sessionID: String) {
     guard let session = sessions[sessionID], !session.isLocked else { return }
     
+    // Cancel any in-flight peek animation — two competing timers would fight
+    // over the window position, leaving ~40px visible after unlock.
+    if peekedSessionID == sessionID {
+      peekAnimationTimer?.invalidate(); peekAnimationTimer = nil
+      peekColorBorder?.orderOut(nil); peekColorBorder = nil
+      session.stopPeekLeaveTimer()
+    }
+    
     session.isLocked = true
     lockedSessionIDs.insert(sessionID)
     lockOrder.append(sessionID)
@@ -456,26 +464,32 @@ class EdgeDockCoordinator {
     highlightBorders[sessionID]?.orderOut(nil)
     highlightBorders.removeValue(forKey: sessionID)
     
-    // Hide this specific window back to docked position
-    let screen = screenForSession(session)
-    let axSavedPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
-    let hideX = visualHiddenX(edge: session.edge, windowWidth: session.savedFrame.width, screen: screen)
-    let currentPos = getAXPosition(session.axElement) ?? CGPoint(x: hideX, y: axSavedPos.y)
+    // Stop any in-flight peek leave timer so it doesn't interfere
+    session.stopPeekLeaveTimer()
     
-    animateSmoothX(from: currentPos.x, to: hideX, y: axSavedPos.y,
-                   axElement: session.axElement, windowID: session.windowID,
-                   alphaFrom: 1.0, alphaTo: 0.01,
-                   duration: 0.3, easeOut: false)
-    
-    // Clear peekedSessionID if this was the peeked session
+    // Clear peekedSessionID BEFORE hiding, so overlay rebuild
+    // won't trigger handleLineHover → peekWindow to re-peek this window.
     if peekedSessionID == sessionID { peekedSessionID = nil }
     
-    // Refresh line strip to show unlocked state
-    updateOverlayForEdge(session.edge)
+    // Use hideWindow() (same 3-step strategy as initial dock) instead of
+    // animateSmoothX(). Special windows like phone-mirror can lag behind
+    // during rapid AX position changes in animation, leaving ~40px visible.
+    let screen = screenForSession(session)
+    let axSavedPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
+    hideWindow(axElement: session.axElement, windowID: session.windowID,
+               edge: session.edge, windowWidth: session.savedFrame.width,
+               axY: axSavedPos.y, screen: screen)
     
-    // Start auto-hide timer if no other sessions are locked
-    if lockedSessionIDs.isEmpty {
-      startAutoHideTimer()
+    // Defer overlay rebuild to avoid showLineStrip() triggering mouseEntered
+    // which would re-peek the window via handleLineHover → peekWindow.
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else { return }
+      self.updateOverlayForEdge(session.edge)
+      
+      // Start auto-hide timer if no other sessions are locked
+      if self.lockedSessionIDs.isEmpty {
+        self.startAutoHideTimer()
+      }
     }
     
     Logger.info("Session unlocked: \(session.appName)", module: "EdgeDock")
@@ -932,13 +946,11 @@ class EdgeDockCoordinator {
 
     let screen = screenForSession(session)
     let axSavedPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
-    let hideX = visualHiddenX(edge: session.edge, windowWidth: session.savedFrame.width, screen: screen)
-    let currentPos = getAXPosition(session.axElement) ?? CGPoint(x: hideX, y: axSavedPos.y)
 
-    animateSmoothX(from: currentPos.x, to: hideX, y: axSavedPos.y,
-                   axElement: session.axElement, windowID: session.windowID,
-                   alphaFrom: 1.0, alphaTo: 0.01,
-                   duration: 0.3, easeOut: false)
+    // Use hideWindow() directly — same proven 3-step strategy as initial dock.
+    hideWindow(axElement: session.axElement, windowID: session.windowID,
+               edge: session.edge, windowWidth: session.savedFrame.width,
+               axY: axSavedPos.y, screen: screen)
 
     peekedSessionID = nil
     
@@ -952,7 +964,7 @@ class EdgeDockCoordinator {
       }
     }
     
-    Logger.debug("Unpeek: \(session.appName) → x=\(hideX) screen=\(screen.localizedName)", module: "EdgeDock")
+    Logger.debug("Unpeek: \(session.appName) → hideWindow edge=\(session.edge) screen=\(screen.localizedName)", module: "EdgeDock")
   }
 
   private func cancelPeekAnimation() {
@@ -1163,6 +1175,7 @@ class EdgeDockCoordinator {
       }
     }
     RunLoop.main.add(timer, forMode: .common)
+    peekAnimationTimer?.invalidate()
     peekAnimationTimer = timer
   }
 
