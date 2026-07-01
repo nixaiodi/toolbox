@@ -277,12 +277,15 @@ class EdgeDockOverlayWindow: NSWindow {
     associatedScreen = screen
     resizeForLineStripMode(screen)
     stopBarClickTap()
-    ignoresMouseEvents = false
+    // Block mouse events during rebuild to prevent mouseEntered → peekWindow race
+    ignoresMouseEvents = true
     orderFrontRegardless()
 
     cleanupHoverTracking()
     stripView?.removeFromSuperview()
     lineViews.removeAll()
+    // Also remove any stale strip containers left by collapseToBar race
+    for sv in contentView?.subviews ?? [] { sv.removeFromSuperview() }
 
     guard let cv = self.contentView else { return }
     let stripContainer = NSView()
@@ -333,6 +336,13 @@ class EdgeDockOverlayWindow: NSWindow {
     }
 
     currentMode = .lineStrip
+
+    // Re-enable mouse events after a frame to prevent stale mouseEntered
+    // from re-triggering peekWindow during overlay rebuild (lock→unlock race)
+    DispatchQueue.main.async { [weak self] in
+      self?.ignoresMouseEvents = false
+    }
+
     Logger.debug("showLineStrip: \(entries.count) lines, edge=\(edge), trackingAreas=\(lineTrackingAreas.count)", module: "EdgeDockUI")
   }
 

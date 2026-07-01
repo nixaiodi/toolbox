@@ -120,6 +120,7 @@ class EdgeDockCoordinator {
   private let pollingInterval: TimeInterval = 0.03
   private let ignoredBundleIDs: Set<String> = ["com.apple.dock", "com.apple.finder", "com.toolbox.app"]
   private let deepHideOffset: CGFloat = 20000
+  private var hideSettleWork: [CGWindowID: DispatchWorkItem] = [:]
 
   // MARK: - Init
 
@@ -673,6 +674,10 @@ class EdgeDockCoordinator {
     let visX = visualHiddenX(edge: edge, windowWidth: windowWidth, screen: screen)
     let deepX = deepHiddenX(edge: edge, windowWidth: windowWidth, screen: screen)
 
+    // Cancel any pending settle for this window
+    hideSettleWork[windowID]?.cancel()
+    hideSettleWork.removeValue(forKey: windowID)
+
     // 1. Move to deep storage first (ensures it's completely off-screen during transition)
     setAXPosition(axElement, position: CGPoint(x: deepX, y: axY))
 
@@ -682,9 +687,11 @@ class EdgeDockCoordinator {
     Logger.debug("CGSSetWindowAlpha(0.01) WID=\(windowID) err=\(err)", module: "EdgeDock")
 
     // 3. After brief delay, settle to visualHidden position (1px off-screen)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+    let work = DispatchWorkItem { [weak self] in
       self?.setAXPosition(axElement, position: CGPoint(x: visX, y: axY))
     }
+    hideSettleWork[windowID] = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
 
     Logger.info("Hide: deepX=\(deepX) visX=\(visX) edge=\(edge) screen=\(screen.localizedName) WID=\(windowID)", module: "EdgeDock")
   }
@@ -797,6 +804,11 @@ class EdgeDockCoordinator {
   }
 
   private func restoreWindowToVisible(session: EdgeDockSession, animated: Bool = true) {
+    // Cancel any pending hide settle — prevents async setAXPosition(visX) from
+    // firing during the restore animation and pulling the window back off-screen
+    hideSettleWork[session.windowID]?.cancel()
+    hideSettleWork.removeValue(forKey: session.windowID)
+
     // 1. Restore alpha
     showWindow(axElement: session.axElement, windowID: session.windowID)
 
