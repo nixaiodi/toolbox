@@ -41,13 +41,26 @@ class DockAXInspector {
     let primaryScreen = NSScreen.screens.first?.frame ?? CGRect(x: 0, y: 0, width: 1920, height: 1080)
     let screenArea = primaryScreen.width * primaryScreen.height
 
-    var largeCount = 0
-    countLargeThumbnails(element: dockApp, screenArea: screenArea, screen: primaryScreen, count: &largeCount, depth: 0)
-    return largeCount >= 2
+    var largeSizes: [CGSize] = []
+    collectLargeThumbnailSizes(element: dockApp, screenArea: screenArea, screen: primaryScreen, sizes: &largeSizes, depth: 0)
+
+    guard largeSizes.count >= 2 else { return false }
+
+    // Launchpad icons are uniform in size; Mission Control thumbnails vary.
+    // If all thumbnails are nearly identical in size, it's Launchpad, not MC.
+    let avgW = largeSizes.map { $0.width }.reduce(0, +) / CGFloat(largeSizes.count)
+    let avgH = largeSizes.map { $0.height }.reduce(0, +) / CGFloat(largeSizes.count)
+    let maxDeviation = largeSizes.map { max(abs($0.width - avgW), abs($0.height - avgH)) }.max() ?? 0
+    let avgDim = (avgW + avgH) / 2
+    if avgDim > 0 && maxDeviation / avgDim < 0.1 {
+      return false
+    }
+
+    return true
   }
 
-  private func countLargeThumbnails(element: AXUIElement, screenArea: CGFloat, screen: CGRect, count: inout Int, depth: Int) {
-    guard depth < 15 else { return }
+  private func collectLargeThumbnailSizes(element: AXUIElement, screenArea: CGFloat, screen: CGRect, sizes: inout [CGSize], depth: Int) {
+    guard depth < 15, sizes.count < 20 else { return }
 
     if let title = getStringAttribute(element, kAXTitleAttribute), !title.isEmpty,
        let pos = getPointAttribute(element, kAXPositionAttribute),
@@ -58,7 +71,7 @@ class DockAXInspector {
       if areaRatio > 0.003, areaRatio < 0.6 {
         let frame = CGRect(origin: pos, size: size)
         if frame.minY < screen.height - 100 {
-          count += 1
+          sizes.append(size)
         }
       }
     }
@@ -68,8 +81,7 @@ class DockAXInspector {
           let children = childrenRef as? [AXUIElement] else { return }
 
     for child in children {
-      countLargeThumbnails(element: child, screenArea: screenArea, screen: screen, count: &count, depth: depth + 1)
-      if count >= 2 { return }
+      collectLargeThumbnailSizes(element: child, screenArea: screenArea, screen: screen, sizes: &sizes, depth: depth + 1)
     }
   }
 

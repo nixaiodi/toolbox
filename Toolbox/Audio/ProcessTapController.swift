@@ -74,7 +74,7 @@ class ProcessTapController {
     // MARK: - Init / Deinit
 
     init() {
-        // 每 5 秒输出一次 IOProc 诊断信息
+      #if DEBUG
         let timer = Timer(timeInterval: 5.0, repeats: true) { [weak self] _ in
             guard let self = self else { return }
             let calls = ProcessTapController.ioCallCount
@@ -86,6 +86,7 @@ class ProcessTapController {
         }
         RunLoop.main.add(timer, forMode: .common)
         diagTimer = timer
+      #endif
     }
 
     deinit {
