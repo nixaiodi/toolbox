@@ -48,6 +48,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   private var coreEngineInitialized = false
   private var hoverWindowCancellable: AnyCancellable?
   private var healthCheckTimer: Timer?
+  private var isSleeping = false
 
   // Signal handling for graceful shutdown (kill command)
   private static weak var sharedEdgeDock: EdgeDockCoordinator?
@@ -98,8 +99,32 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     // 5. 启动音量控制服务（不依赖辅助功能权限）
     audioVolume.start()
+    
+    // 6. 监听睡眠/唤醒事件
+    let center = NSWorkspace.shared.notificationCenter
+    center.addObserver(self, selector: #selector(systemWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
+    center.addObserver(self, selector: #selector(systemDidWake), name: NSWorkspace.didWakeNotification, object: nil)
 
     Logger.info("Application did finish launching", module: "AppDelegate")
+  }
+  
+  @objc private func systemWillSleep() {
+    isSleeping = true
+    healthCheckTimer?.invalidate()
+    Logger.info("System going to sleep, health check paused", module: "AppDelegate")
+  }
+  
+  @objc private func systemDidWake() {
+    isSleeping = false
+    // 唤醒后重启健康检查
+    healthCheckTimer = Timer.scheduledTimer(
+      withTimeInterval: 30.0,
+      repeats: true
+    ) { [weak self] _ in
+      guard !(self?.isSleeping ?? true) else { return }
+      self?.performHealthCheck()
+    }
+    Logger.info("System woke up, health check resumed", module: "AppDelegate")
   }
 
   func applicationWillTerminate(_ notification: Notification) {
@@ -191,6 +216,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       withTimeInterval: 30.0,
       repeats: true
     ) { [weak self] _ in
+      guard !(self?.isSleeping ?? true) else { return }
       self?.performHealthCheck()
     }
 

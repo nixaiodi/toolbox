@@ -23,8 +23,14 @@ class AudioAppDetector: ObservableObject {
     var defaultVolume: Float = 0.5
     /// 已记录的应用音量
     private var savedVolumes: [String: Float] = [:]
+    /// 用户调整过音量的应用信息（用于在没有播放音频时也能显示）
+    private var savedAppInfo: [String: (name: String, icon: NSImage?)] = [:]
     /// PID -> AudioObjectIDs 映射（供 ProcessTapController 使用）
     var pidToObjectIDs: [pid_t: [AudioObjectID]] = [:]
+    /// bundleId -> 最后一次检测到播放音频的时间
+    private var lastAudioTime: [String: Date] = [:]
+    /// 当程序超时（30分钟无音频活动）时的回调（用于停止 Process Tap）
+    var onAppTimeout: ((String) -> Void)?
     /// 当程序停止播放音频时的回调（用于停止 Process Tap）
     var onAppRemoved: ((pid_t) -> Void)?
     /// 当检测到新程序且有保存音量时的回调（用于自动创建 Process Tap）
@@ -52,6 +58,11 @@ class AudioAppDetector: ObservableObject {
     func saveVolume(bundleId: String, volume: Float) {
         savedVolumes[bundleId] = volume
     }
+    
+    /// 保存应用信息（用于在没有播放音频时也能显示）
+    func saveAppInfo(bundleId: String, name: String, icon: NSImage?) {
+        savedAppInfo[bundleId] = (name: name, icon: icon)
+    }
 
     /// 获取指定 PID 的 AudioObjectID 列表（用于创建 Process Tap）
     func getAudioObjectIDs(for pid: pid_t) -> [AudioObjectID] {
@@ -72,42 +83,92 @@ class AudioAppDetector: ObservableObject {
             newMapping[info.pid] = info.audioObjectIDs
         }
         pidToObjectIDs = newMapping
+        
+        // 保存正在播放音频的程序信息（包括图标）
+        let now = Date()
+        for info in processInfos {
+            savedAppInfo[info.bundleID] = (name: info.name, icon: info.icon)
+            lastAudioTime[info.bundleID] = now
+        }
 
+        // 检查超时：超过30分钟没有音频活动的程序，停止 Process Tap
+        let timeout: TimeInterval = 30 * 60 // 30分钟
+        var timedOutBundleIds: [String] = []
+        for (bundleId, lastTime) in lastAudioTime {
+            if now.timeIntervalSince(lastTime) > timeout {
+                // 检查是否还有自定义音量
+                if let volume = savedVolumes[bundleId], volume < 0.99 {
+                    timedOutBundleIds.append(bundleId)
+                }
+            }
+        }
+        for bundleId in timedOutBundleIds {
+            onAppTimeout?(bundleId)
+            lastAudioTime.removeValue(forKey: bundleId)
+        }
+        
         // 构建新的 AudioApp 列表
-        let currentPIDs = Set(audioApps.map { $0.id })
-        let newPIDs = Set(processInfos.map { $0.pid })
-
-        // 移除不再活跃的
-        let removedPIDs = currentPIDs.subtracting(newPIDs)
-        if !removedPIDs.isEmpty {
-            audioApps.removeAll { removedPIDs.contains($0.id) }
-            // 通知停止对应的 Process Tap
-            for pid in removedPIDs {
-                onAppRemoved?(pid)
+        var newApps: [AudioApp] = []
+        
+        // 1. 添加正在播放音频的程序（使用最新的图标）
+        let playingBundleIds = Set(processInfos.map { $0.bundleID })
+        for info in processInfos {
+            let savedVolume = savedVolumes[info.bundleID]
+            let volume = savedVolume ?? defaultVolume
+            newApps.append(AudioApp(
+                id: info.pid,
+                bundleId: info.bundleID,
+                name: info.name,
+                icon: info.icon,
+                volume: volume
+            ))
+            
+            // 如果有自定义音量，自动创建 Process Tap
+            if let saved = savedVolume, saved < 0.99 {
+                let currentPIDs = Set(audioApps.map { $0.id })
+                if !currentPIDs.contains(info.pid) {
+                    onAppDetected?(info.pid, info.bundleID, volume)
+                }
             }
         }
-
-        // 添加新出现的
-        let addedPIDs = newPIDs.subtracting(currentPIDs)
-        for info in processInfos where addedPIDs.contains(info.pid) {
-            // 只添加有自定义音量的程序（音量不是100%）
-            let volume = savedVolumes[info.bundleID] ?? defaultVolume
-            if volume < 0.99 {
-                audioApps.append(AudioApp(
-                    id: info.pid,
-                    bundleId: info.bundleID,
-                    name: info.name,
-                    icon: info.icon,
-                    volume: volume
-                ))
-                // 自动应用保存的音量设置（创建 Process Tap）
-                onAppDetected?(info.pid, info.bundleID, volume)
+        
+        // 2. 保留用户调整过音量但当前没有播放音频的程序（30分钟内）
+        for (bundleId, savedVolume) in savedVolumes {
+            guard savedVolume < 0.99 else { continue }
+            if playingBundleIds.contains(bundleId) { continue }
+            if newApps.contains(where: { $0.bundleId == bundleId }) { continue }
+            
+            // 检查是否超时
+            if let lastTime = lastAudioTime[bundleId], now.timeIntervalSince(lastTime) > timeout {
+                continue // 已超时，不显示
+            }
+            
+            if let appInfo = savedAppInfo[bundleId] {
+                if let existingApp = audioApps.first(where: { $0.bundleId == bundleId }) {
+                    var updatedApp = existingApp
+                    if let icon = appInfo.icon {
+                        updatedApp = AudioApp(
+                            id: existingApp.id,
+                            bundleId: existingApp.bundleId,
+                            name: existingApp.name,
+                            icon: icon,
+                            volume: existingApp.volume
+                        )
+                    }
+                    newApps.append(updatedApp)
+                } else {
+                    let fakePID = -Int32(bundleId.hashValue & 0x7FFFFFFF)
+                    newApps.append(AudioApp(
+                        id: fakePID,
+                        bundleId: bundleId,
+                        name: appInfo.name,
+                        icon: appInfo.icon,
+                        volume: savedVolume
+                    ))
+                }
             }
         }
-
-        // 按名称排序
-        if !removedPIDs.isEmpty || !addedPIDs.isEmpty {
-            audioApps.sort { $0.name < $1.name }
-        }
+        
+        audioApps = newApps.sorted { $0.name < $1.name }
     }
 }

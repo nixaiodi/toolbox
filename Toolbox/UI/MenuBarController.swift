@@ -196,15 +196,15 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
   
   // MARK: - NSPopoverDelegate
 
-  /// Popover 显示时：加快轮询频率到1秒
+  /// Popover 显示时：加快轮询频率到0.5秒
   func popoverDidShow(_ notification: Notification) {
-    audioVolumeService.setPollingInterval(1.0)
-    Logger.info("Popover shown, polling interval: 1s", module: "MenuBar")
+    audioVolumeService.setPollingInterval(0.5)
+    Logger.info("Popover shown, polling interval: 0.5s", module: "MenuBar")
   }
 
-  /// Popover 关闭后：恢复慢速轮询（25秒）
+  /// Popover 关闭后：恢复慢速轮询（10秒）
   func popoverDidClose(_ notification: Notification) {
-    audioVolumeService.setPollingInterval(25.0)
-    Logger.info("Popover closed, polling interval: 25s", module: "MenuBar")
+    audioVolumeService.setPollingInterval(10.0)
+    Logger.info("Popover closed, polling interval: 10s", module: "MenuBar")
   }
 }

@@ -15,7 +15,7 @@ import CoreGraphics
 // MARK: - Private APIs
 
 @_silgen_name("CGSMainConnectionID")
-private func CGSMainConnectionID() -> CInt
+func CGSMainConnectionID() -> CInt
 
 @_silgen_name("CGSSetWindowAlpha")
 private func CGSSetWindowAlpha(_ cid: CInt, _ wid: CInt, _ alpha: Float) -> CGError

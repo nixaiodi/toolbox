@@ -11,9 +11,22 @@ class WindowHoverTracker: ObservableObject {
   private let lock = NSLock()
   private var pollingTimer: Timer?
   private var isTracking: Bool = false
+  private var isSleeping = false
 
   init(dockInspector: DockAXInspector) {
     self.dockInspector = dockInspector
+    // 监听睡眠/唤醒
+    let center = NSWorkspace.shared.notificationCenter
+    center.addObserver(self, selector: #selector(systemWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
+    center.addObserver(self, selector: #selector(systemDidWake), name: NSWorkspace.didWakeNotification, object: nil)
+  }
+  
+  @objc private func systemWillSleep() {
+    isSleeping = true
+  }
+  
+  @objc private func systemDidWake() {
+    isSleeping = false
   }
 
   func getThreadSafeHoverWindow() -> HoverWindow? {
@@ -79,6 +92,7 @@ class WindowHoverTracker: ObservableObject {
     guard !isTracking else { return }
     isTracking = true
     pollingTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
+      guard !(self?.isSleeping ?? true) else { return }
       self?.pollUpdate()
     }
     Logger.info("Window hover tracking started (polling 80ms)", module: "HoverTrack")

@@ -13,6 +13,21 @@ class AccessibilityService: ObservableObject {
   private var permissionCheckTimer: Timer?
   private let periodicCheckInterval: TimeInterval = 5.0
   private var hasPromptedScreenRecording = false
+  private var isSleeping = false
+  
+  init() {
+    let center = NSWorkspace.shared.notificationCenter
+    center.addObserver(self, selector: #selector(systemWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
+    center.addObserver(self, selector: #selector(systemDidWake), name: NSWorkspace.didWakeNotification, object: nil)
+  }
+  
+  @objc private func systemWillSleep() {
+    isSleeping = true
+  }
+  
+  @objc private func systemDidWake() {
+    isSleeping = false
+  }
 
   func checkAccessibilityPermission() -> Bool {
     let trusted = AXIsProcessTrusted()
@@ -89,6 +104,7 @@ class AccessibilityService: ObservableObject {
   func startPeriodicCheck() {
     guard permissionCheckTimer == nil else { return }
     permissionCheckTimer = Timer.scheduledTimer(withTimeInterval: periodicCheckInterval, repeats: true) { [weak self] _ in
+      guard !(self?.isSleeping ?? true) else { return }
       self?.performPeriodicCheck()
     }
   }

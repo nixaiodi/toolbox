@@ -6,6 +6,22 @@ class MissionControlDetector: ObservableObject {
 
   private var _mcActiveValue: Bool = false
   private let _mcLock = NSLock()
+  private var isSleeping = false
+
+  init(dockInspector: DockAXInspector) {
+    self.dockInspector = dockInspector
+    let center = NSWorkspace.shared.notificationCenter
+    center.addObserver(self, selector: #selector(systemWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
+    center.addObserver(self, selector: #selector(systemDidWake), name: NSWorkspace.didWakeNotification, object: nil)
+  }
+  
+  @objc private func systemWillSleep() {
+    isSleeping = true
+  }
+  
+  @objc private func systemDidWake() {
+    isSleeping = false
+  }
 
   func setMCActive(_ active: Bool) {
     _mcLock.lock()
@@ -47,10 +63,6 @@ class MissionControlDetector: ObservableObject {
   /// 最短激活延迟（秒）——防止手指停在半路时缩略图恰好稳定导致误判
   private let minimumActivationDelay: TimeInterval = 0.35
 
-  init(dockInspector: DockAXInspector) {
-    self.dockInspector = dockInspector
-  }
-
   func startDetection() {
     guard checkTimer == nil else { return }
     scheduleNextCheck()
@@ -64,12 +76,14 @@ class MissionControlDetector: ObservableObject {
   }
 
   private func scheduleNextCheck() {
+    guard !isSleeping else { return }
     // 三档间隔：完全空闲 1.5s / 已检测到缩略图(动画未稳定) 0.15s / MC 已激活 0.15s
     let interval: TimeInterval = (isMissionControlActive || hasDetectedThumbnails) ? 0.15 : 1.5
     checkTimer = Timer.scheduledTimer(
       withTimeInterval: interval,
       repeats: false
     ) { [weak self] _ in
+      guard !(self?.isSleeping ?? true) else { return }
       self?.performCheck()
       self?.scheduleNextCheck()
     }

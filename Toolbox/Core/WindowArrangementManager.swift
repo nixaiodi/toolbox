@@ -35,13 +35,29 @@ class WindowArrangementManager {
 
   /// 定期清理旧的 saved states（每 60 秒）
   private var cleanupTimer: Timer?
+  /// 是否处于睡眠状态
+  private var isSleeping = false
 
   init(settingsService: SettingsService) {
     self.settingsService = settingsService
     // 每 60 秒清理一次旧的 saved states，防止内存泄漏
     cleanupTimer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
+      guard !(self?.isSleeping ?? true) else { return }
       self?.executor.clearAllSavedStates()
     }
+    // 监听睡眠/唤醒
+    let center = NSWorkspace.shared.notificationCenter
+    center.addObserver(self, selector: #selector(systemWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
+    center.addObserver(self, selector: #selector(systemDidWake), name: NSWorkspace.didWakeNotification, object: nil)
+  }
+  
+  @objc private func systemWillSleep() {
+    isSleeping = true
+    stopPolling()
+  }
+  
+  @objc private func systemDidWake() {
+    isSleeping = false
   }
 
   func install() -> Bool {
@@ -348,8 +364,10 @@ class WindowArrangementManager {
   // MARK: - Polling
 
   private func startPolling() {
+    guard !isSleeping else { return }
     stopPolling()
     positionPollingTimer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
+      guard !(self?.isSleeping ?? true) else { return }
       self?.evaluateState()
     }
     RunLoop.main.add(positionPollingTimer!, forMode: .common)

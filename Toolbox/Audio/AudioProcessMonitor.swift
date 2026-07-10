@@ -35,7 +35,9 @@ class AudioProcessMonitor {
     private var refreshTask: Task<Void, Never>?
     private var lastPIDs: Set<pid_t> = []
     /// 当前轮询间隔（秒）
-    private var currentInterval: TimeInterval = 25
+    private var currentInterval: TimeInterval = 10
+    /// 是否处于睡眠状态
+    private var isSleeping = false
     
     /// 系统守护进程/服务 的 bundle ID 前缀或完整 ID（排除）
     private let excludedPatterns: Set<String> = [
@@ -62,6 +64,7 @@ class AudioProcessMonitor {
     func start(handler: @escaping ProcessChangeHandler) {
         self.onChange = handler
         installPropertyListener()
+        installSleepObservers()
         refreshProcesses()
         Logger.info("AudioProcessMonitor started", module: "AudioMonitor")
 
@@ -70,7 +73,7 @@ class AudioProcessMonitor {
     }
     
     /// 设置轮询间隔
-    /// - Parameter interval: 轮询间隔（秒），面板关闭时25秒，面板打开时1秒
+    /// - Parameter interval: 轮询间隔（秒），面板关闭时10秒，面板打开时0.5秒
     func setPollingInterval(_ interval: TimeInterval) {
         currentInterval = interval
         // 重启轮询任务以应用新的间隔
@@ -83,7 +86,9 @@ class AudioProcessMonitor {
     private func startPolling() {
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: UInt64(self?.currentInterval ?? 25) * 1_000_000_000)
+                try? await Task.sleep(nanoseconds: UInt64(self?.currentInterval ?? 10) * 1_000_000_000)
+                // 睡眠状态下不轮询
+                guard !(self?.isSleeping ?? true) else { continue }
                 self?.refreshProcesses()
             }
         }
@@ -94,6 +99,31 @@ class AudioProcessMonitor {
         refreshTask?.cancel()
         refreshTask = nil
         removePropertyListener()
+        removeSleepObservers()
+    }
+
+    // MARK: - Sleep/Wake Observers
+
+    private func installSleepObservers() {
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(self, selector: #selector(systemWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
+        center.addObserver(self, selector: #selector(systemDidWake), name: NSWorkspace.didWakeNotification, object: nil)
+    }
+
+    private func removeSleepObservers() {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+
+    @objc private func systemWillSleep() {
+        isSleeping = true
+        Logger.info("System going to sleep, polling paused", module: "AudioMonitor")
+    }
+
+    @objc private func systemDidWake() {
+        isSleeping = false
+        // 唤醒后立即刷新一次
+        refreshProcesses()
+        Logger.info("System woke up, polling resumed", module: "AudioMonitor")
     }
 
     // MARK: - CoreAudio Property Listener

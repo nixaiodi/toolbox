@@ -8,6 +8,7 @@
 
 import Foundation
 import Combine
+import AppKit
 
 /// 音量控制协调服务
 class AudioVolumeService: ObservableObject {
@@ -46,17 +47,10 @@ class AudioVolumeService: ObservableObject {
         setupBindings()
         loadConfig()
         
-        // 设置回调：当程序停止播放音频时，停止对应的 Process Tap
+        // 设置回调：当程序停止播放音频时，保持 Process Tap 活跃
+        // 由 AudioAppDetector 的超时机制管理（30分钟无活动后自动停止）
         appDetector.onAppRemoved = { [weak self] pid in
-            guard let self = self else { return }
-            if #available(macOS 14.2, *) {
-                if let tap = self._tapController as? ProcessTapController {
-                    if tap.hasTap(for: pid) {
-                        tap.stopTap(for: pid)
-                        Logger.info("Stopped tap for PID \(pid) (app removed from active list)", module: "AudioVolume")
-                    }
-                }
-            }
+            // 不做任何操作，保持 Process Tap 活跃
         }
         
         // 设置回调：当检测到新程序且有保存音量时，自动创建 Process Tap
@@ -77,6 +71,22 @@ class AudioVolumeService: ObservableObject {
             }
         }
 
+        // 设置回调：当程序超时（30分钟无音频活动）时，停止 Process Tap
+        appDetector.onAppTimeout = { [weak self] bundleId in
+            guard let self = self else { return }
+            if #available(macOS 14.2, *) {
+                if let tap = self._tapController as? ProcessTapController {
+                    // 找到对应的 PID 并停止 Tap
+                    for app in self.appDetector.audioApps {
+                        if app.bundleId == bundleId && tap.hasTap(for: app.id) {
+                            tap.stopTap(for: app.id)
+                            Logger.info("Stopped tap for \(bundleId) (30min timeout)", module: "AudioVolume")
+                        }
+                    }
+                }
+            }
+        }
+        
         // 子服务变化转发到自身
         systemVolume.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
@@ -120,7 +130,11 @@ class AudioVolumeService: ObservableObject {
         if let index = appDetector.audioApps.firstIndex(where: { $0.id == pid }) {
             appDetector.audioApps[index].volume = volume
             let bundleId = appDetector.audioApps[index].bundleId
+            let name = appDetector.audioApps[index].name
+            let icon = appDetector.audioApps[index].icon
+            // 保存音量和应用信息
             appDetector.saveVolume(bundleId: bundleId, volume: volume)
+            appDetector.saveAppInfo(bundleId: bundleId, name: name, icon: icon)
         }
 
         // 确保有活跃的 Tap（仅 macOS 14.2+）
@@ -174,6 +188,11 @@ class AudioVolumeService: ObservableObject {
                     for (bundleId, info) in appVolumes {
                         if let vol = info["volume"] as? Float {
                             appDetector.saveVolume(bundleId: bundleId, volume: vol)
+                        }
+                        if let name = info["name"] as? String {
+                            // 通过 bundleId 获取应用图标
+                            let icon = NSWorkspace.shared.icon(forFile: NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId)?.path ?? "")
+                            appDetector.saveAppInfo(bundleId: bundleId, name: name, icon: icon)
                         }
                     }
                 }
