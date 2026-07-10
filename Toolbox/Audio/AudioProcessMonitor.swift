@@ -19,7 +19,6 @@ struct AudioProcessInfo {
     let bundleID: String
     let name: String
     let icon: NSImage?
-    let isRunning: Bool  // 进程是否真正在运行音频流
 }
 
 /// 音频进程检测器
@@ -35,9 +34,9 @@ class AudioProcessMonitor {
     private var propertyListenerInstalled = false
     private var refreshTask: Task<Void, Never>?
     private var lastPIDs: Set<pid_t> = []
-    /// PID -> 是否正在运行音频流
-    private var pidIsRunning: [pid_t: Bool] = [:]
-
+    /// 当前轮询间隔（秒）
+    private var currentInterval: TimeInterval = 25
+    
     /// 系统守护进程/服务 的 bundle ID 前缀或完整 ID（排除）
     private let excludedPatterns: Set<String> = [
         "com.apple.controlcenter",
@@ -66,10 +65,25 @@ class AudioProcessMonitor {
         refreshProcesses()
         Logger.info("AudioProcessMonitor started", module: "AudioMonitor")
 
-        // 每 2.5 秒定时刷新（更实时地检测音频应用变化）
+        // 启动轮询任务
+        startPolling()
+    }
+    
+    /// 设置轮询间隔
+    /// - Parameter interval: 轮询间隔（秒），面板关闭时25秒，面板打开时1秒
+    func setPollingInterval(_ interval: TimeInterval) {
+        currentInterval = interval
+        // 重启轮询任务以应用新的间隔
+        refreshTask?.cancel()
+        startPolling()
+        Logger.info("Polling interval set to \(interval)s", module: "AudioMonitor")
+    }
+    
+    /// 启动轮询任务
+    private func startPolling() {
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                try? await Task.sleep(nanoseconds: UInt64(self?.currentInterval ?? 25) * 1_000_000_000)
                 self?.refreshProcesses()
             }
         }
@@ -175,6 +189,9 @@ class AudioProcessMonitor {
             guard let pid = getProcessPID(objID) else { continue }
             guard pid != selfPid else { continue }
 
+            // 检查进程是否真正在运行音频流（不只是注册了对象）
+            guard isProcessRunningAudio(objID) else { continue }
+
             let bundleID = getProcessBundleID(objID) ?? ""
 
             // 排除系统守护进程
@@ -189,16 +206,9 @@ class AudioProcessMonitor {
                 ?? NSRunningApplication(processIdentifier: resolvedPid)?.bundleIdentifier
                 ?? bundleID
 
-            // 记录进程是否正在运行音频流
-            let isRunning = isProcessRunningAudio(objID)
-
             pidToObjectIDs[resolvedPid, default: []].append(objID)
             if pidToBundleID[resolvedPid] == nil {
                 pidToBundleID[resolvedPid] = resolvedBundleID
-            }
-            // 记录 isRunning 状态（如果任一 objectID 正在运行，则认为进程正在运行）
-            if isRunning {
-                pidIsRunning[resolvedPid] = true
             }
         }
 
@@ -210,6 +220,9 @@ class AudioProcessMonitor {
                 pidToApp[app.processIdentifier] = app
             }
         }
+
+        // 获取当前有可见窗口的应用 PID（用于过滤后台空闲应用）
+        let pidsWithWindows = getOnScreenWindowPIDs()
 
         // 每个 PID 的原始信息
         struct RawEntry {
@@ -250,24 +263,32 @@ class AudioProcessMonitor {
         var result: [AudioProcessInfo] = []
 
         for (bundleID, entries) in bundleIDToEntries {
-            // 选择主进程：优先选 audioObjectIDs 最多的
+            // 选择主进程：优先选有可见窗口的，其次选 audioObjectIDs 最多的
             let best = entries.max { a, b in
-                a.audioObjIDs.count < b.audioObjIDs.count
+                let aHasWindow = pidsWithWindows.contains(a.pid)
+                let bHasWindow = pidsWithWindows.contains(b.pid)
+                if aHasWindow != bHasWindow { return !aHasWindow }  // 有窗口的优先
+                return a.audioObjIDs.count < b.audioObjIDs.count    // objectIDs 多的优先
             }!
 
             // 合并所有进程的 AudioObjectIDs
             let allObjIDs = entries.flatMap { $0.audioObjIDs }
 
-            // 检查该 bundleID 下是否有任何进程正在运行音频
-            let isRunning = entries.contains { pidIsRunning[$0.pid] == true }
+            // 过滤：只显示有可见窗口的应用（排除仅注册音频但未使用的应用）
+            // 例外：如果应用当前是活跃应用（前台），也显示
+            let hasWindow = pidsWithWindows.contains(best.pid)
+            let isActive = best.app.isActive
+            if !hasWindow && !isActive {
+                Logger.info("应用 \(best.name)(\(best.pid)) 无可见窗口且非活跃，过滤", module: "AudioMonitor")
+                continue
+            }
 
             result.append(AudioProcessInfo(
                 pid: best.pid,
                 audioObjectIDs: allObjIDs,
                 bundleID: bundleID,
                 name: best.name,
-                icon: best.app.icon,
-                isRunning: isRunning
+                icon: best.app.icon
             ))
         }
 
@@ -304,7 +325,6 @@ class AudioProcessMonitor {
     }
     
     /// 检查进程是否真正在运行音频流
-    /// 使用 kAudioProcessPropertyIsRunning 判断进程是否活跃
     private func isProcessRunningAudio(_ objectID: AudioObjectID) -> Bool {
         var isRunning: UInt32 = 0
         var size = UInt32(MemoryLayout<UInt32>.size)

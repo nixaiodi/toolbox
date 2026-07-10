@@ -193,18 +193,18 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
   @objc private func quitAction() {
     quitApp()
   }
-
+  
   // MARK: - NSPopoverDelegate
 
-  /// Popover 显示时按需激活音频模块（系统音量监听 + 应用音量枚举 + 可能的 Process Tap）。
-  /// 由 AppKit 可靠触发，替代 SwiftUI 在 NSHostingController 下不可靠的 onAppear。
+  /// Popover 显示时：加快轮询频率到1秒
   func popoverDidShow(_ notification: Notification) {
-    audioVolumeService.activateAppDetection()
+    audioVolumeService.setPollingInterval(1.0)
+    Logger.info("Popover shown, polling interval: 1s", module: "MenuBar")
   }
 
-  /// Popover 关闭后延迟停止音频模块：拆除所有 Process Tap、停检测与系统音量监听，
-  /// 使菜单栏录制指示点在宽限期内消失（仅关闭面板时有活动，未打开面板时为零）。
+  /// Popover 关闭后：恢复慢速轮询（25秒）
   func popoverDidClose(_ notification: Notification) {
-    audioVolumeService.scheduleDeactivateAppDetection()
+    audioVolumeService.setPollingInterval(25.0)
+    Logger.info("Popover closed, polling interval: 25s", module: "MenuBar")
   }
 }

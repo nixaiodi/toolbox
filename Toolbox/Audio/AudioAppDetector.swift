@@ -25,6 +25,10 @@ class AudioAppDetector: ObservableObject {
     private var savedVolumes: [String: Float] = [:]
     /// PID -> AudioObjectIDs 映射（供 ProcessTapController 使用）
     var pidToObjectIDs: [pid_t: [AudioObjectID]] = [:]
+    /// 当程序停止播放音频时的回调（用于停止 Process Tap）
+    var onAppRemoved: ((pid_t) -> Void)?
+    /// 当检测到新程序且有保存音量时的回调（用于自动创建 Process Tap）
+    var onAppDetected: ((pid_t, String, Float) -> Void)?
 
     // MARK: - Public API
 
@@ -39,6 +43,11 @@ class AudioAppDetector: ObservableObject {
     func stopDetecting() {
         monitor.stop()
     }
+    
+    /// 设置轮询间隔
+    func setPollingInterval(_ interval: TimeInterval) {
+        monitor.setPollingInterval(interval)
+    }
 
     func saveVolume(bundleId: String, volume: Float) {
         savedVolumes[bundleId] = volume
@@ -47,6 +56,11 @@ class AudioAppDetector: ObservableObject {
     /// 获取指定 PID 的 AudioObjectID 列表（用于创建 Process Tap）
     func getAudioObjectIDs(for pid: pid_t) -> [AudioObjectID] {
         return pidToObjectIDs[pid] ?? []
+    }
+    
+    /// 获取当前正在播放音频的 PID 集合
+    var activeAudioPIDs: Set<pid_t> {
+        return Set(audioApps.map { $0.id })
     }
 
     // MARK: - Private
@@ -63,40 +77,36 @@ class AudioAppDetector: ObservableObject {
         let currentPIDs = Set(audioApps.map { $0.id })
         let newPIDs = Set(processInfos.map { $0.pid })
 
-        // 移除不再活跃的（不在 processInfos 中的）
+        // 移除不再活跃的
         let removedPIDs = currentPIDs.subtracting(newPIDs)
         if !removedPIDs.isEmpty {
             audioApps.removeAll { removedPIDs.contains($0.id) }
+            // 通知停止对应的 Process Tap
+            for pid in removedPIDs {
+                onAppRemoved?(pid)
+            }
         }
 
         // 添加新出现的
         let addedPIDs = newPIDs.subtracting(currentPIDs)
         for info in processInfos where addedPIDs.contains(info.pid) {
+            // 只添加有自定义音量的程序（音量不是100%）
             let volume = savedVolumes[info.bundleID] ?? defaultVolume
-            audioApps.append(AudioApp(
-                id: info.pid,
-                bundleId: info.bundleID,
-                name: info.name,
-                icon: info.icon,
-                volume: volume
-            ))
-        }
-
-        // 过滤规则：
-        // 1. 有自定义音量（非100%）→ 显示
-        // 2. 音量100% + 正在播放音频 → 显示
-        // 3. 音量100% + 没有播放音频 → 不显示
-        audioApps.removeAll { app in
-            let isDefaultVolume = app.volume > 0.99
-            let processInfo = processInfos.first(where: { $0.pid == app.id })
-            let isRunning = processInfo?.isRunning ?? false
-            // 只有音量非100%的保存记录才算"自定义音量"
-            let hasCustomVolume = (savedVolumes[app.bundleId] ?? 1.0) < 0.99
-            return isDefaultVolume && !isRunning && !hasCustomVolume
+            if volume < 0.99 {
+                audioApps.append(AudioApp(
+                    id: info.pid,
+                    bundleId: info.bundleID,
+                    name: info.name,
+                    icon: info.icon,
+                    volume: volume
+                ))
+                // 自动应用保存的音量设置（创建 Process Tap）
+                onAppDetected?(info.pid, info.bundleID, volume)
+            }
         }
 
         // 按名称排序
-        if !removedPIDs.isEmpty || !addedPIDs.isEmpty || !audioApps.isEmpty {
+        if !removedPIDs.isEmpty || !addedPIDs.isEmpty {
             audioApps.sort { $0.name < $1.name }
         }
     }
