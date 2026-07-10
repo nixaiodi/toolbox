@@ -63,7 +63,7 @@ class AudioAppDetector: ObservableObject {
         let currentPIDs = Set(audioApps.map { $0.id })
         let newPIDs = Set(processInfos.map { $0.pid })
 
-        // 移除不再活跃的
+        // 移除不再活跃的（不在 processInfos 中的）
         let removedPIDs = currentPIDs.subtracting(newPIDs)
         if !removedPIDs.isEmpty {
             audioApps.removeAll { removedPIDs.contains($0.id) }
@@ -82,8 +82,21 @@ class AudioAppDetector: ObservableObject {
             ))
         }
 
+        // 过滤规则：
+        // 1. 有自定义音量（非100%）→ 显示
+        // 2. 音量100% + 正在播放音频 → 显示
+        // 3. 音量100% + 没有播放音频 → 不显示
+        audioApps.removeAll { app in
+            let isDefaultVolume = app.volume > 0.99
+            let processInfo = processInfos.first(where: { $0.pid == app.id })
+            let isRunning = processInfo?.isRunning ?? false
+            // 只有音量非100%的保存记录才算"自定义音量"
+            let hasCustomVolume = (savedVolumes[app.bundleId] ?? 1.0) < 0.99
+            return isDefaultVolume && !isRunning && !hasCustomVolume
+        }
+
         // 按名称排序
-        if !removedPIDs.isEmpty || !addedPIDs.isEmpty {
+        if !removedPIDs.isEmpty || !addedPIDs.isEmpty || !audioApps.isEmpty {
             audioApps.sort { $0.name < $1.name }
         }
     }

@@ -25,6 +25,8 @@ class AudioVolumeService: ObservableObject {
     // MARK: - Private Properties
 
     private var cancellables = Set<AnyCancellable>()
+    private var deactivateWorkItem: DispatchWorkItem?
+    private var appDetectionActive = false
     private let configDir: URL
     private let configFile: URL
 
@@ -59,16 +61,69 @@ class AudioVolumeService: ObservableObject {
     // MARK: - Public Methods
 
     func start() {
-        systemVolume.startPolling()
-        appDetector.startDetecting()
+        // 启动时不启动任何 CoreAudio 活动（含系统音量监听）。
+        // 全部改为按需：打开面板时由 MenuBarController 的 NSPopoverDelegate 触发
+        // activateAppDetection()，关闭面板后由 scheduleDeactivateAppDetection() 在宽限期内停止。
+        // 这样"未打开面板"时进程完全不碰 CoreAudio，彻底规避菜单栏录制指示点常驻。
     }
 
     func stop() {
+        deactivateWorkItem?.cancel()
+        deactivateWorkItem = nil
+        appDetectionActive = false
         systemVolume.stopPolling()
         appDetector.stopDetecting()
         if #available(macOS 14.2, *) {
             tapController?.stopAllTaps()
         }
+    }
+
+    // MARK: - On-demand App Audio Detection
+
+    /// 用户打开音量面板时调用：按需启动应用音频检测（枚举进程 + 可能创建 Tap）。
+    /// 未打开面板时完全不触碰 CoreAudio，避免菜单栏录音指示点常驻。
+    func activateAppDetection() {
+        deactivateWorkItem?.cancel()
+        deactivateWorkItem = nil
+        guard !appDetectionActive else { return }
+        appDetectionActive = true
+        systemVolume.startPolling()   // 按需启动系统音量监听（仅面板打开期间运行，关闭后停）
+        appDetector.startDetecting()
+        
+        // 延迟恢复已保存的音量设置（等待应用检测完成）
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.restoreSavedVolumes()
+        }
+        
+        Logger.info("App audio detection activated (on-demand)", module: "AudioVolume")
+    }
+
+    /// 用户关闭音量面板后延迟停止：30s 宽限期避免快速切换导致频繁启停。
+    func scheduleDeactivateAppDetection(delay: TimeInterval = 30) {
+        deactivateWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.deactivateAppDetection()
+        }
+        deactivateWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    private func deactivateAppDetection() {
+        deactivateWorkItem = nil
+        guard appDetectionActive else { return }
+        appDetectionActive = false
+        systemVolume.stopPolling()
+        appDetector.stopDetecting()
+        if #available(macOS 14.2, *), let tap = tapController {
+            // 只停止音量为100%的Tap（无实际缩放效果），保持有自定义音量的Tap
+            for app in appDetector.audioApps {
+                if app.volume > 0.99, tap.hasTap(for: app.id) {
+                    tap.stopTap(for: app.id)
+                    Logger.info("Stopped tap for PID \(app.id) (volume=100%)", module: "AudioVolume")
+                }
+            }
+        }
+        Logger.info("App audio detection deactivated (on-demand)", module: "AudioVolume")
     }
 
     /// 设置系统总音量
@@ -102,6 +157,12 @@ class AudioVolumeService: ObservableObject {
             }
         }
 
+        // 音量回到满档(≈1.0)时，Tap 已无实际缩放效果：销毁以释放 IOProc 与录音指示器
+        if #available(macOS 14.2, *), let tap = tapController,
+           volume > 0.99, tap.hasTap(for: pid) {
+            tap.stopTap(for: pid)
+        }
+
         saveConfig()
     }
 
@@ -119,6 +180,28 @@ class AudioVolumeService: ObservableObject {
                 self?.appDetector.defaultVolume = vol
             }
             .store(in: &cancellables)
+    }
+    
+    /// 恢复已保存的音量设置（为所有已检测到且有保存音量的应用创建Tap）
+    private func restoreSavedVolumes() {
+        guard appDetectionActive else { return }
+        
+        for app in appDetector.audioApps {
+            // 只为有自定义音量（非100%）的应用创建Tap
+            if app.volume < 0.99 {
+                if #available(macOS 14.2, *), let tap = tapController {
+                    if !tap.hasTap(for: app.id) {
+                        let objectIDs = appDetector.getAudioObjectIDs(for: app.id)
+                        if !objectIDs.isEmpty {
+                            let success = tap.startTap(for: app.id, audioObjectIDs: objectIDs, volume: app.volume)
+                            if success {
+                                Logger.info("Restored volume for \(app.name) (PID \(app.id)): \(String(format: "%.2f", app.volume))", module: "AudioVolume")
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Config Persistence

@@ -13,7 +13,7 @@ import SwiftUI
 import AppKit
 
 /// 菜单栏控制器（ViewModel 角色）
-class MenuBarController: NSObject, ObservableObject, NSMenuDelegate {
+class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDelegate {
 
   // MARK: - Private Properties
 
@@ -113,6 +113,7 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate {
         audioVolumeService: audioVolumeService
       )
     )
+    popover.delegate = self
   }
 
   /// 显示 Popover
@@ -191,5 +192,19 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate {
 
   @objc private func quitAction() {
     quitApp()
+  }
+
+  // MARK: - NSPopoverDelegate
+
+  /// Popover 显示时按需激活音频模块（系统音量监听 + 应用音量枚举 + 可能的 Process Tap）。
+  /// 由 AppKit 可靠触发，替代 SwiftUI 在 NSHostingController 下不可靠的 onAppear。
+  func popoverDidShow(_ notification: Notification) {
+    audioVolumeService.activateAppDetection()
+  }
+
+  /// Popover 关闭后延迟停止音频模块：拆除所有 Process Tap、停检测与系统音量监听，
+  /// 使菜单栏录制指示点在宽限期内消失（仅关闭面板时有活动，未打开面板时为零）。
+  func popoverDidClose(_ notification: Notification) {
+    audioVolumeService.scheduleDeactivateAppDetection()
   }
 }
