@@ -2,7 +2,7 @@ import AppKit
 import Combine
 import CoreGraphics
 
-class WindowHoverTracker: ObservableObject {
+class WindowHoverTracker: NSObject, ObservableObject {
 
   @Published var currentHoverWindow: HoverWindow?
   var isMCActive: Bool = false
@@ -15,10 +15,17 @@ class WindowHoverTracker: ObservableObject {
 
   init(dockInspector: DockAXInspector) {
     self.dockInspector = dockInspector
+    super.init()
     // 监听睡眠/唤醒
     let center = NSWorkspace.shared.notificationCenter
     center.addObserver(self, selector: #selector(systemWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
     center.addObserver(self, selector: #selector(systemDidWake), name: NSWorkspace.didWakeNotification, object: nil)
+  }
+
+  deinit {
+    NSWorkspace.shared.notificationCenter.removeObserver(self)
+    pollingTimer?.invalidate()
+    pollingTimer = nil
   }
   
   @objc private func systemWillSleep() {
@@ -91,11 +98,11 @@ class WindowHoverTracker: ObservableObject {
   func startTracking() {
     guard !isTracking else { return }
     isTracking = true
-    pollingTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
+    pollingTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
       guard !(self?.isSleeping ?? true) else { return }
       self?.pollUpdate()
     }
-    Logger.info("Window hover tracking started (polling 80ms)", module: "HoverTrack")
+    Logger.info("Window hover tracking started (polling 100ms)", module: "HoverTrack")
   }
 
   func stopTracking() {

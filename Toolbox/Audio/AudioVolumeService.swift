@@ -131,10 +131,9 @@ class AudioVolumeService: ObservableObject {
             appDetector.audioApps[index].volume = volume
             let bundleId = appDetector.audioApps[index].bundleId
             let name = appDetector.audioApps[index].name
-            let icon = appDetector.audioApps[index].icon
-            // 保存音量和应用信息
+            // 保存音量 + 应用名称（图标按需获取）
             appDetector.saveVolume(bundleId: bundleId, volume: volume)
-            appDetector.saveAppInfo(bundleId: bundleId, name: name, icon: icon)
+            appDetector.saveAppInfo(bundleId: bundleId, name: name)
         }
 
         // 确保有活跃的 Tap（仅 macOS 14.2+）
@@ -154,7 +153,7 @@ class AudioVolumeService: ObservableObject {
 
         // 音量回到满档(≈1.0)时，Tap 已无实际缩放效果：销毁以释放 IOProc 与录音指示器
         if #available(macOS 14.2, *), let tap = tapController,
-           volume > 0.99, tap.hasTap(for: pid) {
+           volume >= 0.99, tap.hasTap(for: pid) {
             tap.stopTap(for: pid)
         }
 
@@ -190,9 +189,8 @@ class AudioVolumeService: ObservableObject {
                             appDetector.saveVolume(bundleId: bundleId, volume: vol)
                         }
                         if let name = info["name"] as? String {
-                            // 通过 bundleId 获取应用图标
-                            let icon = NSWorkspace.shared.icon(forFile: NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId)?.path ?? "")
-                            appDetector.saveAppInfo(bundleId: bundleId, name: name, icon: icon)
+                            // 图标按需从系统获取，不持久化
+                            appDetector.saveAppInfo(bundleId: bundleId, name: name)
                         }
                     }
                 }

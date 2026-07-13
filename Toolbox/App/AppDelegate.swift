@@ -26,6 +26,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   private var keyboardInterceptor: KeyboardInterceptor?
   private var highlightManager: HighlightOverlayManager?
   private var actionExecutor: WindowActionExecutor?
+  private var eventTapManager: EventTapManager?
 
   // MARK: - 窗口排列
 
@@ -47,11 +48,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   private var coreEngineInitialized = false
   private var hoverWindowCancellable: AnyCancellable?
-  private var healthCheckTimer: Timer?
   private var isSleeping = false
 
   // Signal handling for graceful shutdown (kill command)
   private static weak var sharedEdgeDock: EdgeDockCoordinator?
+
+  /// 恢复所有已吸附的窗口（供 MenuBarController 调用）
+  static func restoreAllDockedWindows() {
+    sharedEdgeDock?.restoreAllWindows()
+  }
+
+  /// 当前吸附的窗口数量
+  static var dockedWindowCount: Int {
+    sharedEdgeDock?.dockedWindowCount ?? 0
+  }
 
   private func setupSignalHandlers() {
     signal(SIGTERM) { _ in
@@ -110,21 +120,29 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   
   @objc private func systemWillSleep() {
     isSleeping = true
-    healthCheckTimer?.invalidate()
-    Logger.info("System going to sleep, health check paused", module: "AppDelegate")
+    // 合盖时：所有组件暂停，能耗归零
+    edgeDockCoordinator?.suspend()
+    windowArrangementManager?.suspend()
+    audioVolumeService?.systemVolume.suspend()
+    audioVolumeService?.appDetector.stopDetecting()
+    scrollWheelFlipper?.suspend()
+    missionControlDetector?.stopDetection()
+    windowHoverTracker?.stopTracking()
+    eventTapManager?.uninstall()
+    Logger.info("System going to sleep — all components suspended", module: "AppDelegate")
   }
-  
+
   @objc private func systemDidWake() {
     isSleeping = false
-    // 唤醒后重启健康检查
-    healthCheckTimer = Timer.scheduledTimer(
-      withTimeInterval: 30.0,
-      repeats: true
-    ) { [weak self] _ in
-      guard !(self?.isSleeping ?? true) else { return }
-      self?.performHealthCheck()
-    }
-    Logger.info("System woke up, health check resumed", module: "AppDelegate")
+    // 开盖时：恢复所有组件
+    edgeDockCoordinator?.resume()
+    windowArrangementManager?.resume()
+    audioVolumeService?.systemVolume.startListening()
+    audioVolumeService?.appDetector.startDetecting()
+    scrollWheelFlipper?.resume()
+    missionControlDetector?.startDetection()  // 重启MC检测（含Dock observer注册 + 状态重置）
+    eventTapManager?.install()
+    Logger.info("System woke up — all components resumed", module: "AppDelegate")
   }
 
   func applicationWillTerminate(_ notification: Notification) {
@@ -160,6 +178,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       actionExecutor: executor
     )
 
+    // --- 统一 CGEvent Tap 管理器 ---
+    let tapManager = EventTapManager()
+    self.eventTapManager = tapManager
+
     // --- 窗口排列功能 ---
     let arrangementManager = WindowArrangementManager(settingsService: settings)
     arrangementManager.install()
@@ -172,6 +194,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     // --- 鼠标滚轮翻转功能 ---
     self.scrollWheelFlipper = ScrollWheelFlipper(settingsService: settings)
+    self.scrollWheelFlipper?.register(with: tapManager)
     if settings.enableScrollWheelFlip {
       self.scrollWheelFlipper?.install()
     }
@@ -186,6 +209,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       tracker?.startTracking()
       arrangementManager?.setMCActive(true)
       self?.edgeDockCoordinator?.setMCActive(true)
+      self?.keyboardInterceptor?.activate()
     }
     detector.onMissionControlDeactivated = { [weak tracker, weak arrangementManager, weak self] in
       tracker?.isMCActive = false
@@ -193,6 +217,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       self?.highlightManager?.hideHighlight()
       arrangementManager?.setMCActive(false)
       self?.edgeDockCoordinator?.setMCActive(false)
+      self?.keyboardInterceptor?.deactivate()
     }
 
     hoverWindowCancellable = tracker.$currentHoverWindow
@@ -205,20 +230,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
       }
 
-    if !interceptor.install() {
-      Logger.error("Failed to install keyboard interceptor", module: "AppDelegate")
-    }
+    // --- 键盘拦截器（MC 激活时才注册到 EventTapManager）---
+    interceptor.register(with: tapManager)
+
+    // --- 高亮覆盖层（MC 激活时注册到 tap manager）---
+    highlight.register(with: tapManager)
 
     detector.startDetection()
     accessibilityService?.startPeriodicCheck()
-
-    healthCheckTimer = Timer.scheduledTimer(
-      withTimeInterval: 30.0,
-      repeats: true
-    ) { [weak self] _ in
-      guard !(self?.isSleeping ?? true) else { return }
-      self?.performHealthCheck()
-    }
 
     // 连接交通灯点击 → 窗口操作
     highlight.hoverTracker = tracker
@@ -238,38 +257,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   /// 清理所有核心引擎资源
   private func teardownCoreEngine() {
-    healthCheckTimer?.invalidate()
-    healthCheckTimer = nil
     accessibilityService?.stopPeriodicCheck()
     keyboardInterceptor?.uninstall()
     windowArrangementManager?.uninstall()
     edgeDockCoordinator?.uninstall()
     scrollWheelFlipper?.uninstall()
+    highlightManager?.hideHighlight()
     missionControlDetector?.stopDetection()
     windowHoverTracker?.stopTracking()
-    highlightManager?.hideHighlight()
+    eventTapManager?.uninstall()
+    eventTapManager = nil
     hoverWindowCancellable?.cancel()
     hoverWindowCancellable = nil
 
     Logger.info("Core engine torn down", module: "AppDelegate")
-  }
-
-  // MARK: - Health Check
-
-  /// 定期检查 Event Tap 健康状态
-  private func performHealthCheck() {
-    guard let interceptor = keyboardInterceptor else { return }
-
-    if !interceptor.isEventTapEnabled() {
-      Logger.warning("Event Tap health check: tap is disabled, attempting reinstall", module: "HealthCheck")
-
-      interceptor.uninstall()
-      if interceptor.install() {
-        Logger.info("Event Tap reinstalled successfully", module: "HealthCheck")
-      } else {
-        Logger.error("Event Tap reinstall failed", module: "HealthCheck")
-      }
-    }
   }
 
   // MARK: - Native Tiling
@@ -285,25 +286,45 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       return
     }
 
-    // 通过 defaults write 禁用系统原生窗口吸附
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
-    process.arguments = ["write", "com.apple.WindowManager", "EnableStandardClickToShowDock", "-bool", "NO"]
+    // 异步执行 defaults write，避免阻塞 launchd 导致 watchdog 超时
+    DispatchQueue.global(qos: .utility).async {
+      let semaphore = DispatchSemaphore(value: 0)
+      let timeout: TimeInterval = 5.0
 
-    do {
-      try process.run()
-      process.waitUntilExit()
+      let process = Process()
+      process.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
+      process.arguments = ["write", "com.apple.WindowManager", "EnableStandardClickToShowDock", "-bool", "NO"]
+      process.terminationHandler = { _ in semaphore.signal() }
 
-      let process2 = Process()
-      process2.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
-      process2.arguments = ["write", "com.apple.WindowManager", "GloballyEnabled", "-bool", "NO"]
-      try process2.run()
-      process2.waitUntilExit()
+      do {
+        try process.run()
+        let result = semaphore.wait(timeout: .now() + timeout)
+        if result == .timedOut {
+          process.terminate()
+          Logger.warning("禁用原生窗口吸附超时 (5s)", module: "AppDelegate")
+          return
+        }
 
-      defaults.set(true, forKey: key)
-      Logger.info("已禁用 macOS 原生窗口吸附 (EnableStandardClickToShowDock=NO, GloballyEnabled=NO)", module: "AppDelegate")
-    } catch {
-      Logger.warning("禁用原生窗口吸附失败: \(error)", module: "AppDelegate")
+        let process2 = Process()
+        process2.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
+        process2.arguments = ["write", "com.apple.WindowManager", "GloballyEnabled", "-bool", "NO"]
+        process2.terminationHandler = { _ in semaphore.signal() }
+
+        try process2.run()
+        let result2 = semaphore.wait(timeout: .now() + timeout)
+        if result2 == .timedOut {
+          process2.terminate()
+          Logger.warning("禁用原生窗口吸附超时 (5s)", module: "AppDelegate")
+          return
+        }
+
+        DispatchQueue.main.async {
+          defaults.set(true, forKey: key)
+          Logger.info("已禁用 macOS 原生窗口吸附 (EnableStandardClickToShowDock=NO, GloballyEnabled=NO)", module: "AppDelegate")
+        }
+      } catch {
+        Logger.warning("禁用原生窗口吸附失败: \(error)", module: "AppDelegate")
+      }
     }
   }
 }

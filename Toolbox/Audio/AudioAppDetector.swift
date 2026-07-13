@@ -23,8 +23,8 @@ class AudioAppDetector: ObservableObject {
     var defaultVolume: Float = 0.5
     /// 已记录的应用音量
     private var savedVolumes: [String: Float] = [:]
-    /// 用户调整过音量的应用信息（用于在没有播放音频时也能显示）
-    private var savedAppInfo: [String: (name: String, icon: NSImage?)] = [:]
+    /// 已记录的应用信息（仅名称，图标按需从系统获取）
+    private var savedAppInfo: [String: String] = [:]
     /// PID -> AudioObjectIDs 映射（供 ProcessTapController 使用）
     var pidToObjectIDs: [pid_t: [AudioObjectID]] = [:]
     /// bundleId -> 最后一次检测到播放音频的时间
@@ -59,9 +59,9 @@ class AudioAppDetector: ObservableObject {
         savedVolumes[bundleId] = volume
     }
     
-    /// 保存应用信息（用于在没有播放音频时也能显示）
-    func saveAppInfo(bundleId: String, name: String, icon: NSImage?) {
-        savedAppInfo[bundleId] = (name: name, icon: icon)
+    /// 保存应用名称（图标按需从系统获取）
+    func saveAppInfo(bundleId: String, name: String) {
+        savedAppInfo[bundleId] = name
     }
 
     /// 获取指定 PID 的 AudioObjectID 列表（用于创建 Process Tap）
@@ -84,10 +84,10 @@ class AudioAppDetector: ObservableObject {
         }
         pidToObjectIDs = newMapping
         
-        // 保存正在播放音频的程序信息（包括图标）
+        // 保存正在播放音频的程序名称
         let now = Date()
         for info in processInfos {
-            savedAppInfo[info.bundleID] = (name: info.name, icon: info.icon)
+            savedAppInfo[info.bundleID] = info.name
             lastAudioTime[info.bundleID] = now
         }
 
@@ -97,7 +97,7 @@ class AudioAppDetector: ObservableObject {
         for (bundleId, lastTime) in lastAudioTime {
             if now.timeIntervalSince(lastTime) > timeout {
                 // 检查是否还有自定义音量
-                if let volume = savedVolumes[bundleId], volume < 0.99 {
+                if let volume = savedVolumes[bundleId], volume <= 0.99 {
                     timedOutBundleIds.append(bundleId)
                 }
             }
@@ -131,44 +131,9 @@ class AudioAppDetector: ObservableObject {
                 }
             }
         }
-        
-        // 2. 保留用户调整过音量但当前没有播放音频的程序（30分钟内）
-        for (bundleId, savedVolume) in savedVolumes {
-            guard savedVolume < 0.99 else { continue }
-            if playingBundleIds.contains(bundleId) { continue }
-            if newApps.contains(where: { $0.bundleId == bundleId }) { continue }
-            
-            // 检查是否超时
-            if let lastTime = lastAudioTime[bundleId], now.timeIntervalSince(lastTime) > timeout {
-                continue // 已超时，不显示
-            }
-            
-            if let appInfo = savedAppInfo[bundleId] {
-                if let existingApp = audioApps.first(where: { $0.bundleId == bundleId }) {
-                    var updatedApp = existingApp
-                    if let icon = appInfo.icon {
-                        updatedApp = AudioApp(
-                            id: existingApp.id,
-                            bundleId: existingApp.bundleId,
-                            name: existingApp.name,
-                            icon: icon,
-                            volume: existingApp.volume
-                        )
-                    }
-                    newApps.append(updatedApp)
-                } else {
-                    let fakePID = -Int32(bundleId.hashValue & 0x7FFFFFFF)
-                    newApps.append(AudioApp(
-                        id: fakePID,
-                        bundleId: bundleId,
-                        name: appInfo.name,
-                        icon: appInfo.icon,
-                        volume: savedVolume
-                    ))
-                }
-            }
-        }
-        
+
+        // 仅显示当前正在播放音频的应用
+        // savedVolumes 仍保留，用于应用重新播放时自动恢复之前调过的音量
         audioApps = newApps.sorted { $0.name < $1.name }
     }
 }

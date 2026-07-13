@@ -27,7 +27,7 @@ class DockAXInspector {
 
   private var cachedThumbnails: [MCThumbnail] = []
   private var lastCacheTime: Date = .distantPast
-  private let cacheDuration: TimeInterval = 0.08
+  private var cacheDuration: TimeInterval = 0.08
   private let lock = NSLock()
 
   private var dockPID: pid_t? {
@@ -35,7 +35,12 @@ class DockAXInspector {
   }
 
   func isMissionControlActive() -> Bool {
-    guard let pid = dockPID else { return false }
+    return checkMissionControlActive().isActive
+  }
+
+  /// 单次遍历同时返回 MC 是否激活 + 缩略图列表，避免双重 AX 树遍历
+  func checkMissionControlActive() -> (isActive: Bool, thumbnails: [MCThumbnail]) {
+    guard let pid = dockPID else { return (false, []) }
 
     let dockApp = AXUIElementCreateApplication(pid)
     let primaryScreen = NSScreen.screens.first?.frame ?? CGRect(x: 0, y: 0, width: 1920, height: 1080)
@@ -44,7 +49,7 @@ class DockAXInspector {
     var largeSizes: [CGSize] = []
     collectLargeThumbnailSizes(element: dockApp, screenArea: screenArea, screen: primaryScreen, sizes: &largeSizes, depth: 0)
 
-    guard largeSizes.count >= 2 else { return false }
+    guard largeSizes.count >= 2 else { return (false, []) }
 
     // Launchpad icons are uniform in size; Mission Control thumbnails vary.
     // If all thumbnails are nearly identical in size, it's Launchpad, not MC.
@@ -53,10 +58,20 @@ class DockAXInspector {
     let maxDeviation = largeSizes.map { max(abs($0.width - avgW), abs($0.height - avgH)) }.max() ?? 0
     let avgDim = (avgW + avgH) / 2
     if avgDim > 0 && maxDeviation / avgDim < 0.1 {
-      return false
+      return (false, [])
     }
 
-    return true
+    // MC 已确认激活，收集完整缩略图（同一次遍历，不再额外调用 collectThumbnailFrames）
+    var results: [MCThumbnail] = []
+    collectThumbnails(element: dockApp, screenArea: screenArea, screen: primaryScreen, results: &results, depth: 0)
+    resolveEmptyTitles(&results)
+
+    return (true, results)
+  }
+
+  /// 设置缓存持续时间（供 MissionControlDetector 根据状态调整）
+  func setCacheDuration(_ duration: TimeInterval) {
+    cacheDuration = duration
   }
 
   private func collectLargeThumbnailSizes(element: AXUIElement, screenArea: CGFloat, screen: CGRect, sizes: inout [CGSize], depth: Int) {

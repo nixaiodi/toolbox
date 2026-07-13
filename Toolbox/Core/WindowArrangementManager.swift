@@ -1,7 +1,7 @@
 import AppKit
 import CoreGraphics
 
-class WindowArrangementManager {
+class WindowArrangementManager: NSObject {
 
   private enum State {
     case idle
@@ -14,8 +14,7 @@ class WindowArrangementManager {
   private let executor = WindowArrangementExecutor()
   private let settingsService: SettingsService
 
-  private var eventTap: CFMachPort?
-  private var runLoopSource: CFRunLoopSource?
+  private var eventMonitor: Any?
   private var state: State = .idle
   private var isDragging = false
   private var mouseButtonHeld = false
@@ -33,76 +32,70 @@ class WindowArrangementManager {
   /// 排列功能状态变化回调（true = 正在追踪拖拽，false = 空闲）
   var onArrangementStateChange: ((Bool) -> Void)?
 
-  /// 定期清理旧的 saved states（每 60 秒）
-  private var cleanupTimer: Timer?
   /// 是否处于睡眠状态
   private var isSleeping = false
 
   init(settingsService: SettingsService) {
     self.settingsService = settingsService
-    // 每 60 秒清理一次旧的 saved states，防止内存泄漏
-    cleanupTimer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
-      guard !(self?.isSleeping ?? true) else { return }
-      self?.executor.clearAllSavedStates()
-    }
+    super.init()
     // 监听睡眠/唤醒
     let center = NSWorkspace.shared.notificationCenter
     center.addObserver(self, selector: #selector(systemWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
     center.addObserver(self, selector: #selector(systemDidWake), name: NSWorkspace.didWakeNotification, object: nil)
   }
+
+  deinit {
+    NSWorkspace.shared.notificationCenter.removeObserver(self)
+    uninstall()
+  }
   
   @objc private func systemWillSleep() {
     isSleeping = true
-    stopPolling()
+    suspend()
   }
-  
+
   @objc private func systemDidWake() {
     isSleeping = false
+    resume()
+  }
+
+  /// 合盖时：移除 NSEvent Monitor + 停止所有 Timer
+  func suspend() {
+    stopPolling()
+    if let monitor = eventMonitor {
+      NSEvent.removeMonitor(monitor)
+      eventMonitor = nil
+    }
+    Logger.info("WindowArrangement suspended", module: "Arrange")
+  }
+
+  /// 开盖时：重新安装 NSEvent Monitor
+  func resume() {
+    guard eventMonitor == nil else { return }
+    let eventMask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+    eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: eventMask) { [weak self] event in
+      self?.handleNSEvent(event)
+    }
+    Logger.info("WindowArrangement resumed", module: "Arrange")
   }
 
   func install() -> Bool {
-    let mask: CGEventMask =
-      (1 << CGEventType.leftMouseDown.rawValue) |
-      (1 << CGEventType.leftMouseDragged.rawValue) |
-      (1 << CGEventType.leftMouseUp.rawValue)
-
-    let tap = CGEvent.tapCreate(
-      tap: .cgSessionEventTap,
-      place: .headInsertEventTap,
-      options: .listenOnly,
-      eventsOfInterest: mask,
-      callback: { (proxy, type, event, refcon) -> Unmanaged<CGEvent>? in
-        guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
-        let mgr = Unmanaged<WindowArrangementManager>.fromOpaque(refcon).takeUnretainedValue()
-        mgr.handleEvent(type: type, event: event)
-        return Unmanaged.passUnretained(event)
-      },
-      userInfo: Unmanaged.passUnretained(self).toOpaque()
-    )
-
-    guard let tap = tap else {
-      Logger.error("WindowArrangementManager: failed to create CGEvent Tap", module: "Arrange")
-      return false
+    // 使用 NSEvent Monitor 替代 CGEvent Tap（更轻量，不需要 AX 权限）
+    let eventMask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+    eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: eventMask) { [weak self] event in
+      self?.handleNSEvent(event)
     }
-
-    self.eventTap = tap
-    let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-    self.runLoopSource = source
-    CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
-    CGEvent.tapEnable(tap: tap, enable: true)
-    Logger.info("WindowArrangementManager: installed", module: "Arrange")
+    Logger.info("WindowArrangementManager: installed (NSEvent Monitor)", module: "Arrange")
     return true
   }
 
   func uninstall() {
     stopPolling()
-    cleanupTimer?.invalidate()
-    cleanupTimer = nil
     executor.clearAllSavedStates()
-    if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: false) }
-    if let source = runLoopSource { CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, .commonModes) }
-    eventTap = nil
-    runLoopSource = nil
+    if let monitor = eventMonitor {
+      NSEvent.removeMonitor(monitor)
+      eventMonitor = nil
+    }
     hideOverlay()
     Logger.info("WindowArrangementManager: uninstalled", module: "Arrange")
   }
@@ -111,24 +104,24 @@ class WindowArrangementManager {
     if active { hideOverlay(); resetState() }
   }
 
-  // MARK: - Event Handling
+  // MARK: - NSEvent Handling
 
-  private func handleEvent(type: CGEventType, event: CGEvent) {
-    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-      if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
-      return
-    }
-
+  private func handleNSEvent(_ event: NSEvent) {
     guard !settingsService.isPaused else { return }
     guard settingsService.enableWindowArrangement else { return }
 
-    let loc = event.location
-    switch type {
+    // NSEvent.mouseLocation 是 AppKit 坐标，转换为 CG 坐标
+    let cgLocation = CGWindowHelpers.flippedPointToCG(NSEvent.mouseLocation)
+
+    switch event.type {
     case .leftMouseDown:
-      handleMouseDown(loc)
-    case .leftMouseDragged: handleMouseDragged(loc)
-    case .leftMouseUp: handleMouseUp(loc)
-    default: break
+      handleMouseDown(cgLocation)
+    case .leftMouseDragged:
+      handleMouseDragged(cgLocation)
+    case .leftMouseUp:
+      handleMouseUp(cgLocation)
+    default:
+      break
     }
   }
 
@@ -397,8 +390,8 @@ class WindowArrangementManager {
           continue
         }
 
-        let appKitPos = CGWindowHelpers.cgToFlipped(bounds.origin)
         let tol: CGFloat = 10
+        // bounds.origin 和 AX kAXPositionAttribute 都是 CG 坐标系，直接比较
         if let match = axWindows.first(where: { axw in
           var pos = CGPoint.zero; var posRef: AnyObject?
           AXUIElementCopyAttributeValue(axw, kAXPositionAttribute as CFString, &posRef)
@@ -406,7 +399,7 @@ class WindowArrangementManager {
           var size = CGSize.zero; var sizeRef: AnyObject?
           AXUIElementCopyAttributeValue(axw, kAXSizeAttribute as CFString, &sizeRef)
           if let v = sizeRef { AXValueGetValue(v as! AXValue, .cgSize, &size) }
-          return abs(pos.x - appKitPos.x) < tol && abs(pos.y - appKitPos.y) < tol &&
+          return abs(pos.x - bounds.origin.x) < tol && abs(pos.y - bounds.origin.y) < tol &&
                  abs(size.width - bounds.width) < tol && abs(size.height - bounds.height) < tol
         }) {
           if !isResizable(match) { continue }
@@ -435,7 +428,7 @@ class WindowArrangementManager {
   /// 使用 CGWindowList 获取窗口实际可视位置（AX 在副屏坐标不可靠）
   private func isInTitleBar(mouseAppKit: CGPoint, axElement: AXUIElement, windowID: CGWindowID) -> Bool {
     guard let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else {
-      return true
+      return false
     }
 
     for w in list {
@@ -454,7 +447,7 @@ class WindowArrangementManager {
       return inHorizontal && inVertical
     }
 
-    return true
+    return false
   }
 
   private func getCGWindowBounds(windowID: CGWindowID) -> CGRect? {

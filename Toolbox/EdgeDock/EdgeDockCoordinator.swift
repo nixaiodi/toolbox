@@ -63,9 +63,8 @@ class EdgeDockCoordinator {
     precondition(Thread.isMainThread, "EdgeDockCoordinator.sessions must be accessed on main thread")
   }
 
-  // MARK: - CGEvent Tap
-  private var eventTap: CFMachPort?
-  private var runLoopSource: CFRunLoopSource?
+  // MARK: - NSEvent Monitor
+  private var eventMonitor: Any?
 
   // MARK: - Overlays (one per screen edge)
   private var leftOverlay: EdgeDockOverlayWindow?
@@ -101,6 +100,7 @@ class EdgeDockCoordinator {
   private var lockedDragSessionID: String? // Session being dragged while locked
   private var lockedDragInitialEdgeX: CGFloat = 0 // Edge X position at drag start
   private var appActivationObserver: NSObjectProtocol?
+  private var appTerminationObserver: NSObjectProtocol?
 
   // MARK: - Auto-Hide Timer (2s)
   private var autoHideTimer: Timer?
@@ -131,36 +131,11 @@ class EdgeDockCoordinator {
   // MARK: - Install / Uninstall
 
   func install() {
-    let eventMask: CGEventMask =
-      (1 << CGEventType.leftMouseDown.rawValue) |
-      (1 << CGEventType.leftMouseDragged.rawValue) |
-      (1 << CGEventType.leftMouseUp.rawValue) |
-      (1 << CGEventType.flagsChanged.rawValue)
-
-    let tap = CGEvent.tapCreate(
-      tap: .cgSessionEventTap,
-      place: .headInsertEventTap,
-      options: .listenOnly,
-      eventsOfInterest: eventMask,
-      callback: { (proxy, type, event, refcon) -> Unmanaged<CGEvent>? in
-        guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
-        let coordinator = Unmanaged<EdgeDockCoordinator>.fromOpaque(refcon).takeUnretainedValue()
-        coordinator.handleEvent(proxy: proxy, type: type, event: event)
-        return Unmanaged.passUnretained(event)
-      },
-      userInfo: Unmanaged.passUnretained(self).toOpaque()
-    )
-
-    guard let tap = tap else {
-      Logger.error("EdgeDock: failed to create event tap", module: "EdgeDock")
-      return
+    // 使用 NSEvent Monitor 替代 CGEvent Tap（更轻量，不需要 AX 权限）
+    let eventMask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .flagsChanged]
+    eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: eventMask) { [weak self] event in
+      self?.handleNSEvent(event)
     }
-
-    self.eventTap = tap
-    let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-    self.runLoopSource = source
-    CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
-    CGEvent.tapEnable(tap: tap, enable: true)
 
     leftOverlay = EdgeDockOverlayWindow(edge: "left")
     rightOverlay = EdgeDockOverlayWindow(edge: "right")
@@ -173,6 +148,14 @@ class EdgeDockCoordinator {
       forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
     ) { [weak self] notification in
       self?.handleAppActivated(notification: notification)
+    }
+
+    // 监听应用退出，清理对应的 EdgeDock session
+    appTerminationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main
+    ) { [weak self] notification in
+      guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+      self?.handleAppTerminated(pid: app.processIdentifier)
     }
     
     Logger.info("EdgeDock coordinator installed (v2.1, recovered \(sessions.count) sessions)", module: "EdgeDock")
@@ -198,15 +181,21 @@ class EdgeDockCoordinator {
     for (_, timer) in lockPositionTimers { timer.invalidate() }
     lockPositionTimers.removeAll()
     
-    // Clean up app activation observer
+    // Clean up observers
     if let observer = appActivationObserver {
       NSWorkspace.shared.notificationCenter.removeObserver(observer)
       appActivationObserver = nil
     }
+    if let observer = appTerminationObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(observer)
+      appTerminationObserver = nil
+    }
 
-    if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap) }
-    if let source = runLoopSource { CFRunLoopSourceInvalidate(source) }
-    eventTap = nil; runLoopSource = nil
+    // 移除 NSEvent Monitor
+    if let monitor = eventMonitor {
+      NSEvent.removeMonitor(monitor)
+      eventMonitor = nil
+    }
 
     // Restore all docked windows
     for session in sessions.values where session.isSnapped {
@@ -226,30 +215,94 @@ class EdgeDockCoordinator {
   func setMCActive(_ active: Bool) { isMCActive = active; if active { resetDragState() } }
   func setArrangementActive(_ active: Bool) { isArrangementActive = active }
 
-  // MARK: - CGEvent Handling
+  // MARK: - Suspend / Resume (合盖休眠)
 
-  private func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) {
-    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-      if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
-      return
+  /// 合盖时：移除 NSEvent Monitor + 停止所有 Timer
+  func suspend() {
+    stopPolling()
+    stopAutoHideTimer()
+    cancelPeekAnimation()
+    // 停止所有锁定窗口的位置追踪 Timer
+    for (_, timer) in lockPositionTimers { timer.invalidate() }
+    lockPositionTimers.removeAll()
+    if let monitor = eventMonitor {
+      NSEvent.removeMonitor(monitor)
+      eventMonitor = nil
     }
+    Logger.info("EdgeDock suspended", module: "EdgeDock")
+  }
+
+  /// 开盖时：重新安装 NSEvent Monitor + 重新隐藏所有吸附窗口
+  func resume() {
+    guard eventMonitor == nil else { return }
+    let eventMask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .flagsChanged]
+    eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: eventMask) { [weak self] event in
+      self?.handleNSEvent(event)
+    }
+
+    // 重新隐藏所有已吸附的窗口（防止合盖期间系统将窗口移回屏幕内）
+    for session in sessions.values where session.isSnapped {
+      let screen = screenForSession(session)
+      let axPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
+      hideWindow(axElement: session.axElement, windowID: session.windowID,
+                 edge: session.edge, windowWidth: session.savedFrame.width,
+                 axY: axPos.y, screen: screen)
+    }
+
+    Logger.info("EdgeDock resumed (\(sessions.count) docked windows re-hidden)", module: "EdgeDock")
+  }
+
+  /// 恢复所有已吸附的窗口到可见状态（用于崩溃恢复或用户手动恢复）
+  func restoreAllWindows() {
+    assertOnMainThread()
+    let snappedSessions = sessions.values.filter { $0.isSnapped }
+    guard !snappedSessions.isEmpty else { return }
+
+    for session in snappedSessions {
+      restoreWindowToVisible(session: session, animated: false)
+    }
+    sessions.removeAll()
+    UserDefaults.standard.removeObject(forKey: persistenceKey)
+
+    // 更新 overlay
+    let edges = Set(snappedSessions.map { $0.edge })
+    for edge in edges { updateOverlayForEdge(edge) }
+
+    Logger.info("Restored \(snappedSessions.count) docked windows", module: "EdgeDock")
+  }
+
+  /// 当前吸附的窗口数量
+  var dockedWindowCount: Int {
+    return sessions.values.filter { $0.isSnapped }.count
+  }
+
+  // MARK: - NSEvent Handling
+
+  private func handleNSEvent(_ event: NSEvent) {
     guard !isMCActive else { return }
     guard !settingsService.isPaused else { return }
     guard settingsService.enableEdgeDock else { return }
 
-    switch type {
-    case .leftMouseDown: handleMouseDown(event: event)
-    case .leftMouseDragged: handleMouseDragged(event: event)
-    case .leftMouseUp: handleMouseUp(event: event)
-    case .flagsChanged: handleFlagsChanged(event: event)
-    default: break
+    // NSEvent.mouseLocation 是 AppKit 坐标（左下角原点），转换为 CG 坐标（左上角原点）
+    let cgLocation = CGWindowHelpers.flippedPointToCG(NSEvent.mouseLocation)
+
+    switch event.type {
+    case .leftMouseDown:
+      handleMouseDown(cgLocation: cgLocation, modifiers: event.modifierFlags)
+    case .leftMouseDragged:
+      handleMouseDragged(cgLocation: cgLocation)
+    case .leftMouseUp:
+      handleMouseUp(cgLocation: cgLocation)
+    case .flagsChanged:
+      handleFlagsChanged(modifiers: event.modifierFlags)
+    default:
+      break
     }
   }
 
-  private func handleMouseDown(event: CGEvent) {
+  private func handleMouseDown(cgLocation: CGPoint, modifiers: NSEvent.ModifierFlags) {
     resetDragState()
-    let location = event.location
-    guard let identified = identifyWindow(at: location) else { return }
+    guard let identified = identifyWindow(at: cgLocation) else { return }
     
     // Check if clicking on a locked session
     let key = "\(identified.pid)_\(identified.windowID)"
@@ -273,7 +326,7 @@ class EdgeDockCoordinator {
     }
     
     guard isResizable(identified.axElement) else { return }
-    guard isInTitleBar(mouseCG: location, windowID: identified.windowID) else { return }
+    guard isInTitleBar(mouseCG: cgLocation, windowID: identified.windowID) else { return }
     guard !ignoredBundleIDs.contains(identified.bundleID) else { return }
 
     isDragging = true
@@ -284,7 +337,7 @@ class EdgeDockCoordinator {
     }
   }
   
-  private func handleMouseDragged(event: CGEvent) {
+  private func handleMouseDragged(cgLocation: CGPoint) {
     guard isDragging, let identified = draggedWindow, let initialPos = initialWindowPosition else { return }
     
     // Drag-to-unlock: check if locked window moved far enough from edge
@@ -325,26 +378,23 @@ class EdgeDockCoordinator {
     }
   }
 
-  private func handleMouseUp(event: CGEvent) {
+  private func handleMouseUp(cgLocation: CGPoint) {
     defer { resetDragState() }
     guard isDragging, hasWindowMoved else { return }
-    // Skip normal dock logic for locked window drags
     guard lockedDragSessionID == nil else { return }
 
-    let location = event.location
-    guard let edgeInfo = getScreenEdgeInfo(for: location, threshold: Self.dockDistance) else { return }
+    guard let edgeInfo = getScreenEdgeInfo(for: cgLocation, threshold: Self.dockDistance) else { return }
     performDock(edge: edgeInfo.edge, screen: edgeInfo.screen)
   }
   
   // MARK: - Control+Option Hotkey
   
-  // MARK: - Control+Option Hotkey (via CGEvent tap)
-  
+  // MARK: - Control+Option Hotkey (via NSEvent flagsChanged)
+
   private var wasControlOptionPressed = false
-  
-  private func handleFlagsChanged(event: CGEvent) {
-    let flags = event.flags
-    let controlOptionPressed = flags.contains(.maskControl) && flags.contains(.maskAlternate)
+
+  private func handleFlagsChanged(modifiers: NSEvent.ModifierFlags) {
+    let controlOptionPressed = modifiers.contains(.control) && modifiers.contains(.option)
     
     // Only trigger on the transition: not pressed → pressed
     if controlOptionPressed && !wasControlOptionPressed {
@@ -422,7 +472,7 @@ class EdgeDockCoordinator {
   private func startLockPositionTracking(sessionID: String) {
     stopLockPositionTracking(sessionID: sessionID)
     
-    let timer = Timer(timeInterval: 0.1, target: self, selector: #selector(lockPositionTick(_:)), userInfo: sessionID, repeats: true)
+    let timer = Timer(timeInterval: 0.2, target: self, selector: #selector(lockPositionTick(_:)), userInfo: sessionID, repeats: true)
     RunLoop.main.add(timer, forMode: .common)
     lockPositionTimers[sessionID] = timer
   }
@@ -521,6 +571,23 @@ class EdgeDockCoordinator {
       // Another app activated — hide all highlight borders
       for (_, border) in highlightBorders { border.orderOut(nil) }
     }
+  }
+
+  /// 应用退出时：清理对应的 EdgeDock session，恢复窗口
+  private func handleAppTerminated(pid: pid_t) {
+    let terminatedSessions = sessions.filter { $0.value.pid == pid && $0.value.isSnapped }
+    guard !terminatedSessions.isEmpty else { return }
+
+    let affectedEdges = Set(terminatedSessions.values.map { $0.edge })
+
+    for (key, session) in terminatedSessions {
+      restoreWindowToVisible(session: session, animated: false)
+      sessions.removeValue(forKey: key)
+      Logger.info("Session cleaned up (app terminated): \(session.appName)", module: "EdgeDock")
+    }
+
+    for edge in affectedEdges { updateOverlayForEdge(edge) }
+    savePersistence()
   }
 
   // MARK: - Polling
@@ -1321,8 +1388,8 @@ class EdgeDockCoordinator {
               let axWindows = ref as? [AXUIElement], !axWindows.isEmpty else {
           continue
         }
-        let appKitPos = CGWindowHelpers.cgToFlipped(cgBounds.origin)
         let tol: CGFloat = 10
+        // cgBounds.origin 和 AX kAXPositionAttribute 都是 CG 坐标系，直接比较
         if let match = axWindows.first(where: { axw in
           var pos = CGPoint.zero; var posRef: AnyObject?
           AXUIElementCopyAttributeValue(axw, kAXPositionAttribute as CFString, &posRef)
@@ -1330,7 +1397,7 @@ class EdgeDockCoordinator {
           var size = CGSize.zero; var sizeRef: AnyObject?
           AXUIElementCopyAttributeValue(axw, kAXSizeAttribute as CFString, &sizeRef)
           if let v = sizeRef { AXValueGetValue(v as! AXValue, .cgSize, &size) }
-          return abs(pos.x - appKitPos.x) < tol && abs(pos.y - appKitPos.y) < tol &&
+          return abs(pos.x - cgBounds.origin.x) < tol && abs(pos.y - cgBounds.origin.y) < tol &&
                  abs(size.width - cgBounds.width) < tol && abs(size.height - cgBounds.height) < tol
         }) {
           if !isResizable(match) { continue }
@@ -1344,7 +1411,7 @@ class EdgeDockCoordinator {
   }
 
   private func isInTitleBar(mouseCG: CGPoint, windowID: CGWindowID) -> Bool {
-    guard let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return true }
+    guard let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return false }
     for w in list {
       guard let wid = CGWindowHelpers.parseWindowID(from: w), wid == windowID,
             let cgBounds = CGWindowHelpers.parseBounds(from: w) else { continue }
@@ -1355,7 +1422,7 @@ class EdgeDockCoordinator {
       let inV = mouseAppKit.y >= (windowTop - titleBarHeight) && mouseAppKit.y <= windowTop + 10
       return inH && inV
     }
-    return true
+    return false
   }
 
   private func isResizable(_ ax: AXUIElement) -> Bool {

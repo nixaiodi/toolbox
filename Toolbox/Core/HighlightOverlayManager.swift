@@ -15,7 +15,21 @@
 import AppKit
 
 /// 高亮覆盖层管理器
-class HighlightOverlayManager {
+class HighlightOverlayManager: EventHandler {
+
+  // MARK: - EventHandler Protocol
+
+  var eventMask: CGEventMask {
+    return (1 << CGEventType.leftMouseDown.rawValue) |
+           (1 << CGEventType.keyDown.rawValue) |
+           (1 << CGEventType.mouseMoved.rawValue)
+  }
+
+  var needsDefaultTap: Bool { true }  // 需要消费徽章点击事件
+
+  func tapDisabled() {
+    Logger.warning("HighlightOverlayManager: tap disabled by system", module: "Badge")
+  }
 
   // MARK: - Properties
 
@@ -33,10 +47,7 @@ class HighlightOverlayManager {
   /// 外部引用
   weak var hoverTracker: WindowHoverTracker?
   weak var actionExecutor: WindowActionExecutor?
-
-  /// CGEvent Tap 用于拦截徽章点击（active 模式，可消费事件）
-  private var badgeEventTap: CFMachPort?
-  private var badgeRunloopSource: CFRunLoopSource?
+  private weak var eventTapManager: EventTapManager?
 
   // MARK: - Public Methods
 
@@ -191,92 +202,58 @@ class HighlightOverlayManager {
     keyUp?.post(tap: .cghidEventTap)
   }
 
-  // MARK: - CGEvent Tap for Badge Clicks
+  // MARK: - EventTapManager Integration
 
-  /// 启用 active CGEvent Tap，拦截鼠标点击以检测徽章区域命中
-  /// 同时监听鼠标移动和键盘事件：
-  /// - Cmd+Tab keyDown：立即隐藏徽章
-  /// - mouseMoved + Cmd 修饰键：应用切换器激活中，隐藏徽章
-  /// Mission Control 会绕过 NSWindow 事件路由，所以必须用 CGEvent Tap
-  private func enableBadgeEventTap() {
-    // 避免重复创建
-    if badgeEventTap != nil { return }
-
-    let mask: CGEventMask = (1 << CGEventType.leftMouseDown.rawValue)
-                          | (1 << CGEventType.keyDown.rawValue)
-                          | (1 << CGEventType.mouseMoved.rawValue)
-
-    guard let tap = CGEvent.tapCreate(
-      tap: .cgSessionEventTap,
-      place: .headInsertEventTap,
-      options: .defaultTap,  // active tap，可消费事件
-      eventsOfInterest: mask,
-      callback: { (proxy, type, event, refcon) -> Unmanaged<CGEvent>? in
-        guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
-        let mgr = Unmanaged<HighlightOverlayManager>.fromOpaque(refcon).takeUnretainedValue()
-
-        // tap 被系统禁用时重新启用
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-          if let t = mgr.badgeEventTap { CGEvent.tapEnable(tap: t, enable: true) }
-          return Unmanaged.passUnretained(event)
-        }
-
-        // 鼠标移动：Cmd 键被按住说明应用切换器正在显示，隐藏徽章
-        if type == .mouseMoved {
-          if event.flags.contains(.maskCommand) {
-            DispatchQueue.main.async { mgr.hideHighlight() }
-          }
-          return Unmanaged.passUnretained(event)
-        }
-
-        // 键盘事件：Cmd+Tab 立即隐藏徽章
-        if type == .keyDown {
-          if event.getIntegerValueField(.keyboardEventKeycode) == 48 {  // Tab
-            if event.flags.contains(.maskCommand) {
-              DispatchQueue.main.async { mgr.hideHighlight() }
-            }
-          }
-          return Unmanaged.passUnretained(event)
-        }
-
-        guard type == .leftMouseDown else {
-          return Unmanaged.passUnretained(event)
-        }
-
-        return mgr.processBadgeClick(event: event)
-      },
-      userInfo: Unmanaged.passUnretained(self).toOpaque()
-    ) else {
-      Logger.error("Failed to create badge event tap (需要辅助功能权限)", module: "Badge")
-      return
-    }
-
-    badgeEventTap = tap
-    let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-    badgeRunloopSource = source
-    CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
-    CGEvent.tapEnable(tap: tap, enable: true)
-    Logger.debug("Badge event tap enabled", module: "Badge")
+  /// 注册到 EventTapManager（MC 激活时调用）
+  func register(with manager: EventTapManager) {
+    self.eventTapManager = manager
   }
 
-  /// 禁用 CGEvent Tap
+  /// 启用徽章事件监听
+  private func enableBadgeEventTap() {
+    eventTapManager?.register(self)
+    Logger.debug("Badge event handler enabled via EventTapManager", module: "Badge")
+  }
+
+  /// 禁用徽章事件监听（仅在已注册时注销，避免无效 rebuild）
   private func disableBadgeEventTap() {
-    if let tap = badgeEventTap {
-      CGEvent.tapEnable(tap: tap, enable: false)
+    guard eventTapManager?.isRegistered(self) == true else { return }
+    eventTapManager?.unregister(self)
+  }
+
+  // MARK: - EventHandler
+
+  func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> EventTapResult {
+    // 鼠标移动：Cmd 键被按住说明应用切换器正在显示，隐藏徽章
+    if type == .mouseMoved {
+      if event.flags.contains(.maskCommand) {
+        DispatchQueue.main.async { self.hideHighlight() }
+      }
+      return .passthrough
     }
-    if let source = badgeRunloopSource {
-      CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, .commonModes)
+
+    // 键盘事件：Cmd+Tab 立即隐藏徽章
+    if type == .keyDown {
+      if event.getIntegerValueField(.keyboardEventKeycode) == 48 {  // Tab
+        if event.flags.contains(.maskCommand) {
+          DispatchQueue.main.async { self.hideHighlight() }
+        }
+      }
+      return .passthrough
     }
-    badgeEventTap = nil
-    badgeRunloopSource = nil
+
+    guard type == .leftMouseDown else {
+      return .passthrough
+    }
+
+    return processBadgeClick(event: event)
   }
 
   /// 处理 CGEvent 鼠标点击，判断是否命中交通灯圆点
-  /// 返回 nil 消费事件（命中徽章），返回 event 放行事件（未命中）
-  func processBadgeClick(event: CGEvent) -> Unmanaged<CGEvent>? {
+  func processBadgeClick(event: CGEvent) -> EventTapResult {
     guard let overlay = overlayWindow, overlay.isVisible,
           let hv = overlay.highlightView else {
-      return Unmanaged.passUnretained(event)
+      return .passthrough
     }
 
     let cgPoint = event.location  // CG 坐标系
@@ -290,8 +267,7 @@ class HighlightOverlayManager {
     let expanded = capsule.insetBy(dx: -4, dy: -4)
 
     guard expanded.contains(localPoint) else {
-      // 未命中徽章区域，放行事件给 MC
-      return Unmanaged.passUnretained(event)
+      return .passthrough
     }
 
     // 命中胶囊区域，检测具体哪个圆点
@@ -307,16 +283,13 @@ class HighlightOverlayManager {
       let dy = localPoint.y - dotY
       if dx * dx + dy * dy <= (dotDiameter / 2 + 5) * (dotDiameter / 2 + 5) {
         Logger.info("Badge dot \(i) clicked via CGEvent tap", module: "Badge")
-        // 在主线程执行操作
         DispatchQueue.main.async { [weak self] in
           self?.handleDotClick(i)
         }
-        // 消费事件，不传递给 MC
-        return nil
+        return .consume
       }
     }
 
-    // 在胶囊内但未命中具体圆点 → 也消费事件（避免误触 MC）
-    return nil
+    return .passthrough
   }
 }

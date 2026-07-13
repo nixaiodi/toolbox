@@ -93,6 +93,18 @@ class SystemVolumeService: ObservableObject {
   func startPolling() { startListening() }
   func stopPolling() { stopListening() }
 
+  /// 合盖时：移除 Property Listener
+  func suspend() {
+    stopListening()
+    Logger.info("SystemVolumeService suspended", module: "SystemVolume")
+  }
+
+  /// 开盖时：重新安装 Property Listener
+  func resume() {
+    startListening()
+    Logger.info("SystemVolumeService resumed", module: "SystemVolume")
+  }
+
   // MARK: - Deinit
 
   deinit {

@@ -2,7 +2,7 @@ import ApplicationServices
 import AppKit
 import AVFoundation
 
-class AccessibilityService: ObservableObject {
+class AccessibilityService: NSObject, ObservableObject {
 
   @Published var isAccessibilityTrusted: Bool = false
   @Published var isScreenRecordingGranted: Bool = false
@@ -15,10 +15,16 @@ class AccessibilityService: ObservableObject {
   private var hasPromptedScreenRecording = false
   private var isSleeping = false
   
-  init() {
+  override init() {
+    super.init()
     let center = NSWorkspace.shared.notificationCenter
     center.addObserver(self, selector: #selector(systemWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
     center.addObserver(self, selector: #selector(systemDidWake), name: NSWorkspace.didWakeNotification, object: nil)
+  }
+
+  deinit {
+    NSWorkspace.shared.notificationCenter.removeObserver(self)
+    stopPeriodicCheck()
   }
   
   @objc private func systemWillSleep() {
@@ -125,6 +131,8 @@ class AccessibilityService: ObservableObject {
     allPermissionsGranted = granted
     if !wasGranted && granted {
       onAllPermissionsGranted?()
+      // 权限已全部授予，停止轮询以节省 CPU
+      stopPeriodicCheck()
     }
   }
 }

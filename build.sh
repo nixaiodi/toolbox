@@ -18,6 +18,7 @@ SOURCES=(
   "$SRC_DIR/Audio/ProcessTapController.swift"
   "$SRC_DIR/Audio/SystemVolumeService.swift"
   "$SRC_DIR/Core/DockAXInspector.swift"
+  "$SRC_DIR/Core/EventTapManager.swift"
   "$SRC_DIR/Core/HighlightOverlayManager.swift"
   "$SRC_DIR/Core/KeyboardInterceptor.swift"
   "$SRC_DIR/Core/MissionControlDetector.swift"

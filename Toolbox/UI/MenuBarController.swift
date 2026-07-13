@@ -11,6 +11,7 @@
 
 import SwiftUI
 import AppKit
+import Combine
 
 /// 菜单栏控制器（ViewModel 角色）
 class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDelegate {
@@ -22,6 +23,7 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
   private var accessibilityService: AccessibilityService
   private var settingsService: SettingsService
   private var audioVolumeService: AudioVolumeService
+  private var cancellables = Set<AnyCancellable>()
 
   // MARK: - Initialization
 
@@ -84,6 +86,16 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
       button.target = self
       button.sendAction(on: [.leftMouseUp, .rightMouseUp])
     }
+
+    // 监听 isPaused 变化，更新图标外观
+    settingsService.$isPaused
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.updateMenuBarAppearance()
+      }
+      .store(in: &cancellables)
+
+    updateMenuBarAppearance()
   }
 
   /// 状态栏图标点击事件
@@ -147,6 +159,18 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     autoLaunchItem.target = self
     menu.addItem(autoLaunchItem)
 
+    // 如果有吸附的窗口，显示恢复选项
+    let dockedCount = AppDelegate.dockedWindowCount
+    if dockedCount > 0 {
+      let restoreItem = NSMenuItem(
+        title: "恢复所有吸附窗口（\(dockedCount)个）",
+        action: #selector(restoreAllWindows),
+        keyEquivalent: ""
+      )
+      restoreItem.target = self
+      menu.addItem(restoreItem)
+    }
+
     menu.addItem(NSMenuItem.separator())
 
     let aboutItem = NSMenuItem(
@@ -178,7 +202,20 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
 
   @objc private func togglePause() {
     settingsService.isPaused.toggle()
+    updateMenuBarAppearance()
     Logger.info(settingsService.isPaused ? "Feature paused" : "Feature resumed", module: "MenuBar")
+  }
+
+  @objc private func restoreAllWindows() {
+    AppDelegate.restoreAllDockedWindows()
+    Logger.info("All docked windows restored via menu", module: "MenuBar")
+  }
+
+  /// 更新菜单栏图标外观（暂停时变灰）
+  private func updateMenuBarAppearance() {
+    if let button = statusItem.button {
+      button.contentTintColor = settingsService.isPaused ? .secondaryLabelColor : nil
+    }
   }
 
   @objc private func toggleAutoLaunch() {
@@ -196,15 +233,15 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
   
   // MARK: - NSPopoverDelegate
 
-  /// Popover 显示时：加快轮询频率到0.5秒
+  /// Popover 显示时：加快轮询频率到1秒（0.5s 太重，每次都有 CGWindowListCopyWindowInfo）
   func popoverDidShow(_ notification: Notification) {
-    audioVolumeService.setPollingInterval(0.5)
-    Logger.info("Popover shown, polling interval: 0.5s", module: "MenuBar")
+    audioVolumeService.setPollingInterval(1.0)
+    Logger.info("Popover shown, polling interval: 1.0s", module: "MenuBar")
   }
 
-  /// Popover 关闭后：恢复慢速轮询（10秒）
+  /// Popover 关闭后：停止轮询（依赖 Property Listener 事件驱动）
   func popoverDidClose(_ notification: Notification) {
-    audioVolumeService.setPollingInterval(10.0)
-    Logger.info("Popover closed, polling interval: 10s", module: "MenuBar")
+    audioVolumeService.setPollingInterval(0)
+    Logger.info("Popover closed, polling stopped (event-driven)", module: "MenuBar")
   }
 }

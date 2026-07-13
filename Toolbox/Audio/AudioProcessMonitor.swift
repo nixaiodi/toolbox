@@ -22,11 +22,12 @@ struct AudioProcessInfo {
 }
 
 /// 音频进程检测器
-class AudioProcessMonitor {
+class AudioProcessMonitor: NSObject {
 
     // MARK: - Types
 
     typealias ProcessChangeHandler = ([AudioProcessInfo]) -> Void
+    typealias ResponsibilityFunc = @convention(c) (pid_t) -> pid_t
 
     // MARK: - Properties
 
@@ -35,9 +36,19 @@ class AudioProcessMonitor {
     private var refreshTask: Task<Void, Never>?
     private var lastPIDs: Set<pid_t> = []
     /// 当前轮询间隔（秒）
-    private var currentInterval: TimeInterval = 10
+    private var currentInterval: TimeInterval = 30
     /// 是否处于睡眠状态
     private var isSleeping = false
+
+    // MARK: - Caches (减少重复系统调用)
+
+    /// CGWindowListCopyWindowInfo 缓存（1s 有效期内复用）
+    private var cachedWindowPIDs: Set<pid_t> = []
+    private var cachedWindowPIDs_TIME: Date = .distantPast
+    private let windowPIDCacheDuration: TimeInterval = 1.0
+
+    /// PID → 父应用 PID 缓存（每次 refresh 清空，防止 PID 复用导致映射错误）
+    private var resolvedParentCache: [pid_t: pid_t?] = [:]
     
     /// 系统守护进程/服务 的 bundle ID 前缀或完整 ID（排除）
     private let excludedPatterns: Set<String> = [
@@ -58,36 +69,46 @@ class AudioProcessMonitor {
         "systemsoundserverd",
     ]
 
-    // MARK: - Public API
+    deinit {
+      removePropertyListener()
+      removeSleepObservers()
+      refreshTask?.cancel()
+      refreshTask = nil
+    }
 
-    /// 启动监控
+    /// 启动监控（事件驱动，不主动轮询）
     func start(handler: @escaping ProcessChangeHandler) {
         self.onChange = handler
         installPropertyListener()
         installSleepObservers()
         refreshProcesses()
-        Logger.info("AudioProcessMonitor started", module: "AudioMonitor")
-
-        // 启动轮询任务
-        startPolling()
+        Logger.info("AudioProcessMonitor started (event-driven)", module: "AudioMonitor")
     }
     
     /// 设置轮询间隔
-    /// - Parameter interval: 轮询间隔（秒），面板关闭时10秒，面板打开时0.5秒
+    /// - Parameter interval: 轮询间隔（秒）。<=0 表示停止轮询（依赖 Property Listener），>0 表示启动轮询
     func setPollingInterval(_ interval: TimeInterval) {
         currentInterval = interval
-        // 重启轮询任务以应用新的间隔
         refreshTask?.cancel()
-        startPolling()
+        refreshTask = nil
+
+        if interval > 0 {
+            // 面板打开：启动轮询以保持 UI 刷新
+            startPolling()
+        } else {
+            // 面板关闭：停止轮询，完全依赖 Property Listener
+            Logger.info("Polling stopped (event-driven only)", module: "AudioMonitor")
+        }
         Logger.info("Polling interval set to \(interval)s", module: "AudioMonitor")
     }
-    
+
     /// 启动轮询任务
+    /// 面板关闭时 interval <= 0 表示停止轮询（依赖 Property Listener）
+    /// 面板打开时 interval > 0 表示启动轮询以保持 UI 刷新
     private func startPolling() {
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: UInt64(self?.currentInterval ?? 10) * 1_000_000_000)
-                // 睡眠状态下不轮询
+                try? await Task.sleep(nanoseconds: UInt64(self?.currentInterval ?? 1) * 1_000_000_000)
                 guard !(self?.isSleeping ?? true) else { continue }
                 self?.refreshProcesses()
             }
@@ -116,14 +137,30 @@ class AudioProcessMonitor {
 
     @objc private func systemWillSleep() {
         isSleeping = true
-        Logger.info("System going to sleep, polling paused", module: "AudioMonitor")
+        suspend()
+        Logger.info("System going to sleep, AudioProcessMonitor suspended", module: "AudioMonitor")
     }
 
     @objc private func systemDidWake() {
         isSleeping = false
+        resume()
         // 唤醒后立即刷新一次
         refreshProcesses()
-        Logger.info("System woke up, polling resumed", module: "AudioMonitor")
+        Logger.info("System woke up, AudioProcessMonitor resumed", module: "AudioMonitor")
+    }
+
+    /// 合盖时：移除 Property Listener + 停止轮询
+    func suspend() {
+        refreshTask?.cancel()
+        refreshTask = nil
+        removePropertyListener()
+        Logger.info("AudioProcessMonitor suspended", module: "AudioMonitor")
+    }
+
+    /// 开盖时：重新安装 Property Listener（轮询由面板打开时触发）
+    func resume() {
+        installPropertyListener()
+        Logger.info("AudioProcessMonitor resumed", module: "AudioMonitor")
     }
 
     // MARK: - CoreAudio Property Listener
@@ -145,7 +182,15 @@ class AudioProcessMonitor {
             self?.refreshProcesses()
         }
 
-        propertyListenerInstalled = (status == noErr)
+        if status == noErr {
+            propertyListenerInstalled = true
+        } else {
+            Logger.warning("Property Listener 安装失败 (status=\(status))，回退到30s轮询", module: "AudioMonitor")
+            propertyListenerInstalled = false
+            // 回退：启动低频轮询作为兜底
+            currentInterval = 30
+            startPolling()
+        }
     }
 
     private func removePropertyListener() {
@@ -170,6 +215,7 @@ class AudioProcessMonitor {
 
     /// 刷新音频进程列表
     func refreshProcesses() {
+        resolvedParentCache.removeAll()  // 防止 PID 复用导致映射错误
         let processInfos = enumerateAudioProcesses()
         let currentPIDs = Set(processInfos.map { $0.pid })
         if currentPIDs != lastPIDs {
@@ -369,26 +415,44 @@ class AudioProcessMonitor {
 
     // MARK: - Process Resolution
 
-    /// 解析 helper 进程到其父应用 PID
+    /// 解析 helper 进程到其父应用 PID（带缓存）
     /// 使用 Apple 私有 API responsibility_get_pid_responsible_for_pid
     private func resolveToParentPID(_ pid: pid_t) -> pid_t? {
-        // 尝试 Apple 私有 API
-        typealias ResponsibilityFunc = @convention(c) (pid_t) -> pid_t
-        if let sym = dlsym(dlopen(nil, RTLD_NOW), "responsibility_get_pid_responsible_for_pid") {
-            let fn = unsafeBitCast(sym, to: ResponsibilityFunc.self)
+        // 检查缓存
+        if let cached = resolvedParentCache[pid] {
+            return cached
+        }
+
+        var result: pid_t?
+
+        // 尝试 Apple 私有 API（缓存函数指针，避免重复 dlsym）
+        let fn = Self.responsibilityFn
+        if let fn = fn {
             let parentPid = fn(pid)
             if parentPid > 0 && parentPid != pid {
                 // 确认父进程是一个 .app
                 if let app = NSRunningApplication(processIdentifier: parentPid),
                    app.bundleURL?.pathExtension == "app" {
-                    return parentPid
+                    result = parentPid
                 }
             }
         }
 
         // Fallback: 通过 sysctl 遍历进程树
-        return resolveViaSysctl(pid)
+        if result == nil {
+            result = resolveViaSysctl(pid)
+        }
+
+        resolvedParentCache[pid] = result
+        return result
     }
+
+    /// 缓存的 responsibility_get_pid_responsible_for_pid 函数指针
+    private static var responsibilityFn: ResponsibilityFunc? = {
+        let sym = dlsym(dlopen(nil, RTLD_NOW), "responsibility_get_pid_responsible_for_pid")
+        guard let sym = sym else { return nil }
+        return unsafeBitCast(sym, to: ResponsibilityFunc.self)
+    }()
 
     /// 通过 sysctl 遍历进程树找到 .app 父进程
     private func resolveViaSysctl(_ pid: pid_t) -> pid_t? {
@@ -420,14 +484,19 @@ class AudioProcessMonitor {
 
     // MARK: - Filtering
 
-    /// 获取当前有可见屏幕窗口的应用 PID 集合
-    /// 用于过滤仅注册了音频对象但实际未在使用的应用（如后台微信）
+    /// 获取当前有可见屏幕窗口的应用 PID 集合（带 1s 缓存）
+    /// CGWindowListCopyWindowInfo 是 macOS 最重的系统 API 之一，必须缓存
     private func getOnScreenWindowPIDs() -> Set<pid_t> {
+        let now = Date()
+        if now.timeIntervalSince(cachedWindowPIDs_TIME) < windowPIDCacheDuration {
+            return cachedWindowPIDs
+        }
+
         guard let windowList = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
         ) as? [[String: Any]] else {
-            return []
+            return cachedWindowPIDs // 返回上次缓存
         }
 
         var pids = Set<pid_t>()
@@ -436,6 +505,8 @@ class AudioProcessMonitor {
                 pids.insert(ownerPID)
             }
         }
+        cachedWindowPIDs = pids
+        cachedWindowPIDs_TIME = now
         return pids
     }
 

@@ -1,6 +1,6 @@
 import AppKit
 
-class MissionControlDetector: ObservableObject {
+class MissionControlDetector: NSObject, ObservableObject {
 
   @Published var isMissionControlActive: Bool = false
 
@@ -10,18 +10,161 @@ class MissionControlDetector: ObservableObject {
 
   init(dockInspector: DockAXInspector) {
     self.dockInspector = dockInspector
+    super.init()
+    installSleepObservers()
+  }
+
+  deinit {
+    NSWorkspace.shared.notificationCenter.removeObserver(self)
+    pendingActivationTimer?.invalidate()
+    pendingActivationTimer = nil
+    stopFallbackPolling()
+    uninstallAXObserver()
+  }
+
+  // MARK: - AXObserver 事件驱动检测（私有 AXExpose 通知）
+
+  private var axObserver: AXObserver?
+  private var dockElement: AXUIElement?
+  private var pendingActivationTimer: Timer?
+  private var fallbackTimer: Timer?
+  private var axObserverInstalled = false
+  private var pendingAXExposeActivation = false
+
+  /// 安装 AXObserver 监听 Dock 的私有 AXExpose 通知
+  private func installAXObserver() {
+    guard !axObserverInstalled else { return }
+
+    guard let dockPID = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier else {
+      Logger.warning("Dock process not found", module: "MCDetect")
+      fallbackToPolling()
+      return
+    }
+
+    let dockApp = AXUIElementCreateApplication(dockPID)
+    self.dockElement = dockApp
+
+    var observer: AXObserver?
+    let status = AXObserverCreate(dockPID, axObserverCallback, &observer)
+    guard status == .success, let observer = observer else {
+      Logger.warning("AXObserverCreate failed (status=\(status))", module: "MCDetect")
+      fallbackToPolling()
+      return
+    }
+
+    self.axObserver = observer
+
+    // 监听 Dock 的私有 AXExpose 通知（来自 yabai 的实现）
+    let notifications = [
+      "AXExposeShowAllWindows",
+      "AXExposeShowFrontWindows",
+      "AXExposeShowDesktop",
+      "AXExposeExit"
+    ]
+    for name in notifications {
+      AXObserverAddNotification(observer, dockApp, name as CFString, Unmanaged.passUnretained(self).toOpaque())
+    }
+
+    CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+    axObserverInstalled = true
+  }
+
+  /// 卸载 AXObserver
+  private func uninstallAXObserver() {
+    if let observer = axObserver {
+      CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+    }
+    axObserver = nil
+    dockElement = nil
+    axObserverInstalled = false
+  }
+
+  /// AXObserver 回调
+  fileprivate func handleAXNotification(_ notification: String) {
+    guard !isSleeping else { return }
+
+    switch notification {
+    case "AXExposeShowAllWindows", "AXExposeShowFrontWindows", "AXExposeShowDesktop":
+      // MC 打开，延迟检查等待动画完成
+      schedulePendingActivation()
+    case "AXExposeExit":
+      // MC 退出
+      deactivateMissionControl()
+    default:
+      break
+    }
+  }
+
+  private func schedulePendingActivation() {
+    pendingActivationTimer?.invalidate()
+    pendingAXExposeActivation = true
+    firstDetectedTime = Date()
+    pendingActivationTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
+      guard let self = self, !self.isSleeping else { return }
+      self.performCheck()
+    }
+  }
+
+  private func deactivateMissionControl() {
+    pendingActivationTimer?.invalidate()
+    pendingActivationTimer = nil
+    pendingAXExposeActivation = false
+
+    if isMissionControlActive {
+      previousState = false
+      setMCActive(false)
+      hasDetectedThumbnails = false
+      previousThumbFrames = []
+      stableFrameCount = 0
+      firstDetectedTime = nil
+
+      DispatchQueue.main.async { [weak self] in
+        guard let self = self else { return }
+        self.isMissionControlActive = false
+        self.onMissionControlDeactivated?()
+      }
+    }
+  }
+
+  // MARK: - 回退轮询（AXObserver 不可用时）
+
+  private func fallbackToPolling() {
+    guard fallbackTimer == nil else { return }
+    Logger.warning("Falling back to polling-based MC detection", module: "MCDetect")
+    fallbackTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+      guard let self = self, !self.isSleeping else { return }
+      self.performCheck()
+    }
+  }
+
+  private func stopFallbackPolling() {
+    fallbackTimer?.invalidate()
+    fallbackTimer = nil
+  }
+
+  // MARK: - 睡眠/唤醒
+
+  private func installSleepObservers() {
     let center = NSWorkspace.shared.notificationCenter
     center.addObserver(self, selector: #selector(systemWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
     center.addObserver(self, selector: #selector(systemDidWake), name: NSWorkspace.didWakeNotification, object: nil)
   }
-  
+
   @objc private func systemWillSleep() {
     isSleeping = true
+    pendingActivationTimer?.invalidate()
+    pendingActivationTimer = nil
+    pendingAXExposeActivation = false
+    stopFallbackPolling()
+    uninstallAXObserver()
   }
-  
+
   @objc private func systemDidWake() {
     isSleeping = false
+    installAXObserver()
   }
+
+  // MARK: - MC 状态管理
 
   func setMCActive(_ active: Bool) {
     _mcLock.lock()
@@ -38,97 +181,77 @@ class MissionControlDetector: ObservableObject {
   var onMissionControlActivated: (() -> Void)?
   var onMissionControlDeactivated: (() -> Void)?
 
-  private var checkTimer: Timer?
   private var previousState: Bool = false
   private let dockInspector: DockAXInspector
   private var consecutiveInactiveCount: Int = 0
   private let deactivationRounds: Int = 3
-
-  /// 是否已检测到缩略图（动画可能尚未稳定），用于切换高频轮询
   private var hasDetectedThumbnails: Bool = false
 
-  // MARK: - 动画稳定性检测
-
-  /// 上一次轮询的缩略图帧（标题 + 位置）
   private var previousThumbFrames: [(title: String, frame: CGRect)] = []
-  /// 连续帧稳定的轮询次数
   private var stableFrameCount: Int = 0
-  /// 判定稳定所需的最小连续次数
   private let requiredStableRounds: Int = 2
-  /// 位置容差（像素）
   private let frameTolerance: CGFloat = 5.0
-
-  /// 首次检测到缩略图的时间（用于最短延迟保护）
   private var firstDetectedTime: Date?
-  /// 最短激活延迟（秒）——防止手指停在半路时缩略图恰好稳定导致误判
   private let minimumActivationDelay: TimeInterval = 0.35
 
   func startDetection() {
-    guard checkTimer == nil else { return }
-    scheduleNextCheck()
-    Logger.info("Mission Control detection started (DockAX)", module: "MCDetect")
+    if isMissionControlActive {
+      isMissionControlActive = false
+      setMCActive(false)
+      previousState = false
+      hasDetectedThumbnails = false
+      previousThumbFrames = []
+      stableFrameCount = 0
+      firstDetectedTime = nil
+    }
+    pendingAXExposeActivation = false
+    pendingActivationTimer?.invalidate()
+    pendingActivationTimer = nil
+    installAXObserver()
   }
 
   func stopDetection() {
-    checkTimer?.invalidate()
-    checkTimer = nil
-    Logger.info("Mission Control detection stopped", module: "MCDetect")
-  }
-
-  private func scheduleNextCheck() {
-    guard !isSleeping else { return }
-    // 三档间隔：完全空闲 1.5s / 已检测到缩略图(动画未稳定) 0.15s / MC 已激活 0.15s
-    let interval: TimeInterval = (isMissionControlActive || hasDetectedThumbnails) ? 0.15 : 1.5
-    checkTimer = Timer.scheduledTimer(
-      withTimeInterval: interval,
-      repeats: false
-    ) { [weak self] _ in
-      guard !(self?.isSleeping ?? true) else { return }
-      self?.performCheck()
-      self?.scheduleNextCheck()
-    }
+    pendingActivationTimer?.invalidate()
+    pendingActivationTimer = nil
+    stopFallbackPolling()
+    uninstallAXObserver()
   }
 
   private func performCheck() {
-    let hasThumbnails = dockInspector.isMissionControlActive()
+    let isAXExposePending = pendingAXExposeActivation
+    if isAXExposePending {
+      pendingAXExposeActivation = false
+    }
+    let result = dockInspector.checkMissionControlActive()
+    let hasThumbnails = result.isActive
 
     if hasThumbnails {
       consecutiveInactiveCount = 0
-      hasDetectedThumbnails = true  // 进入高频轮询模式
-      // 记录首次检测到缩略图的时间
-      if firstDetectedTime == nil {
-        firstDetectedTime = Date()
-      }
+      hasDetectedThumbnails = true
+      if firstDetectedTime == nil { firstDetectedTime = Date() }
     } else {
       consecutiveInactiveCount += 1
-      // MC 不可见时重置所有状态
       previousThumbFrames = []
       stableFrameCount = 0
       firstDetectedTime = nil
     }
 
-    // 检测缩略图帧是否稳定（动画完成）
     let isStable: Bool
     if hasThumbnails {
-      isStable = checkThumbnailStability()
+      if isAXExposePending {
+        isStable = true
+      } else {
+        isStable = checkThumbnailStability(result.thumbnails)
+      }
     } else {
       isStable = false
     }
-
-    // 检查是否满足最短延迟（防止手指停半路时缩略图恰好不动）
-    let delayPassed: Bool
-    if let firstTime = firstDetectedTime {
-      delayPassed = Date().timeIntervalSince(firstTime) >= minimumActivationDelay
-    } else {
-      delayPassed = false
-    }
+    let delayPassed = firstDetectedTime.map { Date().timeIntervalSince($0) >= minimumActivationDelay } ?? false
 
     let currentState: Bool
     if isMissionControlActive {
-      // 已激活状态：需要连续多轮无缩略图才判定退出
       currentState = consecutiveInactiveCount < deactivationRounds
     } else {
-      // 未激活状态：有缩略图 + 帧稳定 + 最短延迟已过 → MC 完全打开
       currentState = hasThumbnails && isStable && delayPassed
     }
 
@@ -139,65 +262,58 @@ class MissionControlDetector: ObservableObject {
         guard let self = self else { return }
         self.isMissionControlActive = currentState
         if currentState {
-          Logger.info("Mission Control activated (动画已稳定)", module: "MCDetect")
+          Logger.info("Mission Control activated", module: "MCDetect")
           self.onMissionControlActivated?()
         } else {
           Logger.info("Mission Control deactivated", module: "MCDetect")
           self.onMissionControlDeactivated?()
-          // 退出时重置所有状态
           self.previousThumbFrames = []
           self.stableFrameCount = 0
           self.firstDetectedTime = nil
-          self.hasDetectedThumbnails = false  // 恢复低频轮询
+          self.hasDetectedThumbnails = false
         }
       }
     }
   }
 
-  /// 检查缩略图帧是否在连续轮询间保持稳定
-  /// MC 动画期间缩略图位置持续变化，动画结束后位置不再改变
-  private func checkThumbnailStability() -> Bool {
-    let currentFrames = dockInspector.collectThumbnailFrames()
-
+  private func checkThumbnailStability(_ thumbnails: [DockAXInspector.MCThumbnail]) -> Bool {
+    let currentFrames = thumbnails.map { (title: $0.displayTitle, frame: $0.axFrame) }
     guard !currentFrames.isEmpty, !previousThumbFrames.isEmpty,
           currentFrames.count == previousThumbFrames.count else {
       previousThumbFrames = currentFrames
       stableFrameCount = 0
       return false
     }
-
-    // 按标题排序后逐一比较位置
     let sortedCurrent = currentFrames.sorted { $0.title < $1.title }
     let sortedPrevious = previousThumbFrames.sorted { $0.title < $1.title }
-
     var allStable = true
     for i in 0..<sortedCurrent.count {
-      guard sortedCurrent[i].title == sortedPrevious[i].title else {
-        allStable = false
-        break
-      }
-      let cf = sortedCurrent[i].frame
-      let pf = sortedPrevious[i].frame
-      if abs(cf.origin.x - pf.origin.x) > frameTolerance ||
-         abs(cf.origin.y - pf.origin.y) > frameTolerance ||
-         abs(cf.width - pf.width) > frameTolerance ||
-         abs(cf.height - pf.height) > frameTolerance {
-        allStable = false
-        break
+      guard sortedCurrent[i].title == sortedPrevious[i].title else { allStable = false; break }
+      let cf = sortedCurrent[i].frame, pf = sortedPrevious[i].frame
+      if abs(cf.origin.x - pf.origin.x) > frameTolerance || abs(cf.origin.y - pf.origin.y) > frameTolerance ||
+         abs(cf.width - pf.width) > frameTolerance || abs(cf.height - pf.height) > frameTolerance {
+        allStable = false; break
       }
     }
-
     previousThumbFrames = currentFrames
-
-    if allStable {
-      stableFrameCount += 1
-      if stableFrameCount >= requiredStableRounds {
-        return true
-      }
-    } else {
-      stableFrameCount = 0
-    }
-
+    if allStable { stableFrameCount += 1; if stableFrameCount >= requiredStableRounds { return true } }
+    else { stableFrameCount = 0 }
     return false
+  }
+}
+
+// MARK: - AXObserver C 回调
+
+private func axObserverCallback(
+  observer: AXObserver,
+  element: AXUIElement,
+  notification: CFString,
+  refcon: UnsafeMutableRawPointer?
+) {
+  guard let refcon = refcon else { return }
+  let detector = Unmanaged<MissionControlDetector>.fromOpaque(refcon).takeUnretainedValue()
+  let name = notification as String
+  DispatchQueue.main.async {
+    detector.handleAXNotification(name)
   }
 }

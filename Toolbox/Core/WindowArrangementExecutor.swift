@@ -5,9 +5,17 @@ class WindowArrangementExecutor {
   struct SavedState {
     let position: CGPoint
     let size: CGSize
+    let timestamp: Date
   }
 
   private var savedStates: [Int: SavedState] = [:]
+  private let savedStateTTL: TimeInterval = 120
+
+  /// 惰性清理过期 saved states（无 timer，按需清理）
+  private func pruneExpiredSavedStates() {
+    let cutoff = Date().addingTimeInterval(-savedStateTTL)
+    savedStates = savedStates.filter { $0.value.timestamp > cutoff }
+  }
 
   /// 清除所有保存的状态（释放内存）
   func clearAllSavedStates() {
@@ -41,7 +49,8 @@ class WindowArrangementExecutor {
 
     let currentPos = getAXPosition(axElement) ?? .zero
     let currentSize = getAXSize(axElement) ?? .zero
-    savedStates[key] = SavedState(position: currentPos, size: currentSize)
+    pruneExpiredSavedStates()
+    savedStates[key] = SavedState(position: currentPos, size: currentSize, timestamp: Date())
 
     let isPrimary = (screen == NSScreen.screens.first)
     let axPos: CGPoint

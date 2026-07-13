@@ -4,11 +4,22 @@ import Foundation
 
 /// 鼠标滚轮方向翻转器
 /// 仅翻转鼠标滚轮事件，触控板事件保持原样
-class ScrollWheelFlipper {
+class ScrollWheelFlipper: EventHandler {
 
-  private var eventTap: CFMachPort?
-  private var runLoopSource: CFRunLoopSource?
+  // MARK: - EventHandler Protocol
+
+  var eventMask: CGEventMask {
+    return (1 << CGEventType.scrollWheel.rawValue)
+  }
+
+  var needsDefaultTap: Bool { true }  // 需要修改滚轮事件
+
+  func tapDisabled() {
+    Logger.warning("ScrollWheelFlipper: tap disabled by system", module: "ScrollFlip")
+  }
+
   private let settingsService: SettingsService
+  private weak var eventTapManager: EventTapManager?
 
   private var _isEnabled: Bool = false
   private let lock = NSLock()
@@ -40,79 +51,66 @@ class ScrollWheelFlipper {
     cancellables.removeAll()
   }
 
-  func install() -> Bool {
-    let eventMask: CGEventMask = (1 << CGEventType.scrollWheel.rawValue)
+  /// 注册到 EventTapManager
+  func register(with manager: EventTapManager) {
+    self.eventTapManager = manager
+    if isEnabled {
+      manager.register(self)
+    }
+  }
 
-    guard let tap = CGEvent.tapCreate(
-      tap: .cgSessionEventTap,
-      place: .headInsertEventTap,
-      options: .defaultTap,
-      eventsOfInterest: eventMask,
-      callback: { (proxy, type, event, refcon) -> Unmanaged<CGEvent>? in
-        guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
-        let flipper = Unmanaged<ScrollWheelFlipper>.fromOpaque(refcon).takeUnretainedValue()
-        return flipper.handleScrollEvent(event: event)
-      },
-      userInfo: Unmanaged.passUnretained(self).toOpaque()
-    ) else {
-      Logger.error("ScrollWheelFlipper: failed to create event tap", module: "ScrollFlip")
+  func install() -> Bool {
+    guard let manager = eventTapManager else {
+      Logger.error("ScrollWheelFlipper: EventTapManager not set", module: "ScrollFlip")
       return false
     }
-
-    self.eventTap = tap
-    let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-    self.runLoopSource = source
-    CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
-    CGEvent.tapEnable(tap: tap, enable: true)
-
-    Logger.info("ScrollWheelFlipper installed", module: "ScrollFlip")
+    manager.register(self)
+    Logger.info("ScrollWheelFlipper installed via EventTapManager", module: "ScrollFlip")
     return true
   }
 
   func uninstall() {
-    if let tap = eventTap {
-      CGEvent.tapEnable(tap: tap, enable: false)
-      CFMachPortInvalidate(tap)
-    }
-    if let source = runLoopSource {
-      CFRunLoopSourceInvalidate(source)
-    }
-    eventTap = nil
-    runLoopSource = nil
+    eventTapManager?.unregister(self)
     Logger.info("ScrollWheelFlipper uninstalled", module: "ScrollFlip")
   }
 
   func updateState() {
     let enabled = isEnabled
     if enabled {
-      if eventTap == nil { _ = install() }
+      _ = install()  // register() 内部有幂等保护，不会重复注册
     } else {
       uninstall()
     }
   }
 
-  private func handleScrollEvent(event: CGEvent) -> Unmanaged<CGEvent>? {
-    if event.type == .tapDisabledByTimeout || event.type == .tapDisabledByUserInput {
-      if let tap = eventTap {
-        CGEvent.tapEnable(tap: tap, enable: true)
-      }
-      return Unmanaged.passUnretained(event)
-    }
+  /// 合盖时：从 EventTapManager 注销
+  func suspend() {
+    eventTapManager?.unregister(self)
+    Logger.info("ScrollWheelFlipper suspended", module: "ScrollFlip")
+  }
 
-    guard isEnabled else { return Unmanaged.passUnretained(event) }
+  /// 开盖时：如果功能启用，重新注册到 EventTapManager
+  func resume() {
+    guard isEnabled else { return }
+    _ = install()
+    Logger.info("ScrollWheelFlipper resumed", module: "ScrollFlip")
+  }
+
+  func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> EventTapResult {
+    guard isEnabled else { return .passthrough }
 
     // 检测是否为触控板
     let isContinuous = event.getIntegerValueField(.scrollWheelEventIsContinuous)
 
     // 触控板：isContinuous = 1，直接放行
     if isContinuous == 1 {
-      return Unmanaged.passUnretained(event)
+      return .passthrough
     }
 
     // 鼠标滚轮：isContinuous = 0，翻转方向
     // 直接修改原始事件，不创建新事件，保证流畅性
     flipEvent(event)
-    return Unmanaged.passUnretained(event)
+    return .passthrough
   }
 
   /// 直接修改原始事件的滚动方向
