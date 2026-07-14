@@ -95,11 +95,8 @@ class EdgeDockCoordinator {
   private var lockedSessionIDs: Set<String> = []
   private var lockOrder: [String] = [] // Tracks order of locked sessions (for z-order)
   private var targetSessionID: String? // Session targeted by user click (for hotkey)
-  private var lockPositionTimers: [String: Timer] = [:] // Track locked window positions
-  private var highlightBorders: [String: EdgeDockHighlightBorder] = [:] // sessionID -> border
   private var lockedDragSessionID: String? // Session being dragged while locked
   private var lockedDragInitialEdgeX: CGFloat = 0 // Edge X position at drag start
-  private var appActivationObserver: NSObjectProtocol?
   private var appTerminationObserver: NSObjectProtocol?
 
   // MARK: - Auto-Hide Timer (2s)
@@ -131,24 +128,14 @@ class EdgeDockCoordinator {
   // MARK: - Install / Uninstall
 
   func install() {
-    // 使用 NSEvent Monitor 替代 CGEvent Tap（更轻量，不需要 AX 权限）
-    let eventMask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .flagsChanged]
-    eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: eventMask) { [weak self] event in
-      self?.handleNSEvent(event)
-    }
+    // 安装全局 NSEvent Monitor（被动事件驱动：仅鼠标操作时唤醒，idle 时不耗 CPU）
+    activate()
 
     leftOverlay = EdgeDockOverlayWindow(edge: "left")
     rightOverlay = EdgeDockOverlayWindow(edge: "right")
     bindOverlayCallbacks()
 
     recoverPersistedSessions()
-    
-    // Monitor app activation to show/hide highlight borders
-    appActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
-      forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-    ) { [weak self] notification in
-      self?.handleAppActivated(notification: notification)
-    }
 
     // 监听应用退出，清理对应的 EdgeDock session
     appTerminationObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -157,8 +144,27 @@ class EdgeDockCoordinator {
       guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
       self?.handleAppTerminated(pid: app.processIdentifier)
     }
-    
+
     Logger.info("EdgeDock coordinator installed (v2.1, recovered \(sessions.count) sessions)", module: "EdgeDock")
+  }
+
+  /// MC 激活时：安装 NSEvent Monitor 开始监听鼠标事件
+  func activate() {
+    guard eventMonitor == nil else { return }
+    let eventMask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .flagsChanged]
+    eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: eventMask) { [weak self] event in
+      self?.handleNSEvent(event)
+    }
+    Logger.info("EdgeDock activated (MC active)", module: "EdgeDock")
+  }
+
+  /// MC 退出时：移除 NSEvent Monitor 停止监听
+  func deactivate() {
+    guard let monitor = eventMonitor else { return }
+    NSEvent.removeMonitor(monitor)
+    eventMonitor = nil
+    resetDragState()
+    Logger.info("EdgeDock deactivated (MC inactive)", module: "EdgeDock")
   }
 
   func uninstall() {
@@ -168,24 +174,13 @@ class EdgeDockCoordinator {
     cancelPeekAnimation()
     dragIndicatorWindow?.orderOut(nil)
     dragIndicatorWindow = nil
-    
-    // Clean up all highlight borders
-    for (_, border) in highlightBorders { border.orderOut(nil) }
-    highlightBorders.removeAll()
+
     lockedSessionIDs.removeAll()
     lockOrder.removeAll()
     targetSessionID = nil
     lockedDragSessionID = nil
-    
-    // Clean up position tracking timers
-    for (_, timer) in lockPositionTimers { timer.invalidate() }
-    lockPositionTimers.removeAll()
-    
+
     // Clean up observers
-    if let observer = appActivationObserver {
-      NSWorkspace.shared.notificationCenter.removeObserver(observer)
-      appActivationObserver = nil
-    }
     if let observer = appTerminationObserver {
       NSWorkspace.shared.notificationCenter.removeObserver(observer)
       appTerminationObserver = nil
@@ -217,14 +212,11 @@ class EdgeDockCoordinator {
 
   // MARK: - Suspend / Resume (合盖休眠)
 
-  /// 合盖时：移除 NSEvent Monitor + 停止所有 Timer
+  /// 合盖时：停止所有 Timer，移除 NSEvent Monitor
   func suspend() {
     stopPolling()
     stopAutoHideTimer()
     cancelPeekAnimation()
-    // 停止所有锁定窗口的位置追踪 Timer
-    for (_, timer) in lockPositionTimers { timer.invalidate() }
-    lockPositionTimers.removeAll()
     if let monitor = eventMonitor {
       NSEvent.removeMonitor(monitor)
       eventMonitor = nil
@@ -232,14 +224,9 @@ class EdgeDockCoordinator {
     Logger.info("EdgeDock suspended", module: "EdgeDock")
   }
 
-  /// 开盖时：重新安装 NSEvent Monitor + 重新隐藏所有吸附窗口
+  /// 开盖时：重新安装 NSEvent Monitor（被动事件驱动，恢复吸附可用性）
   func resume() {
-    guard eventMonitor == nil else { return }
-    let eventMask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .flagsChanged]
-    eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: eventMask) { [weak self] event in
-      self?.handleNSEvent(event)
-    }
-
+    activate()
     // 重新隐藏所有已吸附的窗口（防止合盖期间系统将窗口移回屏幕内）
     for session in sessions.values where session.isSnapped {
       let screen = screenForSession(session)
@@ -248,7 +235,6 @@ class EdgeDockCoordinator {
                  edge: session.edge, windowWidth: session.savedFrame.width,
                  axY: axPos.y, screen: screen)
     }
-
     Logger.info("EdgeDock resumed (\(sessions.count) docked windows re-hidden)", module: "EdgeDock")
   }
 
@@ -302,6 +288,9 @@ class EdgeDockCoordinator {
 
   private func handleMouseDown(cgLocation: CGPoint, modifiers: NSEvent.ModifierFlags) {
     resetDragState()
+    // 拖拽开始：窗口列表即将变化，使缓存失效
+    CGWindowHelpers.invalidateWindowListCache()
+
     guard let identified = identifyWindow(at: cgLocation) else { return }
     
     // Check if clicking on a locked session
@@ -359,9 +348,6 @@ class EdgeDockCoordinator {
           lockedSessionIDs.remove(sessionID)
           lockOrder.removeAll { $0 == sessionID }
           if targetSessionID == sessionID { targetSessionID = nil }
-          stopLockPositionTracking(sessionID: sessionID)
-          highlightBorders[sessionID]?.orderOut(nil)
-          highlightBorders.removeValue(forKey: sessionID)
           performUndock(key: sessionID, animated: false)
           resetDragState()
         }
@@ -432,13 +418,7 @@ class EdgeDockCoordinator {
     session.isLocked = true
     lockedSessionIDs.insert(sessionID)
     lockOrder.append(sessionID)
-    
-    // Show highlight border at window position
-    showHighlightBorder(session: session)
-    
-    // Start tracking locked window position
-    startLockPositionTracking(sessionID: sessionID)
-    
+
     // Stop auto-hide timer for locked session
     stopAutoHideTimer()
     
@@ -452,69 +432,15 @@ class EdgeDockCoordinator {
     Logger.info("Session locked: \(session.appName)", module: "EdgeDock")
   }
   
-  private func showHighlightBorder(session: EdgeDockSession) {
-    highlightBorders[session.id]?.orderOut(nil)
-    
-    // Get current window position
-    guard let axPos = getAXPosition(session.axElement),
-          let axSize = getAXSize(session.axElement) else { return }
-    
-    let primaryH = NSScreen.screens.first?.frame.height ?? 1080
-    let nsY = primaryH - axPos.y - axSize.height
-    let frame = NSRect(x: axPos.x, y: nsY, width: axSize.width, height: axSize.height)
-    
-    let border = EdgeDockHighlightBorder(frame: frame)
-    highlightBorders[session.id] = border
-  }
-  
-  // MARK: - Lock Position Tracking
-  
-  private func startLockPositionTracking(sessionID: String) {
-    stopLockPositionTracking(sessionID: sessionID)
-    
-    let timer = Timer(timeInterval: 0.2, target: self, selector: #selector(lockPositionTick(_:)), userInfo: sessionID, repeats: true)
-    RunLoop.main.add(timer, forMode: .common)
-    lockPositionTimers[sessionID] = timer
-  }
-  
-  private func stopLockPositionTracking(sessionID: String) {
-    lockPositionTimers[sessionID]?.invalidate()
-    lockPositionTimers.removeValue(forKey: sessionID)
-  }
-  
-  @objc private func lockPositionTick(_ timer: Timer) {
-    guard let sessionID = timer.userInfo as? String,
-          let session = sessions[sessionID],
-          session.isLocked else {
-      timer.invalidate()
-      return
-    }
-    
-    // Get current window position and update highlight border
-    guard let currentPos = getAXPosition(session.axElement),
-          let currentSize = getAXSize(session.axElement) else { return }
-    
-    let primaryH = NSScreen.screens.first?.frame.height ?? 1080
-    let nsY = primaryH - currentPos.y - currentSize.height
-    let borderFrame = NSRect(x: currentPos.x, y: nsY, width: currentSize.width, height: currentSize.height)
-    
-    highlightBorders[sessionID]?.updateFrame(borderFrame)
-  }
-  
   private func unlockSession(sessionID: String) {
     guard let session = sessions[sessionID], session.isLocked else { return }
-    
+
     session.isLocked = false
     session.isPeeking = false
     lockedSessionIDs.remove(sessionID)
     lockOrder.removeAll { $0 == sessionID }
     if targetSessionID == sessionID { targetSessionID = nil }
-    
-    // Stop position tracking and remove highlight border
-    stopLockPositionTracking(sessionID: sessionID)
-    highlightBorders[sessionID]?.orderOut(nil)
-    highlightBorders.removeValue(forKey: sessionID)
-    
+
     // Stop any in-flight peek leave timer so it doesn't interfere
     session.stopPeekLeaveTimer()
     
@@ -548,31 +474,6 @@ class EdgeDockCoordinator {
   
   // MARK: - App Activation (show/hide highlight borders based on focus)
   
-  private func handleAppActivated(notification: Notification) {
-    guard !lockedSessionIDs.isEmpty else { return }
-    
-    guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-    let activatedPID = app.processIdentifier
-    
-    // Check if the activated app owns any locked session
-    let isLockedApp = sessions.values.contains { $0.isLocked && $0.pid == activatedPID }
-    
-    if isLockedApp {
-      // Show highlight borders for locked sessions of this app
-      for (id, session) in sessions where session.isLocked && session.pid == activatedPID {
-        if let border = highlightBorders[id], let pos = getAXPosition(session.axElement), let size = getAXSize(session.axElement) {
-          let primaryH = NSScreen.screens.first?.frame.height ?? 1080
-          let nsY = primaryH - pos.y - size.height
-          border.updateFrame(NSRect(x: pos.x, y: nsY, width: size.width, height: size.height))
-          border.orderFrontRegardless()
-        }
-      }
-    } else {
-      // Another app activated — hide all highlight borders
-      for (_, border) in highlightBorders { border.orderOut(nil) }
-    }
-  }
-
   /// 应用退出时：清理对应的 EdgeDock session，恢复窗口
   private func handleAppTerminated(pid: pid_t) {
     let terminatedSessions = sessions.filter { $0.value.pid == pid && $0.value.isSnapped }
@@ -846,10 +747,6 @@ class EdgeDockCoordinator {
       Logger.debug("performUndock: hid peeked \(session.appName) → x=\(hideX)", module: "EdgeDock")
     }
     
-    // Clean up highlight border for this session
-    highlightBorders[key]?.orderOut(nil)
-    highlightBorders.removeValue(forKey: key)
-
     cancelPeekAnimation()
     session.unsnap()
     
@@ -859,7 +756,6 @@ class EdgeDockCoordinator {
       lockedSessionIDs.remove(key)
       lockOrder.removeAll { $0 == key }
       if targetSessionID == key { targetSessionID = nil }
-      stopLockPositionTracking(sessionID: key)
     }
     
     restoreWindowToVisible(session: session, animated: animated)
@@ -1000,9 +896,6 @@ class EdgeDockCoordinator {
     NSRunningApplication(processIdentifier: session.pid)?.activate()
     AXUIElementPerformAction(session.axElement, kAXRaiseAction as CFString)
 
-    // Hide highlight borders — peeked window should be on top
-    for (_, border) in highlightBorders { border.orderOut(nil) }
-
     showPeekColorBorder(session: session, peekX: peekX, peekY: peekY, screen: screen)
     
     // Don't show overlay on peek — only show on Control+Option
@@ -1032,17 +925,7 @@ class EdgeDockCoordinator {
                axY: axSavedPos.y, screen: screen)
 
     peekedSessionID = nil
-    
-    // Re-show highlight borders for any remaining locked sessions
-    for (id, border) in highlightBorders {
-      if let s = sessions[id], s.isLocked, let pos = getAXPosition(s.axElement), let size = getAXSize(s.axElement) {
-        let primaryH = NSScreen.screens.first?.frame.height ?? 1080
-        let nsY = primaryH - pos.y - size.height
-        border.updateFrame(NSRect(x: pos.x, y: nsY, width: size.width, height: size.height))
-        border.orderFrontRegardless()
-      }
-    }
-    
+
     Logger.debug("Unpeek: \(session.appName) → hideWindow edge=\(session.edge) screen=\(screen.localizedName)", module: "EdgeDock")
   }
 
@@ -1370,7 +1253,7 @@ class EdgeDockCoordinator {
   // MARK: - AX Utilities
 
   private func identifyWindow(at cgLocation: CGPoint) -> IdentifiedWindow? {
-    guard let windowList = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else {
+    guard let windowList = CGWindowHelpers.getCachedWindowList() else {
       return nil
     }
     for w in windowList {
@@ -1411,7 +1294,7 @@ class EdgeDockCoordinator {
   }
 
   private func isInTitleBar(mouseCG: CGPoint, windowID: CGWindowID) -> Bool {
-    guard let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return false }
+    guard let list = CGWindowHelpers.getCachedWindowList() else { return false }
     for w in list {
       guard let wid = CGWindowHelpers.parseWindowID(from: w), wid == windowID,
             let cgBounds = CGWindowHelpers.parseBounds(from: w) else { continue }
@@ -1466,7 +1349,7 @@ class EdgeDockCoordinator {
   }
 
   private func getCGWindowBounds(windowID: CGWindowID) -> CGRect? {
-    guard let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return nil }
+    guard let list = CGWindowHelpers.getCachedWindowList() else { return nil }
     for w in list { if let id = CGWindowHelpers.parseWindowID(from: w), id == windowID { return CGWindowHelpers.parseBounds(from: w) } }
     return nil
   }

@@ -97,6 +97,33 @@ enum CGWindowHelpers {
 
   // MARK: - Window Info Parsing
 
+  // MARK: - CGWindowList Cache
+
+  /// CGWindowListCopyWindowInfo 缓存（100ms TTL）
+  /// 这是 macOS 最重的用户态 API 之一，同一时刻多次查询应复用结果
+  private static var cachedWindowList: [[String: Any]]?
+  private static var cachedWindowListTime: Date = .distantPast
+  private static let windowListCacheTTL: TimeInterval = 0.1
+
+  /// 获取缓存的窗口列表，过期则重新获取
+  static func getCachedWindowList() -> [[String: Any]]? {
+    let now = Date()
+    if let cached = cachedWindowList,
+       now.timeIntervalSince(cachedWindowListTime) < windowListCacheTTL {
+      return cached
+    }
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+    cachedWindowList = list
+    cachedWindowListTime = now
+    return list
+  }
+
+  /// 使窗口列表缓存失效（窗口创建/销毁/移动后调用）
+  static func invalidateWindowListCache() {
+    cachedWindowList = nil
+    cachedWindowListTime = .distantPast
+  }
+
   /// 从 CGWindow 字典解析窗口 bounds
   /// - Parameter windowInfo: CGWindowListCopyWindowInfo 返回的窗口字典
   /// - Returns: 解析成功返回 CGRect，否则返回 nil

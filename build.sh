@@ -12,11 +12,6 @@ TARGET="arm64-apple-macos14.2"
 SOURCES=(
   "$SRC_DIR/App/MissionControlProApp.swift"
   "$SRC_DIR/App/AppDelegate.swift"
-  "$SRC_DIR/Audio/AudioAppDetector.swift"
-  "$SRC_DIR/Audio/AudioProcessMonitor.swift"
-  "$SRC_DIR/Audio/AudioVolumeService.swift"
-  "$SRC_DIR/Audio/ProcessTapController.swift"
-  "$SRC_DIR/Audio/SystemVolumeService.swift"
   "$SRC_DIR/Core/DockAXInspector.swift"
   "$SRC_DIR/Core/EventTapManager.swift"
   "$SRC_DIR/Core/HighlightOverlayManager.swift"
@@ -31,7 +26,6 @@ SOURCES=(
   "$SRC_DIR/EdgeDock/EdgeDockSession.swift"
   "$SRC_DIR/EdgeDock/EdgeDockView.swift"
   "$SRC_DIR/Models/AppSettings.swift"
-  "$SRC_DIR/Models/AudioApp.swift"
   "$SRC_DIR/Models/HoverWindow.swift"
   "$SRC_DIR/Overlay/ArrangementOverlayWindow.swift"
   "$SRC_DIR/Overlay/HighlightOverlayWindow.swift"
@@ -40,13 +34,10 @@ SOURCES=(
   "$SRC_DIR/Services/AccessibilityService.swift"
   "$SRC_DIR/Services/AutoLaunchService.swift"
   "$SRC_DIR/Services/SettingsService.swift"
-  "$SRC_DIR/UI/AppVolumeRow.swift"
   "$SRC_DIR/UI/FeatureToggleView.swift"
   "$SRC_DIR/UI/MenuBarController.swift"
   "$SRC_DIR/UI/PermissionGuideView.swift"
   "$SRC_DIR/UI/PopoverView.swift"
-  "$SRC_DIR/UI/SystemVolumeRow.swift"
-  "$SRC_DIR/UI/VolumeControlView.swift"
   "$SRC_DIR/UI/WindowArrangementView.swift"
   "$SRC_DIR/Utils/CGWindowHelpers.swift"
   "$SRC_DIR/Utils/Logger.swift"
@@ -76,8 +67,6 @@ swiftc \
   -target "$TARGET" \
   -sdk "$(xcrun --show-sdk-path)" \
   -framework Cocoa \
-  -framework CoreAudio \
-  -framework AudioToolbox \
   -O \
   -o "$BINARY" \
   "${SOURCES[@]}"

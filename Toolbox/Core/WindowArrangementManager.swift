@@ -79,14 +79,32 @@ class WindowArrangementManager: NSObject {
     Logger.info("WindowArrangement resumed", module: "Arrange")
   }
 
-  func install() -> Bool {
-    // 使用 NSEvent Monitor 替代 CGEvent Tap（更轻量，不需要 AX 权限）
+  // MARK: - Install / Uninstall / Activate / Deactivate
+
+  /// 初始安装：安装全局 NSEvent Monitor（被动事件驱动：仅鼠标操作时唤醒，idle 时不耗 CPU）
+  func install() {
+    activate()
+    Logger.info("WindowArrangementManager: installed (NSEvent Monitor)", module: "Arrange")
+  }
+
+  /// MC 激活时：安装 NSEvent Monitor
+  func activate() {
+    guard eventMonitor == nil else { return }
     let eventMask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
     eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: eventMask) { [weak self] event in
       self?.handleNSEvent(event)
     }
-    Logger.info("WindowArrangementManager: installed (NSEvent Monitor)", module: "Arrange")
-    return true
+    Logger.info("WindowArrangementManager activated (MC active)", module: "Arrange")
+  }
+
+  /// MC 退出时：移除 NSEvent Monitor
+  func deactivate() {
+    guard let monitor = eventMonitor else { return }
+    NSEvent.removeMonitor(monitor)
+    eventMonitor = nil
+    stopPolling()
+    hideOverlay()
+    Logger.info("WindowArrangementManager deactivated (MC inactive)", module: "Arrange")
   }
 
   func uninstall() {
@@ -127,6 +145,9 @@ class WindowArrangementManager: NSObject {
 
   private func handleMouseDown(_ loc: CGPoint) {
     resetState()
+
+    // 拖拽开始：窗口列表即将变化，使缓存失效
+    CGWindowHelpers.invalidateWindowListCache()
 
     guard let info = identifyWindow(at: loc) else { return }
     guard !shouldIgnore(pid: info.pid) else { return }
@@ -220,6 +241,7 @@ class WindowArrangementManager: NSObject {
     initialWindowPosition = nil
     hasWindowMoved = false
     hoveredOption = nil
+    overlayWindow.snapLayoutsView?.resetForHide()
     stopPolling()
     if wasDragging {
       Logger.debug("Arrange: calling onArrangementStateChange(false)", module: "Arrange")
@@ -326,6 +348,7 @@ class WindowArrangementManager: NSObject {
 
   private func hideOverlay() {
     guard overlayVisible else { return }
+    overlayWindow.snapLayoutsView?.resetForHide()
     NSAnimationContext.runAnimationGroup({ ctx in
       ctx.duration = 0.1
       overlayWindow.animator().alphaValue = 0
@@ -374,7 +397,7 @@ class WindowArrangementManager: NSObject {
   // MARK: - Window Identification
 
   private func identifyWindow(at cgPoint: CGPoint) -> (pid: pid_t, windowID: CGWindowID, axElement: AXUIElement)? {
-    guard let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else {
+    guard let list = CGWindowHelpers.getCachedWindowList() else {
       return nil
     }
     for w in list {
@@ -427,7 +450,7 @@ class WindowArrangementManager: NSObject {
   /// 检查鼠标（AppKit 坐标）是否在窗口标题栏区域（顶部 60pt）
   /// 使用 CGWindowList 获取窗口实际可视位置（AX 在副屏坐标不可靠）
   private func isInTitleBar(mouseAppKit: CGPoint, axElement: AXUIElement, windowID: CGWindowID) -> Bool {
-    guard let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else {
+    guard let list = CGWindowHelpers.getCachedWindowList() else {
       return false
     }
 
@@ -451,7 +474,7 @@ class WindowArrangementManager: NSObject {
   }
 
   private func getCGWindowBounds(windowID: CGWindowID) -> CGRect? {
-    guard let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return nil }
+    guard let list = CGWindowHelpers.getCachedWindowList() else { return nil }
     for w in list {
       if let id = CGWindowHelpers.parseWindowID(from: w), id == windowID {
         return CGWindowHelpers.parseBounds(from: w)

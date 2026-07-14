@@ -1,6 +1,5 @@
 import ApplicationServices
 import AppKit
-import AVFoundation
 
 class AccessibilityService: NSObject, ObservableObject {
 
@@ -88,23 +87,6 @@ class AccessibilityService: NSObject, ObservableObject {
 
   func openScreenRecordingSettings() {
     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
-  }
-
-  func checkAudioPermission() -> Bool {
-    switch AVCaptureDevice.authorizationStatus(for: .audio) {
-    case .authorized:
-      return true
-    default:
-      return false
-    }
-  }
-
-  func requestAudioPermission() {
-    AVCaptureDevice.requestAccess(for: .audio) { granted in
-      if !granted {
-        Logger.warning("Audio capture permission denied", module: "Permission")
-      }
-    }
   }
 
   func startPeriodicCheck() {

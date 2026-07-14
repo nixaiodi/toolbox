@@ -113,6 +113,7 @@ class MissionControlDetector: NSObject, ObservableObject {
     if isMissionControlActive {
       previousState = false
       setMCActive(false)
+      dockInspector.clearMCSnapshot()
       hasDetectedThumbnails = false
       previousThumbFrames = []
       stableFrameCount = 0
@@ -263,9 +264,11 @@ class MissionControlDetector: NSObject, ObservableObject {
         self.isMissionControlActive = currentState
         if currentState {
           Logger.info("Mission Control activated", module: "MCDetect")
+          self.dockInspector.setMCSnapshot(result.thumbnails)
           self.onMissionControlActivated?()
         } else {
           Logger.info("Mission Control deactivated", module: "MCDetect")
+          self.dockInspector.clearMCSnapshot()
           self.onMissionControlDeactivated?()
           self.previousThumbFrames = []
           self.stableFrameCount = 0

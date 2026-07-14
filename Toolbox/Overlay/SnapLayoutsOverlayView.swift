@@ -118,12 +118,21 @@ class SnapLayoutsOverlayView: NSView {
       barAnimStates[i] = state
     }
 
-    needsDisplay = true
+    // 只有动画仍在进行时才标记需要重绘；完成后立即停掉 timer，避免空闲耗电
+    if !allDone {
+      needsDisplay = true
+    }
 
-    // 出现动画和悬停动画都完成后停止 timer
-    if allDone && hoveredOption == nil {
+    if allDone {
       stopAnimTimer()
     }
+  }
+
+  /// 隐藏或重置覆层时调用：清空 hover 状态并停止动画 timer，防止 overlay 不可见后仍持续重绘耗电
+  func resetForHide() {
+    hoveredOption = nil
+    stopAnimTimer()
+    needsDisplay = false
   }
 
   private func easeOutCubic(_ t: CGFloat) -> CGFloat {

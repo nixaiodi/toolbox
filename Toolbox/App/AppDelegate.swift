@@ -17,7 +17,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   private var accessibilityService: AccessibilityService?
   private var settingsService: SettingsService?
-  private var audioVolumeService: AudioVolumeService?
 
   // MARK: - Core Engine
 
@@ -82,16 +81,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // 1. 初始化 Services
     let accessibility = AccessibilityService()
     let settings = SettingsService()
-    let audioVolume = AudioVolumeService()
     self.accessibilityService = accessibility
     self.settingsService = settings
-    self.audioVolumeService = audioVolume
 
     // 2. 初始化 MenuBarController
     let menuBar = MenuBarController(
       accessibilityService: accessibility,
-      settingsService: settings,
-      audioVolumeService: audioVolume
+      settingsService: settings
     )
     self.menuBarController = menuBar
 
@@ -107,10 +103,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       initializeCoreEngine()
     }
 
-    // 5. 启动音量控制服务（不依赖辅助功能权限）
-    audioVolume.start()
-    
-    // 6. 监听睡眠/唤醒事件
+    // 5. 监听睡眠/唤醒事件
     let center = NSWorkspace.shared.notificationCenter
     center.addObserver(self, selector: #selector(systemWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
     center.addObserver(self, selector: #selector(systemDidWake), name: NSWorkspace.didWakeNotification, object: nil)
@@ -123,8 +116,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // 合盖时：所有组件暂停，能耗归零
     edgeDockCoordinator?.suspend()
     windowArrangementManager?.suspend()
-    audioVolumeService?.systemVolume.suspend()
-    audioVolumeService?.appDetector.stopDetecting()
     scrollWheelFlipper?.suspend()
     missionControlDetector?.stopDetection()
     windowHoverTracker?.stopTracking()
@@ -137,8 +128,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // 开盖时：恢复所有组件
     edgeDockCoordinator?.resume()
     windowArrangementManager?.resume()
-    audioVolumeService?.systemVolume.startListening()
-    audioVolumeService?.appDetector.startDetecting()
     scrollWheelFlipper?.resume()
     missionControlDetector?.startDetection()  // 重启MC检测（含Dock observer注册 + 状态重置）
     eventTapManager?.install()
@@ -150,7 +139,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     edgeDockCoordinator?.uninstall()
     edgeDockCoordinator = nil
     teardownCoreEngine()
-    audioVolumeService?.stop()
     Logger.info("Application will terminate", module: "AppDelegate")
   }
 

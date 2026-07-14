@@ -27,7 +27,12 @@ class DockAXInspector {
 
   private var cachedThumbnails: [MCThumbnail] = []
   private var lastCacheTime: Date = .distantPast
-  private var cacheDuration: TimeInterval = 0.08
+  /// MC 激活期间 hover tracker 每 100ms 查询一次，缓存 200ms 可让连续 2 次查询复用结果，
+  /// 显著减少 AX 树全量遍历；窗口位置变化在 200ms 内偏差可忽略。
+  private var cacheDuration: TimeInterval = 0.2
+  /// MC 激活期间的稳定快照：MC 打开后缩略图位置固定，用首次遍历结果冻结，
+  /// 避免 hover 期间每 200ms 重新全量遍历 Dock AX 树。
+  private var mcSnapshot: [MCThumbnail]?
   private let lock = NSLock()
 
   private var dockPID: pid_t? {
@@ -72,6 +77,27 @@ class DockAXInspector {
   /// 设置缓存持续时间（供 MissionControlDetector 根据状态调整）
   func setCacheDuration(_ duration: TimeInterval) {
     cacheDuration = duration
+  }
+
+  /// 设置 MC 稳定快照（MC 激活确认时调用）：此后 getCachedThumbnails 直接返回快照，
+  /// 不再每 200ms 重新遍历 Dock AX 树（MC 打开后缩略图位置固定）。
+  func setMCSnapshot(_ thumbnails: [MCThumbnail]) {
+    lock.lock()
+    mcSnapshot = thumbnails
+    cachedThumbnails = thumbnails
+    lastCacheTime = Date()
+    lock.unlock()
+    Logger.debug("MC snapshot set (\(thumbnails.count) thumbnails)", module: "DockAX")
+  }
+
+  /// 清空 MC 快照（MC 退出时调用）
+  func clearMCSnapshot() {
+    lock.lock()
+    mcSnapshot = nil
+    cachedThumbnails = []
+    lastCacheTime = .distantPast
+    lock.unlock()
+    Logger.debug("MC snapshot cleared", module: "DockAX")
   }
 
   private func collectLargeThumbnailSizes(element: AXUIElement, screenArea: CGFloat, screen: CGRect, sizes: inout [CGSize], depth: Int) {
@@ -127,7 +153,7 @@ class DockAXInspector {
   }
 
   func matchThumbnailToCGWindow(thumbnail: MCThumbnail) -> (pid: pid_t, windowID: CGWindowID, ownerName: String, windowName: String?, bounds: CGRect)? {
-    guard let windowList = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else {
+    guard let windowList = CGWindowHelpers.getCachedWindowList() else {
       return nil
     }
 
@@ -290,6 +316,11 @@ class DockAXInspector {
 
   private func getCachedThumbnails() -> [MCThumbnail] {
     lock.lock()
+    // MC 激活期间使用稳定快照，不再重新遍历 Dock AX 树
+    if let snapshot = mcSnapshot {
+      lock.unlock()
+      return snapshot
+    }
     if Date().timeIntervalSince(lastCacheTime) < cacheDuration {
       let cached = cachedThumbnails
       lock.unlock()
@@ -321,7 +352,7 @@ class DockAXInspector {
   }
 
   private func resolveEmptyTitles(_ thumbnails: inout [MCThumbnail]) {
-    guard let windowList = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return }
+    guard let windowList = CGWindowHelpers.getCachedWindowList() else { return }
 
     var cgWindows: [(name: String, windowName: String?, bounds: CGRect)] = []
     for w in windowList {

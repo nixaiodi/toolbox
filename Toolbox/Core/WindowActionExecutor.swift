@@ -77,7 +77,7 @@ class WindowActionExecutor {
     // 注意：CGWindow 坐标是左上角原点(Y向下)，AX 坐标是左下角原点(Y向上)，需要转换
 
     if windowID > 0,
-       let windowInfoList = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] {
+       let windowInfoList = CGWindowHelpers.getCachedWindowList() {
 
       var targetBounds: CGRect?
       for w in windowInfoList {
@@ -308,7 +308,7 @@ class WindowActionExecutor {
 
     // 策略 0：CGWindowID 坐标匹配
     if windowID > 0,
-       let cgList = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] {
+       let cgList = CGWindowHelpers.getCachedWindowList() {
       for w in cgList {
         if let wid = CGWindowHelpers.parseWindowID(from: w), wid == windowID,
            let b = CGWindowHelpers.parseBounds(from: w) {

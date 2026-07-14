@@ -7,13 +7,11 @@ import SwiftUI
 
 /// Popover 选中标签
 enum PopoverTab: Int, CaseIterable {
-  case volumeControl = 0
-  case missionControl = 1
-  case windowArrangement = 2
+  case missionControl = 0
+  case windowArrangement = 1
 
   var title: String {
     switch self {
-    case .volumeControl: return "音量控制"
     case .missionControl: return "调度中心"
     case .windowArrangement: return "窗口排列"
     }
@@ -25,17 +23,11 @@ struct PopoverView: View {
 
   @ObservedObject var accessibilityService: AccessibilityService
   @ObservedObject var settingsService: SettingsService
-  @ObservedObject var audioVolumeService: AudioVolumeService
 
   @State private var selectedTab: PopoverTab = .missionControl
 
-  /// macOS 14.2+ 才支持逐应用音量控制（ProcessTap API）
-  private var supportsVolumeControl: Bool {
-    ProcessInfo.processInfo.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 14, minorVersion: 2, patchVersion: 0))
-  }
-
   private var visibleTabs: [PopoverTab] {
-    supportsVolumeControl ? PopoverTab.allCases : PopoverTab.allCases.filter { $0 != .volumeControl }
+    PopoverTab.allCases
   }
 
   var body: some View {
@@ -65,7 +57,6 @@ struct PopoverView: View {
       RoundedRectangle(cornerRadius: 18)
         .stroke(Color.white.opacity(0.15), lineWidth: 0.5)
     )
-    .shadow(color: .black.opacity(0.25), radius: 20, y: 8)
     .preferredColorScheme(.dark)
   }
 
@@ -96,7 +87,7 @@ struct PopoverView: View {
 
   private func pillTab(_ tab: PopoverTab) -> some View {
     Button(action: {
-      withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) {
+      withAnimation(.easeInOut(duration: 0.18)) {
         selectedTab = tab
       }
     }) {
@@ -122,8 +113,6 @@ struct PopoverView: View {
   private var contentArea: some View {
     Group {
       switch selectedTab {
-      case .volumeControl:
-        VolumeControlView(audioService: audioVolumeService)
       case .missionControl:
         FeatureToggleView(settingsService: settingsService)
       case .windowArrangement:
@@ -206,7 +195,7 @@ struct GlassToggle: View {
 
   var body: some View {
     Button(action: {
-      withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+      withAnimation(.easeInOut(duration: 0.15)) {
         isOn.toggle()
       }
     }) {
@@ -219,7 +208,6 @@ struct GlassToggle: View {
           .fill(isOn ? Color.white : Color.white.opacity(0.3))
           .frame(width: 18, height: 18)
           .padding(.horizontal, 2)
-          .shadow(color: isOn ? Color(red: 0.188, green: 0.82, blue: 0.345).opacity(0.4) : .clear, radius: 4)
       }
     }
     .buttonStyle(.plain)
@@ -240,3 +228,4 @@ struct BlurView: NSViewRepresentable {
 
   func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
 }
+

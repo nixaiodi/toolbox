@@ -22,7 +22,6 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
   private var popover: NSPopover!
   private var accessibilityService: AccessibilityService
   private var settingsService: SettingsService
-  private var audioVolumeService: AudioVolumeService
   private var cancellables = Set<AnyCancellable>()
 
   // MARK: - Initialization
@@ -31,11 +30,9 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
   /// - Parameters:
   ///   - accessibilityService: 辅助功能权限服务
   ///   - settingsService: 用户设置服务
-  ///   - audioVolumeService: 音量控制服务
-  init(accessibilityService: AccessibilityService, settingsService: SettingsService, audioVolumeService: AudioVolumeService) {
+  init(accessibilityService: AccessibilityService, settingsService: SettingsService) {
     self.accessibilityService = accessibilityService
     self.settingsService = settingsService
-    self.audioVolumeService = audioVolumeService
     super.init()
 
     setupStatusItem()
@@ -121,8 +118,7 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     popover.contentViewController = NSHostingController(
       rootView: PopoverView(
         accessibilityService: accessibilityService,
-        settingsService: settingsService,
-        audioVolumeService: audioVolumeService
+        settingsService: settingsService
       )
     )
     popover.delegate = self
@@ -233,15 +229,11 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
   
   // MARK: - NSPopoverDelegate
 
-  /// Popover 显示时：加快轮询频率到1秒（0.5s 太重，每次都有 CGWindowListCopyWindowInfo）
   func popoverDidShow(_ notification: Notification) {
-    audioVolumeService.setPollingInterval(1.0)
-    Logger.info("Popover shown, polling interval: 1.0s", module: "MenuBar")
+    Logger.info("Popover shown", module: "MenuBar")
   }
 
-  /// Popover 关闭后：停止轮询（依赖 Property Listener 事件驱动）
   func popoverDidClose(_ notification: Notification) {
-    audioVolumeService.setPollingInterval(0)
-    Logger.info("Popover closed, polling stopped (event-driven)", module: "MenuBar")
+    Logger.info("Popover closed", module: "MenuBar")
   }
 }
