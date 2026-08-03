@@ -1,6 +1,17 @@
 #!/bin/bash
 set -euo pipefail
 
+# ============================================================
+# 工具箱构建脚本
+#
+# 版本命名规则：
+#   CFBundleShortVersionString = 主版本号（如 1.1.2）
+#   CFBundleVersion            = mmddhh（月日时，如 080316 = 8月3日16时）
+#   每次发版前在 Toolbox/Info.plist 中同时更新这两个字段。
+#
+# 构建完成后需替换 /Applications/工具箱.app
+# ============================================================
+
 APP_NAME="工具箱"
 BUNDLE_ID="com.toolbox.app"
 BUILD_DIR="$(dirname "$0")"
@@ -23,6 +34,7 @@ SOURCES=(
   "$SRC_DIR/Core/WindowHoverTracker.swift"
   "$SRC_DIR/Core/ScrollWheelFlipper.swift"
   "$SRC_DIR/EdgeDock/EdgeDockCoordinator.swift"
+  "$SRC_DIR/EdgeDock/EdgeDockAnimator.swift"
   "$SRC_DIR/EdgeDock/EdgeDockSession.swift"
   "$SRC_DIR/EdgeDock/EdgeDockView.swift"
   "$SRC_DIR/Models/AppSettings.swift"

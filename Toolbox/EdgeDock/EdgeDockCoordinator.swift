@@ -88,7 +88,7 @@ class EdgeDockCoordinator {
 
   // MARK: - Peek State
   private var peekedSessionID: String?
-  private var peekAnimationTimer: Timer?
+  private var animator = EdgeDockAnimator()
   private var peekColorBorder: EdgeDockPeekBorder?
   
   // MARK: - Lock State
@@ -410,7 +410,7 @@ class EdgeDockCoordinator {
     // Cancel any in-flight peek animation — two competing timers would fight
     // over the window position, leaving ~40px visible after unlock.
     if peekedSessionID == sessionID {
-      peekAnimationTimer?.invalidate(); peekAnimationTimer = nil
+      animator.cancelAnimation()
       peekColorBorder?.orderOut(nil); peekColorBorder = nil
       session.stopPeekLeaveTimer()
     }
@@ -855,7 +855,7 @@ class EdgeDockCoordinator {
     // (locked sessions should keep their overlay and border)
     if let prevKey = peekedSessionID, let prevSession = sessions[prevKey], prevSession.isLocked {
       // Just invalidate the timer, don't destroy overlay/border
-      peekAnimationTimer?.invalidate(); peekAnimationTimer = nil
+      animator.cancelAnimation()
     } else {
       cancelPeekAnimation()
     }
@@ -930,7 +930,7 @@ class EdgeDockCoordinator {
   }
 
   private func cancelPeekAnimation() {
-    peekAnimationTimer?.invalidate(); peekAnimationTimer = nil
+    animator.cancelAnimation()
     peekColorBorder?.orderOut(nil); peekColorBorder = nil
   }
 
@@ -1110,89 +1110,16 @@ class EdgeDockCoordinator {
                               alphaFrom: Float, alphaTo: Float,
                               duration: TimeInterval, easeOut: Bool,
                               completion: (() -> Void)? = nil) {
-    let fps: CGFloat = 60
-    let totalFrames = max(Int(duration * Double(fps)), 1)
-    var frame = 0
-    let cid = windowID != nil ? CGSMainConnectionID() : 0
-
-    let timer = Timer(timeInterval: 1.0 / Double(fps), repeats: true) { t in
-      frame += 1
-      let rawProgress = min(CGFloat(frame) / CGFloat(totalFrames), 1.0)
-      // Cubic ease-out: fast start, smooth deceleration
-      // Cubic ease-in: smooth acceleration, fast end
-      let easedProgress: CGFloat = easeOut
-        ? (1.0 - pow(1.0 - rawProgress, 3))
-        : (rawProgress * rawProgress * rawProgress)
-      let x = startX + (endX - startX) * easedProgress
-      self.setAXPosition(axElement, position: CGPoint(x: x, y: y))
-      if windowID != nil {
-        let alpha = alphaFrom + (alphaTo - alphaFrom) * Float(easedProgress)
-        _ = CGSSetWindowAlpha(cid, CInt(windowID!), alpha)
-      }
-      if frame >= totalFrames {
-        t.invalidate()
-        self.setAXPosition(axElement, position: CGPoint(x: endX, y: y))
-        if windowID != nil { _ = CGSSetWindowAlpha(cid, CInt(windowID!), alphaTo) }
-        completion?()
-      }
-    }
-    RunLoop.main.add(timer, forMode: .common)
-    peekAnimationTimer?.invalidate()
-    peekAnimationTimer = timer
-  }
-
-  // MARK: - Spring Animation (X-axis)
-
-  private func animateSpringX(from startX: CGFloat, to endX: CGFloat, y: CGFloat,
-                              axElement: AXUIElement, duration: TimeInterval,
-                              damping: CGFloat, stiffness: CGFloat,
-                              completion: (() -> Void)? = nil) {
-    let fps: CGFloat = 60; let dt: CGFloat = 1.0 / fps
-    let totalFrames = Int(duration * Double(fps))
-    var position = startX; var velocity: CGFloat = 0; var frame = 0
-
-    let timer = Timer(timeInterval: 1.0 / Double(fps), repeats: true) { t in
-      frame += 1
-      let displacement = position - endX
-      velocity += (-stiffness * displacement - damping * velocity) * dt
-      position += velocity * dt
-      self.setAXPosition(axElement, position: CGPoint(x: position, y: y))
-      if frame >= totalFrames {
-        t.invalidate()
-        self.setAXPosition(axElement, position: CGPoint(x: endX, y: y))
-        completion?()
-      }
-    }
-    RunLoop.main.add(timer, forMode: .common)
-  }
-
-  private func animateSpringWithAlpha(from startX: CGFloat, to endX: CGFloat, y: CGFloat,
-                                      axElement: AXUIElement, windowID: CGWindowID,
-                                      alphaFrom: Float, alphaTo: Float,
-                                      duration: TimeInterval, damping: CGFloat, stiffness: CGFloat,
-                                      completion: (() -> Void)? = nil) {
-    let fps: CGFloat = 60; let dt: CGFloat = 1.0 / fps
-    let totalFrames = Int(duration * Double(fps))
-    var position = startX; var velocity: CGFloat = 0; var frame = 0
-    let cid = CGSMainConnectionID()
-
-    let timer = Timer(timeInterval: 1.0 / Double(fps), repeats: true) { t in
-      frame += 1
-      let progress = CGFloat(frame) / CGFloat(totalFrames)
-      let displacement = position - endX
-      velocity += (-stiffness * displacement - damping * velocity) * dt
-      position += velocity * dt
-      self.setAXPosition(axElement, position: CGPoint(x: position, y: y))
-      _ = CGSSetWindowAlpha(cid, CInt(windowID), alphaFrom + (alphaTo - alphaFrom) * Float(progress))
-      if frame >= totalFrames {
-        t.invalidate()
-        self.setAXPosition(axElement, position: CGPoint(x: endX, y: y))
-        _ = CGSSetWindowAlpha(cid, CInt(windowID), alphaTo)
-        completion?()
-      }
-    }
-    RunLoop.main.add(timer, forMode: .common)
-    peekAnimationTimer = timer
+    animator.animateSmoothX(
+      from: startX, to: endX, y: y,
+      axElement: axElement, windowID: windowID,
+      alphaFrom: alphaFrom, alphaTo: alphaTo,
+      duration: duration, easeOut: easeOut,
+      setAXPosition: { [weak self] element, position in
+        self?.setAXPosition(element, position: position)
+      },
+      completion: completion
+    )
   }
 
   // MARK: - Persistence

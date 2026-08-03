@@ -40,15 +40,6 @@ class KeyboardInterceptor: EventHandler {
   private let keyCodeQ: Int64 = 12
   /// W 键的 keyCode
   private let keyCodeW: Int64 = 13
-  /// ESC 键的 keyCode
-  /// ESC 长按退出所需时长（秒）
-
-  // MARK: - Clean Mode State
-
-  /// ESC 按下时间
-  /// 清理模式覆盖层
-  /// ESC 长按追踪定时器
-  private var timer: Timer?
 
   // MARK: - Initialization
 

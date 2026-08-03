@@ -20,6 +20,7 @@ class MissionControlDetector: NSObject, ObservableObject {
     pendingActivationTimer = nil
     stopFallbackPolling()
     uninstallAXObserver()
+    removeDockRelaunchObserver()
   }
 
   // MARK: - AXObserver 事件驱动检测（私有 AXExpose 通知）
@@ -30,6 +31,7 @@ class MissionControlDetector: NSObject, ObservableObject {
   private var fallbackTimer: Timer?
   private var axObserverInstalled = false
   private var pendingAXExposeActivation = false
+  private var dockLaunchObserver: NSObjectProtocol?
 
   /// 安装 AXObserver 监听 Dock 的私有 AXExpose 通知
   private func installAXObserver() {
@@ -69,6 +71,24 @@ class MissionControlDetector: NSObject, ObservableObject {
     axObserverInstalled = true
   }
 
+  /// 监听 Dock 进程重启（crash / killall Dock），自动重新安装 AXObserver
+  private func installDockRelaunchObserver() {
+    guard dockLaunchObserver == nil else { return }
+    dockLaunchObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main
+    ) { [weak self] notification in
+      guard let self = self, !self.isSleeping else { return }
+      guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+            app.bundleIdentifier == "com.apple.dock" else { return }
+      Logger.info("Dock relaunched (PID=\(app.processIdentifier)), reinstalling AXObserver", module: "MCDetect")
+      self.uninstallAXObserver()
+      self.stopFallbackPolling()
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+        self.installAXObserver()
+      }
+    }
+  }
+
   /// 卸载 AXObserver
   private func uninstallAXObserver() {
     if let observer = axObserver {
@@ -77,6 +97,14 @@ class MissionControlDetector: NSObject, ObservableObject {
     axObserver = nil
     dockElement = nil
     axObserverInstalled = false
+  }
+
+  /// 移除 Dock 重启监听器
+  private func removeDockRelaunchObserver() {
+    if let observer = dockLaunchObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(observer)
+      dockLaunchObserver = nil
+    }
   }
 
   /// AXObserver 回调
@@ -131,8 +159,8 @@ class MissionControlDetector: NSObject, ObservableObject {
 
   private func fallbackToPolling() {
     guard fallbackTimer == nil else { return }
-    Logger.warning("Falling back to polling-based MC detection", module: "MCDetect")
-    fallbackTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+    Logger.warning("Falling back to polling-based MC detection (2s interval)", module: "MCDetect")
+    fallbackTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
       guard let self = self, !self.isSleeping else { return }
       self.performCheck()
     }
@@ -158,11 +186,13 @@ class MissionControlDetector: NSObject, ObservableObject {
     pendingAXExposeActivation = false
     stopFallbackPolling()
     uninstallAXObserver()
+    removeDockRelaunchObserver()
   }
 
   @objc private func systemDidWake() {
     isSleeping = false
     installAXObserver()
+    installDockRelaunchObserver()
   }
 
   // MARK: - MC 状态管理
@@ -209,6 +239,7 @@ class MissionControlDetector: NSObject, ObservableObject {
     pendingActivationTimer?.invalidate()
     pendingActivationTimer = nil
     installAXObserver()
+    installDockRelaunchObserver()
   }
 
   func stopDetection() {
@@ -216,6 +247,7 @@ class MissionControlDetector: NSObject, ObservableObject {
     pendingActivationTimer = nil
     stopFallbackPolling()
     uninstallAXObserver()
+    removeDockRelaunchObserver()
   }
 
   private func performCheck() {
