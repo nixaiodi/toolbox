@@ -88,7 +88,8 @@ class EdgeDockCoordinator {
 
   // MARK: - Peek State
   private var peekedSessionID: String?
-  private var animator = EdgeDockAnimator()
+  private var peekAnimator = EdgeDockAnimator()
+  private var restoreAnimators: [CGWindowID: EdgeDockAnimator] = [:]
   private var peekColorBorder: EdgeDockPeekBorder?
   
   // MARK: - Lock State
@@ -410,7 +411,7 @@ class EdgeDockCoordinator {
     // Cancel any in-flight peek animation — two competing timers would fight
     // over the window position, leaving ~40px visible after unlock.
     if peekedSessionID == sessionID {
-      animator.cancelAnimation()
+      peekAnimator.cancelAnimation()
       peekColorBorder?.orderOut(nil); peekColorBorder = nil
       session.stopPeekLeaveTimer()
     }
@@ -811,11 +812,27 @@ class EdgeDockCoordinator {
 
     if animated {
       let startX = slideStartX(edge: session.edge, windowWidth: session.savedFrame.width, screen: restoreScreen)
-      setAXPosition(session.axElement, position: CGPoint(x: startX, y: axTarget.y))
-      animateSmoothX(from: startX, to: axTarget.x, y: axTarget.y,
-                     axElement: session.axElement, windowID: nil,
-                     alphaFrom: 1.0, alphaTo: 1.0,
-                     duration: 0.4, easeOut: true)
+      let windowID = session.windowID
+      let axElement = session.axElement
+      setAXPosition(axElement, position: CGPoint(x: startX, y: axTarget.y))
+
+      let restoreAnimator = EdgeDockAnimator()
+      restoreAnimators[windowID]?.cancelAnimation()
+      restoreAnimators[windowID] = restoreAnimator
+      restoreAnimator.animateSmoothX(
+        from: startX, to: axTarget.x, y: axTarget.y,
+        axElement: axElement, windowID: nil,
+        alphaFrom: 1.0, alphaTo: 1.0,
+        duration: 0.4, easeOut: true,
+        setAXPosition: { [weak self] element, position in
+          self?.setAXPosition(element, position: position)
+        },
+        completion: { [weak self] in
+          // AX 位置更新偶发丢帧时，完成后再写一次最终坐标，确保窗口完全回到屏幕内。
+          self?.setAXPosition(axElement, position: axTarget)
+          self?.restoreAnimators.removeValue(forKey: windowID)
+        }
+      )
     } else {
       setAXPosition(session.axElement, position: axTarget)
     }
@@ -855,7 +872,7 @@ class EdgeDockCoordinator {
     // (locked sessions should keep their overlay and border)
     if let prevKey = peekedSessionID, let prevSession = sessions[prevKey], prevSession.isLocked {
       // Just invalidate the timer, don't destroy overlay/border
-      animator.cancelAnimation()
+      peekAnimator.cancelAnimation()
     } else {
       cancelPeekAnimation()
     }
@@ -887,10 +904,10 @@ class EdgeDockCoordinator {
     let cgVisBottomY = primaryH - visibleFrame.minY - windowH
     let peekY: CGFloat = min(max(axSavedPos.y, cgVisTopY), cgVisBottomY)
 
-    animateSmoothX(from: startX, to: peekX, y: peekY,
-                   axElement: session.axElement, windowID: session.windowID,
-                   alphaFrom: 1.0, alphaTo: 1.0,
-                   duration: 0.35, easeOut: true)
+    animatePeekX(from: startX, to: peekX, y: peekY,
+                 axElement: session.axElement, windowID: session.windowID,
+                 alphaFrom: 1.0, alphaTo: 1.0,
+                 duration: 0.35, easeOut: true)
 
     // Raise window to front so it's always on top of other peeked windows
     NSRunningApplication(processIdentifier: session.pid)?.activate()
@@ -930,7 +947,7 @@ class EdgeDockCoordinator {
   }
 
   private func cancelPeekAnimation() {
-    animator.cancelAnimation()
+    peekAnimator.cancelAnimation()
     peekColorBorder?.orderOut(nil); peekColorBorder = nil
   }
 
@@ -1105,12 +1122,12 @@ class EdgeDockCoordinator {
 
   // MARK: - Smooth Easing Animation
 
-  private func animateSmoothX(from startX: CGFloat, to endX: CGFloat, y: CGFloat,
-                              axElement: AXUIElement, windowID: CGWindowID?,
-                              alphaFrom: Float, alphaTo: Float,
-                              duration: TimeInterval, easeOut: Bool,
-                              completion: (() -> Void)? = nil) {
-    animator.animateSmoothX(
+  private func animatePeekX(from startX: CGFloat, to endX: CGFloat, y: CGFloat,
+                            axElement: AXUIElement, windowID: CGWindowID?,
+                            alphaFrom: Float, alphaTo: Float,
+                            duration: TimeInterval, easeOut: Bool,
+                            completion: (() -> Void)? = nil) {
+    peekAnimator.animateSmoothX(
       from: startX, to: endX, y: y,
       axElement: axElement, windowID: windowID,
       alphaFrom: alphaFrom, alphaTo: alphaTo,
