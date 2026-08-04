@@ -5,7 +5,7 @@
 
   版本命名规则：
     CFBundleShortVersionString = 主版本号（如 1.1.3）
-    CFBundleVersion            = mmddhh（月日时，如 080417 = 8月4日17时）
+    CFBundleVersion            = mmddhh（月日时，如 080418 = 8月4日17时）
 
   每次发版时同时更新这两个字段。
 -->
@@ -28,7 +28,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>1.1.3</string>
 	<key>CFBundleVersion</key>
-	<string>080417</string>
+	<string>080418</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSUIElement</key>

@@ -35,6 +35,7 @@ SOURCES=(
   "$SRC_DIR/Core/ScrollWheelFlipper.swift"
   "$SRC_DIR/EdgeDock/EdgeDockCoordinator.swift"
   "$SRC_DIR/EdgeDock/EdgeDockAnimator.swift"
+  "$SRC_DIR/EdgeDock/EdgeDockDragIndicator.swift"
   "$SRC_DIR/EdgeDock/EdgeDockSession.swift"
   "$SRC_DIR/EdgeDock/EdgeDockView.swift"
   "$SRC_DIR/Models/AppSettings.swift"

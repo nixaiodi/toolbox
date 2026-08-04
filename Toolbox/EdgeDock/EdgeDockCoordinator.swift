@@ -84,7 +84,7 @@ class EdgeDockCoordinator {
   private var currentEdgeInfo: (edge: String, screen: NSScreen)?
 
   // MARK: - Drag Indicator
-  private var dragIndicatorWindow: NSWindow?
+  private let dragIndicator = EdgeDockDragIndicator()
 
   // MARK: - Peek State
   private var peekedSessionID: String?
@@ -173,8 +173,7 @@ class EdgeDockCoordinator {
     stopPolling()
     stopAutoHideTimer()
     cancelPeekAnimation()
-    dragIndicatorWindow?.orderOut(nil)
-    dragIndicatorWindow = nil
+    dragIndicator.hide(animated: false)
 
     lockedSessionIDs.removeAll()
     lockOrder.removeAll()
@@ -218,6 +217,7 @@ class EdgeDockCoordinator {
     stopPolling()
     stopAutoHideTimer()
     cancelPeekAnimation()
+    dragIndicator.hide(animated: false)
     if let monitor = eventMonitor {
       NSEvent.removeMonitor(monitor)
       eventMonitor = nil
@@ -267,8 +267,10 @@ class EdgeDockCoordinator {
 
   private func handleNSEvent(_ event: NSEvent) {
     guard !isMCActive else { return }
-    guard !settingsService.isPaused else { return }
-    guard settingsService.enableEdgeDock else { return }
+    guard !settingsService.isPaused, settingsService.enableEdgeDock else {
+      if isDragging { resetDragState() }
+      return
+    }
 
     // NSEvent.mouseLocation 是 AppKit 坐标（左下角原点），转换为 CG 坐标（左上角原点）
     let cgLocation = CGWindowHelpers.flippedPointToCG(NSEvent.mouseLocation)
@@ -366,12 +368,19 @@ class EdgeDockCoordinator {
   }
 
   private func handleMouseUp(cgLocation: CGPoint) {
-    defer { resetDragState() }
+    defer { resetDragState(hideIndicator: false) }
     guard isDragging, hasWindowMoved else { return }
     guard lockedDragSessionID == nil else { return }
 
-    guard let edgeInfo = getScreenEdgeInfo(for: cgLocation, threshold: Self.dockDistance) else { return }
-    performDock(edge: edgeInfo.edge, screen: edgeInfo.screen)
+    guard let edgeInfo = getScreenEdgeInfo(for: cgLocation, threshold: Self.dockDistance) else {
+      dragIndicator.hide()
+      return
+    }
+    if performDock(edge: edgeInfo.edge, screen: edgeInfo.screen) {
+      dragIndicator.confirmAndHide()
+    } else {
+      dragIndicator.hide()
+    }
   }
   
   // MARK: - Control+Option Hotkey
@@ -508,6 +517,10 @@ class EdgeDockCoordinator {
 
   private func evaluateDragState() {
     guard isDragging, hasWindowMoved else { return }
+    guard !settingsService.isPaused, settingsService.enableEdgeDock else {
+      resetDragState()
+      return
+    }
 
     // Capture window position before significant drag (first poll after movement detected)
     if !preDockFrameCaptured, let identified = draggedWindow {
@@ -526,11 +539,13 @@ class EdgeDockCoordinator {
     if let info = getScreenEdgeInfo(for: cgLoc, threshold: Self.approachDistance) {
       if currentEdgeInfo?.edge != info.edge || currentEdgeInfo?.screen != info.screen {
         currentEdgeInfo = (info.edge, info.screen)
-        showDragIndicator(edge: info.edge, screen: info.screen)
+        dragIndicator.show(edge: info.edge, screen: info.screen, mouseLocation: mouseLoc)
+      } else {
+        dragIndicator.update(mouseLocation: mouseLoc, screen: info.screen)
       }
     } else if currentEdgeInfo != nil {
       currentEdgeInfo = nil
-      hideDragIndicator()
+      dragIndicator.hide()
     }
   }
 
@@ -564,51 +579,13 @@ class EdgeDockCoordinator {
     return (edge, screen)
   }
 
-  // MARK: - Drag Indicator (amber glow during drag)
-
-  private func showDragIndicator(edge: String, screen: NSScreen) {
-    hideDragIndicator()
-
-    // Always use independent window for drag indicator (don't interfere with overlays)
-    let frame = screen.frame
-    let indicatorWidth: CGFloat = 4
-    let x: CGFloat = (edge == "left") ? frame.minX : (frame.maxX - indicatorWidth)
-
-    let window = NSWindow(
-      contentRect: NSRect(x: x, y: frame.minY, width: indicatorWidth, height: frame.height),
-      styleMask: .borderless, backing: .buffered, defer: false
-    )
-    window.isOpaque = false
-    window.backgroundColor = .clear
-    window.hasShadow = false
-    window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 2)
-    window.ignoresMouseEvents = true
-    window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-
-    let glowView = NSView(frame: NSRect(origin: .zero, size: window.frame.size))
-    glowView.wantsLayer = true
-    let glowLayer = CALayer()
-    glowLayer.backgroundColor = NSColor(calibratedRed: 245/255, green: 158/255, blue: 11/255, alpha: 0.6).cgColor
-    glowLayer.shadowColor = NSColor(calibratedRed: 245/255, green: 158/255, blue: 11/255, alpha: 0.4).cgColor
-    glowLayer.shadowOffset = .zero; glowLayer.shadowRadius = 8; glowLayer.shadowOpacity = 1.0
-    glowView.layer = glowLayer
-    window.contentView = glowView
-    window.orderFrontRegardless()
-    dragIndicatorWindow = window
-  }
-
-  private func hideDragIndicator() {
-    dragIndicatorWindow?.orderOut(nil)
-    dragIndicatorWindow = nil
-  }
-
-  private func resetDragState() {
+  private func resetDragState(hideIndicator: Bool = true) {
     isDragging = false; hasWindowMoved = false; draggedWindow = nil
     initialWindowPosition = nil; currentEdgeInfo = nil
     preDockFrame = nil; preDockFrameCaptured = false
     lockedDragSessionID = nil
     stopPolling()
-    hideDragIndicator()
+    if hideIndicator { dragIndicator.hide() }
   }
 
   // MARK: - Geometry Helpers (SideBar-inspired)
@@ -674,13 +651,14 @@ class EdgeDockCoordinator {
 
   // MARK: - Perform Dock
 
-  private func performDock(edge: String, screen: NSScreen) {
+  @discardableResult
+  private func performDock(edge: String, screen: NSScreen) -> Bool {
     assertOnMainThread()
-    guard let identified = draggedWindow else { return }
+    guard let identified = draggedWindow else { return false }
     guard let axPos = getAXPosition(identified.axElement),
           let axSize = getAXSize(identified.axElement) else {
       Logger.warning("performDock: cannot get AX position/size", module: "EdgeDock")
-      return
+      return false
     }
 
     let nsScreenPos = axToNSScreenPosition(axPos, windowSize: axSize)
@@ -691,7 +669,7 @@ class EdgeDockCoordinator {
       visibleFrame: screen.visibleFrame, isPrimary: screen == NSScreen.screens.first
     )
     if screenInfo.isAtScreenBoundary(point: NSEvent.mouseLocation) {
-      Logger.info("Blocked snap at screen boundary", module: "EdgeDock"); return
+      Logger.info("Blocked snap at screen boundary", module: "EdgeDock"); return false
     }
 
     let edgeSessions = sessions.values.filter { $0.edge == edge && $0.isSnapped }
@@ -719,6 +697,7 @@ class EdgeDockCoordinator {
     updateOverlayForEdge(edge)
 
     Logger.info("Window docked: \(identified.appName) (\(identified.windowID)) to \(edge)", module: "EdgeDock")
+    return true
   }
 
   // MARK: - Perform Undock
