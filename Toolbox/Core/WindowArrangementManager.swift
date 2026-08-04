@@ -28,6 +28,7 @@ class WindowArrangementManager: NSObject {
   private var initialWindowPosition: CGPoint?
   private var hasWindowMoved = false
   private var hoveredOption: Int?
+  private var pendingSnapID: UUID?
 
   /// 排列功能状态变化回调（true = 正在追踪拖拽，false = 空闲）
   var onArrangementStateChange: ((Bool) -> Void)?
@@ -61,6 +62,7 @@ class WindowArrangementManager: NSObject {
 
   /// 合盖时：移除 NSEvent Monitor + 停止所有 Timer
   func suspend() {
+    cancelPendingSnap()
     stopPolling()
     if let monitor = eventMonitor {
       NSEvent.removeMonitor(monitor)
@@ -99,6 +101,7 @@ class WindowArrangementManager: NSObject {
 
   /// MC 退出时：移除 NSEvent Monitor
   func deactivate() {
+    cancelPendingSnap()
     guard let monitor = eventMonitor else { return }
     NSEvent.removeMonitor(monitor)
     eventMonitor = nil
@@ -108,6 +111,7 @@ class WindowArrangementManager: NSObject {
   }
 
   func uninstall() {
+    cancelPendingSnap()
     stopPolling()
     executor.clearAllSavedStates()
     if let monitor = eventMonitor {
@@ -119,7 +123,11 @@ class WindowArrangementManager: NSObject {
   }
 
   func setMCActive(_ active: Bool) {
-    if active { hideOverlay(); resetState() }
+    if active {
+      cancelPendingSnap()
+      hideOverlay()
+      resetState()
+    }
   }
 
   // MARK: - NSEvent Handling
@@ -144,6 +152,7 @@ class WindowArrangementManager: NSObject {
   }
 
   private func handleMouseDown(_ loc: CGPoint) {
+    cancelPendingSnap()
     resetState()
 
     // 拖拽开始：窗口列表即将变化，使缓存失效
@@ -213,11 +222,28 @@ class WindowArrangementManager: NSObject {
       let capturedWindowID = draggedWindowID
       let capturedPID = draggedWindowPID
       let hoverDelay = overlayWindow.snapLayoutsView?.hoverDuration ?? 0.5
-      Logger.info("Arrange: executing snap zone=\(seg) on \(screen.localizedName) after \(hoverDelay)s", module: "Arrange")
-      // 保持覆层可见直到延伸动画完成，然后再执行排列并隐藏
+      let snapID = UUID()
+      pendingSnapID = snapID
+      Logger.info("Arrange: validating snap zone=\(seg) on \(screen.localizedName) after \(hoverDelay)s", module: "Arrange")
+      // 只安排一次延迟校验；到期后重新读取鼠标位置，不增加常驻监听或轮询。
       DispatchQueue.main.asyncAfter(deadline: .now() + hoverDelay) { [weak self] in
-        self?.executor.arrangeWindow(axElement: axElement, screen: screen, zone: seg, windowID: capturedWindowID, pid: capturedPID)
-        self?.hideOverlay()
+        guard let self = self, self.pendingSnapID == snapID else { return }
+        self.pendingSnapID = nil
+
+        guard !self.isSleeping,
+              !self.settingsService.isPaused,
+              self.settingsService.enableWindowArrangement,
+              self.currentHoveredOption() == seg else {
+          Logger.info("Arrange: cancelled snap zone=\(seg), pointer left target", module: "Arrange")
+          self.hideOverlay()
+          return
+        }
+
+        self.executor.arrangeWindow(
+          axElement: axElement, screen: screen, zone: seg,
+          windowID: capturedWindowID, pid: capturedPID
+        )
+        self.hideOverlay()
       }
     } else {
       hideOverlay()
@@ -277,53 +303,45 @@ class WindowArrangementManager: NSObject {
       if inShowZone {
         state = .approaching
         showOverlay(on: screen)
-        updateHoveredOption(cursorCG: cursorCG, screen: screen)
+        updateHoveredOption(cursorCG: cursorCG)
       }
 
     case .approaching:
       if !inShowZone {
         hideOverlay(); state = .idle; return
       }
-      updateHoveredOption(cursorCG: cursorCG, screen: screen)
+      updateHoveredOption(cursorCG: cursorCG)
     }
   }
 
-  private func updateHoveredOption(cursorCG: CGPoint, screen: NSScreen) {
-    // 将 CG 光标转为 AppKit 全局坐标，再转为视图本地坐标
-    // 这样命中检测与 draw() 使用完全相同的坐标系
-    let cursorAppKit = CGWindowHelpers.cgToFlipped(cursorCG)
-    let viewOrigin = overlayWindow.frame.origin
-    let localX = cursorAppKit.x - viewOrigin.x
-
+  private func updateHoveredOption(cursorCG: CGPoint) {
     guard let snapView = overlayWindow.snapLayoutsView else { return }
-    let viewWidth = snapView.bounds.width
-
-    let segmentWidth: CGFloat = 80
-    let segmentGap: CGFloat = 28
-    let totalContentWidth = 3 * segmentWidth + 2 * segmentGap
-    let startX = (viewWidth - totalContentWidth) / 2
-
-    let relativeX = localX - startX
-    let inBar = relativeX >= -10 && relativeX <= totalContentWidth + 10
-
-    guard inBar else {
-      if hoveredOption != nil {
-        hoveredOption = nil
-        snapView.hoveredOption = nil
-      }
-      return
-    }
-
-    let third = totalContentWidth / 3
-    let option: Int
-    if relativeX < third { option = 0 }
-    else if relativeX < third * 2 { option = 1 }
-    else { option = 2 }
+    let option = hoveredOption(atCGPoint: cursorCG)
 
     if option != hoveredOption {
       hoveredOption = option
       snapView.hoveredOption = option
     }
+  }
+
+  /// 使用覆层视图自身的二维命中区域检测目标，避免鼠标纵向离开后仍保留旧选项。
+  private func hoveredOption(atCGPoint cgPoint: CGPoint) -> Int? {
+    guard overlayVisible, let snapView = overlayWindow.snapLayoutsView else { return nil }
+    let appKitPoint = CGWindowHelpers.cgToFlipped(cgPoint)
+    let localPoint = NSPoint(
+      x: appKitPoint.x - overlayWindow.frame.minX,
+      y: appKitPoint.y - overlayWindow.frame.minY
+    )
+    return snapView.optionAtPoint(localPoint)
+  }
+
+  /// 延迟到期时读取一次当前鼠标位置，确认仍悬停在同一目标线上。
+  private func currentHoveredOption() -> Int? {
+    return hoveredOption(atCGPoint: getCurrentCGMousePosition())
+  }
+
+  private func cancelPendingSnap() {
+    pendingSnapID = nil
   }
 
   // MARK: - Overlay
