@@ -17,6 +17,23 @@ final class EdgeDockDragIndicator {
     static let followFactor: CGFloat = 0.34
   }
 
+  /// 配色：默认冰蓝（吸附接近中）与暖金（吸附就绪）。
+  private enum Palette {
+    static let glow = NSColor(calibratedRed: 90/255, green: 200/255, blue: 250/255, alpha: 0.16)
+    static let glowShadow = NSColor(calibratedRed: 90/255, green: 200/255, blue: 250/255, alpha: 0.72)
+    static let core = NSColor(calibratedRed: 221/255, green: 245/255, blue: 1, alpha: 0.96)
+    static let coreShadow = NSColor(calibratedRed: 90/255, green: 200/255, blue: 250/255, alpha: 0.9)
+
+    static let readyGlow = NSColor(calibratedRed: 1, green: 0.84, blue: 0.36, alpha: 0.26)
+    static let readyGlowShadow = NSColor(calibratedRed: 1, green: 0.72, blue: 0.28, alpha: 0.88)
+    static let readyCore = NSColor(calibratedRed: 1, green: 0.96, blue: 0.82, alpha: 0.98)
+    static let readyCoreShadow = NSColor(calibratedRed: 1, green: 0.66, blue: 0.24, alpha: 0.92)
+  }
+
+  private enum AnimationKeys {
+    static let dockReadyPulse = "dockReadyPulse"
+  }
+
   private let window: NSWindow
   private let containerLayer = CALayer()
   private let glowLayer = CALayer()
@@ -27,6 +44,7 @@ final class EdgeDockDragIndicator {
   private var displayedCenterY: CGFloat?
   private var pendingHideWork: DispatchWorkItem?
   private var transitionGeneration: UInt = 0
+  private var isDockReady = false
 
   init() {
     window = NSWindow(
@@ -53,6 +71,7 @@ final class EdgeDockDragIndicator {
   /// 首次进入吸附区域：定位并播放一次展开动画。
   func show(edge: String, screen: NSScreen, mouseLocation: NSPoint) {
     cancelPendingHide()
+    clearDockReadyState()
 
     let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
     let configurationChanged = currentEdge != edge || currentDisplayID != displayID
@@ -110,6 +129,57 @@ final class EdgeDockDragIndicator {
     let next = current + delta * Metrics.followFactor
     displayedCenterY = next
     updateWindowFrame(edge: edge, screen: screen, centerY: next)
+  }
+
+  /// 吸附就绪状态提示：窗口已进入可吸附距离（松手即吸附）。
+  /// 就绪时线条由冰蓝转为暖金并叠加呼吸脉冲；退出就绪区时恢复冰蓝。
+  /// 幂等：重复调用相同状态不会重启动画。
+  func setDockReady(_ ready: Bool) {
+    guard ready != isDockReady else { return }
+
+    if ready {
+      guard window.isVisible else { return }
+      isDockReady = true
+
+      // 暖金配色（隐式动画平滑过渡）
+      CATransaction.begin()
+      CATransaction.setAnimationDuration(0.15)
+      CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+      glowLayer.backgroundColor = Palette.readyGlow.cgColor
+      glowLayer.shadowColor = Palette.readyGlowShadow.cgColor
+      glowLayer.shadowRadius = 13
+      coreLayer.backgroundColor = Palette.readyCore.cgColor
+      coreLayer.shadowColor = Palette.readyCoreShadow.cgColor
+      CATransaction.commit()
+
+      // 呼吸脉冲：glow 亮度 + 尺寸同步起伏，core 轻微跟随
+      let glowPulse = CAAnimationGroup()
+      let glowBreath = CAKeyframeAnimation(keyPath: "backgroundColor")
+      glowBreath.values = [
+        Palette.readyGlow.withAlphaComponent(0.20).cgColor,
+        Palette.readyGlow.withAlphaComponent(0.34).cgColor
+      ]
+      let glowScale = CABasicAnimation(keyPath: "transform.scale")
+      glowScale.fromValue = 1.0
+      glowScale.toValue = 1.28
+      glowPulse.animations = [glowBreath, glowScale]
+      glowPulse.duration = 0.8
+      glowPulse.autoreverses = true
+      glowPulse.repeatCount = .greatestFiniteMagnitude
+      glowPulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+      glowLayer.add(glowPulse, forKey: AnimationKeys.dockReadyPulse)
+
+      let corePulse = CABasicAnimation(keyPath: "transform.scale")
+      corePulse.fromValue = 1.0
+      corePulse.toValue = 1.07
+      corePulse.duration = 0.8
+      corePulse.autoreverses = true
+      corePulse.repeatCount = .greatestFiniteMagnitude
+      corePulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+      coreLayer.add(corePulse, forKey: AnimationKeys.dockReadyPulse)
+    } else {
+      clearDockReadyState()
+    }
   }
 
   /// 离开吸附区域时淡出。
@@ -268,8 +338,8 @@ final class EdgeDockDragIndicator {
       height: Metrics.lineHeight
     )
     glowLayer.cornerRadius = Metrics.glowWidth / 2
-    glowLayer.backgroundColor = NSColor(calibratedRed: 90/255, green: 200/255, blue: 250/255, alpha: 0.16).cgColor
-    glowLayer.shadowColor = NSColor(calibratedRed: 90/255, green: 200/255, blue: 250/255, alpha: 0.72).cgColor
+    glowLayer.backgroundColor = Palette.glow.cgColor
+    glowLayer.shadowColor = Palette.glowShadow.cgColor
     glowLayer.shadowOffset = .zero
     glowLayer.shadowRadius = 9
     glowLayer.shadowOpacity = 0.72
@@ -287,8 +357,8 @@ final class EdgeDockDragIndicator {
       height: Metrics.lineHeight
     )
     coreLayer.cornerRadius = Metrics.coreWidth / 2
-    coreLayer.backgroundColor = NSColor(calibratedRed: 221/255, green: 245/255, blue: 1, alpha: 0.96).cgColor
-    coreLayer.shadowColor = NSColor(calibratedRed: 90/255, green: 200/255, blue: 250/255, alpha: 0.9).cgColor
+    coreLayer.backgroundColor = Palette.core.cgColor
+    coreLayer.shadowColor = Palette.coreShadow.cgColor
     coreLayer.shadowOffset = .zero
     coreLayer.shadowRadius = 4
     coreLayer.shadowOpacity = 0.85
@@ -371,5 +441,28 @@ final class EdgeDockDragIndicator {
     containerLayer.removeAllAnimations()
     setContainerOpacity(1)
     setContainerTransform(CATransform3DIdentity)
+    clearDockReadyState()
+  }
+
+  /// 清理就绪状态：移除呼吸动画并恢复默认冰蓝外观（幂等）。
+  private func clearDockReadyState() {
+    guard isDockReady else { return }
+    isDockReady = false
+    glowLayer.removeAnimation(forKey: AnimationKeys.dockReadyPulse)
+    coreLayer.removeAnimation(forKey: AnimationKeys.dockReadyPulse)
+    restoreDefaultAppearance()
+  }
+
+  /// 恢复默认冰蓝外观（与 configureLayers 配色一致）。
+  private func restoreDefaultAppearance() {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    glowLayer.backgroundColor = Palette.glow.cgColor
+    glowLayer.shadowColor = Palette.glowShadow.cgColor
+    glowLayer.shadowRadius = 9
+    coreLayer.backgroundColor = Palette.core.cgColor
+    coreLayer.shadowColor = Palette.coreShadow.cgColor
+    coreLayer.shadowRadius = 4
+    CATransaction.commit()
   }
 }

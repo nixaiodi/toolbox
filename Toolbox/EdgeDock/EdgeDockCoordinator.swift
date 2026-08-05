@@ -82,6 +82,8 @@ class EdgeDockCoordinator {
   private var preDockFrameCaptured = false
   private var positionPollingTimer: Timer?
   private var currentEdgeInfo: (edge: String, screen: NSScreen)?
+  private var isDockReady = false                    // Mouse within dockDistance (release will dock)
+  private var readyEdgeInfo: (edge: String, screen: NSScreen)? // Edge detected at dockDistance
 
   // MARK: - Drag Indicator
   private let dragIndicator = EdgeDockDragIndicator()
@@ -459,7 +461,15 @@ class EdgeDockCoordinator {
     guard isDragging, hasWindowMoved else { return }
     guard lockedDragSessionID == nil else { return }
 
-    guard let edgeInfo = getScreenEdgeInfo(for: cgLocation, threshold: Self.dockDistance) else {
+    // 优先使用轮询期间记录的吸附就绪状态（evaluateDragState 每 30ms 更新），
+    // 未就绪时以鼠标抬起位置实时计算兜底，避免临界区抖动导致漏吸附。
+    let edgeInfo: (edge: String, screen: NSScreen)?
+    if isDockReady, let ready = readyEdgeInfo {
+      edgeInfo = ready
+    } else {
+      edgeInfo = getScreenEdgeInfo(for: cgLocation, threshold: Self.dockDistance)
+    }
+    guard let edgeInfo else {
       dragIndicator.hide()
       return
     }
@@ -635,6 +645,28 @@ class EdgeDockCoordinator {
       currentEdgeInfo = nil
       dragIndicator.hide()
     }
+
+    // dockDistance 检测：鼠标进入磁吸临界区（≤ dockDistance px）时标记“吸附就绪”。
+    // 每个轮询周期执行，供 handleMouseUp 判断松手是否立即吸附。
+    if let dockInfo = getScreenEdgeInfo(for: cgLoc, threshold: Self.dockDistance) {
+      setDockReady(true, edgeInfo: dockInfo)
+    } else {
+      setDockReady(false)
+    }
+  }
+
+  /// 更新“吸附就绪”状态：鼠标位于 dockDistance 临界区内为 ready，否则取消就绪。
+  /// 就绪时磁吸指示器切换为暖金呼吸脉冲（EdgeDockDragIndicator.setDockReady）。
+  private func setDockReady(_ ready: Bool, edgeInfo: (edge: String, screen: NSScreen)? = nil) {
+    let changed = (ready != isDockReady)
+      || (edgeInfo?.edge != readyEdgeInfo?.edge)
+      || (edgeInfo?.screen != readyEdgeInfo?.screen)
+    isDockReady = ready
+    readyEdgeInfo = edgeInfo
+    if changed {
+      dragIndicator.setDockReady(ready)
+      Logger.debug("Dock \(ready ? "READY" : "not ready")\(ready ? " at \(edgeInfo?.edge ?? "?") edge" : "")", module: "EdgeDock")
+    }
   }
 
   // MARK: - Edge Detection
@@ -670,6 +702,7 @@ class EdgeDockCoordinator {
   private func resetDragState(hideIndicator: Bool = true) {
     isDragging = false; hasWindowMoved = false; draggedWindow = nil
     initialWindowPosition = nil; currentEdgeInfo = nil
+    isDockReady = false; readyEdgeInfo = nil
     preDockFrame = nil; preDockFrameCaptured = false
     lockedDragSessionID = nil
     stopPolling()
