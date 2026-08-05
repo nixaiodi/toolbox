@@ -119,6 +119,7 @@ class EdgeDockCoordinator {
   private let ignoredBundleIDs: Set<String> = ["com.apple.dock", "com.apple.finder", "com.toolbox.app"]
   private let deepHideOffset: CGFloat = 20000
   private var hideSettleWork: [CGWindowID: DispatchWorkItem] = [:]
+  private var hideSettleGeneration: [CGWindowID: UInt] = [:]
 
   // MARK: - Init
 
@@ -620,9 +621,10 @@ class EdgeDockCoordinator {
     let visX = visualHiddenX(edge: edge, windowWidth: windowWidth, screen: screen)
     let deepX = deepHiddenX(edge: edge, windowWidth: windowWidth, screen: screen)
 
-    // Cancel any pending settle for this window
+    // Cancel any pending hide settle for this window
     hideSettleWork[windowID]?.cancel()
     hideSettleWork.removeValue(forKey: windowID)
+    hideSettleGeneration[windowID] = (hideSettleGeneration[windowID] ?? 0) &+ 1
 
     // 1. Move to deep storage first (ensures it's completely off-screen during transition)
     setAXPosition(axElement, position: CGPoint(x: deepX, y: axY))
@@ -632,14 +634,62 @@ class EdgeDockCoordinator {
     let err = CGSSetWindowAlpha(cid, CInt(windowID), 0.01)
     Logger.debug("CGSSetWindowAlpha(0.01) WID=\(windowID) err=\(err)", module: "EdgeDock")
 
-    // 3. After brief delay, settle to visualHidden position (1px off-screen)
-    let work = DispatchWorkItem { [weak self] in
-      self?.setAXPosition(axElement, position: CGPoint(x: visX, y: axY))
-    }
-    hideSettleWork[windowID] = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
+    // 3. 延迟贴边，并在特殊窗口未接受 AX 位置时有限重试。
+    // 小米互联镜像窗口偶发节流 AX 写入；只在实际未到位时继续，不增加常驻轮询。
+    let target = CGPoint(x: visX, y: axY)
+    let generation = (hideSettleGeneration[windowID] ?? 0) &+ 1
+    hideSettleGeneration[windowID] = generation
+    scheduleHideSettle(
+      axElement: axElement, windowID: windowID, target: target,
+      generation: generation, retryIndex: 0, delay: 0.1
+    )
 
     Logger.info("Hide: deepX=\(deepX) visX=\(visX) edge=\(edge) screen=\(screen.localizedName) WID=\(windowID)", module: "EdgeDock")
+  }
+
+  private func scheduleHideSettle(
+    axElement: AXUIElement,
+    windowID: CGWindowID,
+    target: CGPoint,
+    generation: UInt,
+    retryIndex: Int,
+    delay: TimeInterval
+  ) {
+    let work = DispatchWorkItem { [weak self] in
+      guard let self = self,
+            self.hideSettleGeneration[windowID] == generation else { return }
+
+      self.setAXPosition(axElement, position: target)
+      let current = self.getAXPosition(axElement)
+      let tolerance: CGFloat = 2
+      let settled = current.map {
+        abs($0.x - target.x) <= tolerance && abs($0.y - target.y) <= tolerance
+      } ?? false
+      if settled {
+        self.hideSettleWork.removeValue(forKey: windowID)
+        self.hideSettleGeneration.removeValue(forKey: windowID)
+        return
+      }
+
+      let retryDelays: [TimeInterval] = [0.08, 0.12]
+      guard retryIndex < retryDelays.count else {
+        Logger.warning(
+          "Hide settle did not converge WID=\(windowID) current=\(String(describing: current)) target=\(target)",
+          module: "EdgeDock"
+        )
+        self.hideSettleWork.removeValue(forKey: windowID)
+        self.hideSettleGeneration.removeValue(forKey: windowID)
+        return
+      }
+
+      self.scheduleHideSettle(
+        axElement: axElement, windowID: windowID, target: target,
+        generation: generation, retryIndex: retryIndex + 1,
+        delay: retryDelays[retryIndex]
+      )
+    }
+    hideSettleWork[windowID] = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
   }
 
   private func showWindow(axElement: AXUIElement, windowID: CGWindowID) {
@@ -751,6 +801,7 @@ class EdgeDockCoordinator {
     // firing during the restore animation and pulling the window back off-screen
     hideSettleWork[session.windowID]?.cancel()
     hideSettleWork.removeValue(forKey: session.windowID)
+    hideSettleGeneration[session.windowID] = (hideSettleGeneration[session.windowID] ?? 0) &+ 1
 
     // 1. Restore alpha
     showWindow(axElement: session.axElement, windowID: session.windowID)
