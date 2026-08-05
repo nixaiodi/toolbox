@@ -465,6 +465,7 @@ class EdgeDockCoordinator {
     }
     if performDock(edge: edgeInfo.edge, screen: edgeInfo.screen) {
       dragIndicator.confirmAndHide()
+      dragIndicator.showEdgeRipple(edge: edgeInfo.edge, screen: edgeInfo.screen)
     } else {
       dragIndicator.hide()
     }

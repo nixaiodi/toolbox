@@ -168,17 +168,90 @@ final class EdgeDockDragIndicator {
     let transform = CAKeyframeAnimation(keyPath: "transform")
     transform.values = [
       NSValue(caTransform3D: transition.transform),
-      NSValue(caTransform3D: CATransform3DMakeScale(2.1, 1.08, 1)),
+      NSValue(caTransform3D: CATransform3DMakeScale(2.5, 1.1, 1)),
+      NSValue(caTransform3D: CATransform3DMakeScale(0.6, 0.9, 1)),
       NSValue(caTransform3D: CATransform3DMakeScale(0.72, 0.84, 1))
     ]
-    transform.keyTimes = [0, 0.38, 1]
+    transform.keyTimes = [0, 0.4, 0.7, 1]
 
     let group = CAAnimationGroup()
     group.animations = [opacity, transform]
-    group.duration = 0.18
+    group.duration = 0.25
     group.timingFunction = CAMediaTimingFunction(name: .easeOut)
     containerLayer.add(group, forKey: "confirm")
-    scheduleOrderOut(after: 0.19)
+    scheduleOrderOut(after: 0.26)
+  }
+
+  /// 吸附成功时在屏幕边缘播放涟漪波效果。
+  /// 使用独立窗口避免被 confirmAndHide 的 scheduleOrderOut 提前清理。
+  func showEdgeRipple(edge: String, screen: NSScreen) {
+    let windowSize: CGFloat = 120
+    let rippleWin = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: windowSize, height: windowSize),
+      styleMask: .borderless,
+      backing: .buffered,
+      defer: false
+    )
+    rippleWin.isOpaque = false
+    rippleWin.backgroundColor = .clear
+    rippleWin.hasShadow = false
+    rippleWin.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 3)
+    rippleWin.ignoresMouseEvents = true
+    rippleWin.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+
+    let contentView = NSView(frame: NSRect(x: 0, y: 0, width: windowSize, height: windowSize))
+    contentView.wantsLayer = true
+    rippleWin.contentView = contentView
+
+    // 创建涟漪层
+    let rippleLayer = CAShapeLayer()
+    let rippleSize: CGFloat = 60
+    let rippleRect = CGRect(x: -rippleSize/2, y: -rippleSize/2, width: rippleSize, height: rippleSize)
+    rippleLayer.path = CGPath(ellipseIn: rippleRect, transform: nil)
+    rippleLayer.fillColor = NSColor.clear.cgColor
+    rippleLayer.strokeColor = NSColor(calibratedRed: 90/255, green: 200/255, blue: 250/255, alpha: 0.6).cgColor
+    rippleLayer.lineWidth = 3
+    rippleLayer.position = CGPoint(x: windowSize / 2, y: windowSize / 2)
+
+    contentView.layer?.addSublayer(rippleLayer)
+
+    // 定位到吸附点（屏幕边缘中央）
+    let centerX: CGFloat
+    if edge == "left" {
+      centerX = screen.frame.minX - windowSize / 2
+    } else {
+      centerX = screen.frame.maxX - windowSize / 2
+    }
+    let centerY = displayedCenterY ?? screen.frame.midY
+    rippleWin.setFrameOrigin(NSPoint(x: centerX, y: centerY - windowSize / 2))
+
+    rippleWin.orderFrontRegardless()
+
+    // 动画：扩散 + 淡出
+    let scaleAnimation = CABasicAnimation(keyPath: "transform.scale")
+    scaleAnimation.fromValue = 0.5
+    scaleAnimation.toValue = 3.0
+
+    let opacityAnimation = CABasicAnimation(keyPath: "opacity")
+    opacityAnimation.fromValue = 0.6
+    opacityAnimation.toValue = 0
+
+    let lineWidthAnimation = CABasicAnimation(keyPath: "lineWidth")
+    lineWidthAnimation.fromValue = 3
+    lineWidthAnimation.toValue = 0.5
+
+    let group = CAAnimationGroup()
+    group.animations = [scaleAnimation, opacityAnimation, lineWidthAnimation]
+    group.duration = 0.4
+    group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+    group.isRemovedOnCompletion = true
+
+    rippleLayer.add(group, forKey: "ripple")
+
+    // 0.45s 后移除窗口（比动画稍长确保视觉完成）
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+      rippleWin.orderOut(nil)
+    }
   }
 
   private func configureLayers() {
