@@ -791,7 +791,9 @@ class EdgeDockCoordinator {
         return
       }
 
-      let retryDelays: [TimeInterval] = [0.08, 0.12]
+      // 小米互联窗口节流窗口约 1s+，用 0.3/0.6/1.0s 三级重试覆盖，
+      // 普通窗口第一次校验到位后立即结束，不会执行额外重试。
+      let retryDelays: [TimeInterval] = [0.3, 0.6, 1.0]
       guard retryIndex < retryDelays.count else {
         Logger.warning(
           "Hide settle did not converge WID=\(windowID) current=\(String(describing: current)) target=\(target)",
