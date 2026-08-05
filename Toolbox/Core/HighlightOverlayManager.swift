@@ -47,6 +47,7 @@ class HighlightOverlayManager: EventHandler {
   /// 外部引用
   weak var hoverTracker: WindowHoverTracker?
   weak var actionExecutor: WindowActionExecutor?
+  var onDockedWindowClicked: ((CGWindowID, pid_t) -> Void)?
   private weak var eventTapManager: EventTapManager?
 
   // MARK: - Public Methods
@@ -189,7 +190,7 @@ class HighlightOverlayManager: EventHandler {
 
   /// 模拟 Escape 键退出 Mission Control
   /// kVK_Escape = 53 (0x35)
-  private func dismissMissionControl() {
+  func dismissMissionControl() {
     Logger.info("Dismissing Mission Control via Escape key simulation", module: "Badge")
     let escapeKeyCode: CGKeyCode = 53  // kVK_Escape
     guard let source = CGEventSource(stateID: .combinedSessionState) else {
@@ -246,7 +247,19 @@ class HighlightOverlayManager: EventHandler {
       return .passthrough
     }
 
-    return processBadgeClick(event: event)
+    // 交通灯按钮优先，避免已吸附窗口吞掉关闭/最小化/最大化操作。
+    let badgeResult = processBadgeClick(event: event)
+    if badgeResult == .consume { return .consume }
+
+    // 未命中交通灯时，检查是否点击了已吸附的窗口缩略图主体。
+    if let hover = hoverTracker?.queryHoverWindowAtMouse(), hover.isDocked, hover.windowID > 0 {
+      Logger.info("Docked window clicked in MC: \(hover.ownerName) WID=\(hover.windowID)", module: "Badge")
+      hideHighlight()
+      onDockedWindowClicked?(hover.windowID, hover.pid)
+      return .consume
+    }
+
+    return .passthrough
   }
 
   /// 处理 CGEvent 鼠标点击，判断是否命中交通灯圆点

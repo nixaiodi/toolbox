@@ -199,6 +199,22 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       self?.edgeDockCoordinator?.setMCActive(true)
       self?.keyboardInterceptor?.activate()
     }
+
+    // 连接 MC 悬停窗口的吸附检测
+    tracker.dockedWindowChecker = { [weak self] windowID, pid in
+      self?.edgeDockCoordinator?.isWindowDocked(windowID: windowID, pid: pid) ?? false
+    }
+    tracker.dockedWindowResolver = { [weak self] title, bounds in
+      self?.edgeDockCoordinator?.resolveDockedWindow(thumbnailTitle: title, thumbnailBounds: bounds)
+    }
+
+    // 连接 MC 中点击吸附窗口的贴边呼出+锁定
+    highlight.onDockedWindowClicked = { [weak self] windowID, pid in
+      self?.highlightManager?.dismissMissionControl()
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+        self?.edgeDockCoordinator?.peekAndLockWindow(windowID: windowID, pid: pid)
+      }
+    }
     detector.onMissionControlDeactivated = { [weak tracker, weak arrangementManager, weak self] in
       tracker?.isMCActive = false
       tracker?.stopTracking()
@@ -213,6 +229,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       .sink { [weak self] hoverWindow in
         if let window = hoverWindow {
           self?.highlightManager?.showHighlight(on: window.bounds)
+          // 悬停的窗口如果被吸附，脉冲边缘线条提示
+          if window.isDocked {
+            self?.edgeDockCoordinator?.pulseLine(for: window.windowID)
+          }
         } else {
           self?.highlightManager?.hideHighlight()
         }

@@ -358,6 +358,14 @@ class EdgeDockOverlayWindow: NSWindow {
     }
   }
 
+  /// 脉冲指定窗口对应的线条（MC 悬停吸附窗口时使用）
+  func pulseLine(for windowID: CGWindowID) {
+    for lineView in lineViews where lineView.entry.windowID == windowID {
+      lineView.pulse()
+      return
+    }
+  }
+
   func hideOverlay() {
     stopBarClickTap()
     cleanupHoverTracking()
@@ -593,6 +601,19 @@ class EdgeDockLineView: NSView {
       NSAnimationContext.runAnimationGroup { c in c.duration = 0.2; iconView?.animator().alphaValue = 0; labelView?.animator().alphaValue = 0 }
     }
     CATransaction.commit()
+  }
+
+  /// 一次脉冲动画：透明度快速闪烁，用于 MC 悬停提示
+  func pulse() {
+    guard !entry.isLocked else { return }
+    let pulse = CABasicAnimation(keyPath: "opacity")
+    pulse.fromValue = barLayer.presentation()?.opacity ?? 1.0
+    pulse.toValue = 0.25
+    pulse.duration = 0.15
+    pulse.timingFunction = CAMediaTimingFunction(name: .easeOut)
+    pulse.autoreverses = true
+    pulse.repeatCount = 1
+    barLayer.add(pulse, forKey: "pulse")
   }
 }
 

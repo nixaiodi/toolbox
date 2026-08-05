@@ -6,6 +6,8 @@ class WindowHoverTracker: NSObject, ObservableObject {
 
   @Published var currentHoverWindow: HoverWindow?
   var isMCActive: Bool = false
+  var dockedWindowChecker: ((CGWindowID, pid_t) -> Bool)?
+  var dockedWindowResolver: ((String, CGRect) -> HoverWindow?)?
 
   private let dockInspector: DockAXInspector
   private let lock = NSLock()
@@ -53,6 +55,7 @@ class WindowHoverTracker: NSObject, ObservableObject {
     let ownerName = thumbnail.displayTitle
 
     if let match = dockInspector.matchThumbnailToCGWindow(thumbnail: thumbnail) {
+      let isDocked = dockedWindowChecker?(match.windowID, match.pid) ?? false
       let hoverWindow = HoverWindow(
         pid: match.pid,
         windowID: match.windowID,
@@ -60,7 +63,8 @@ class WindowHoverTracker: NSObject, ObservableObject {
         windowName: match.windowName,
         bounds: thumbnail.axFrame,
         bundleIdentifier: NSRunningApplication(processIdentifier: match.pid)?.bundleIdentifier,
-        axElement: thumbnail.axElement
+        axElement: thumbnail.axElement,
+        isDocked: isDocked
       )
 
       lock.lock()
@@ -69,6 +73,12 @@ class WindowHoverTracker: NSObject, ObservableObject {
 
       Logger.debug("Hover: \(match.ownerName) wid=\(match.windowID)", module: "HoverTrack")
       return hoverWindow
+    } else if let docked = dockedWindowResolver?(ownerName, thumbnail.axFrame) {
+      lock.lock()
+      currentHoverWindow = docked
+      lock.unlock()
+      Logger.debug("Hover (docked): \(docked.ownerName) wid=\(docked.windowID)", module: "HoverTrack")
+      return docked
     } else {
       let hoverWindow = HoverWindow(
         pid: 0,
@@ -77,7 +87,8 @@ class WindowHoverTracker: NSObject, ObservableObject {
         windowName: nil,
         bounds: thumbnail.axFrame,
         bundleIdentifier: nil,
-        axElement: thumbnail.axElement
+        axElement: thumbnail.axElement,
+        isDocked: false
       )
 
       lock.lock()
@@ -129,6 +140,7 @@ class WindowHoverTracker: NSObject, ObservableObject {
     Logger.debug("POLL: mouse=\(mouseLocation) -> \(thumbnail.displayTitle) frame=\(thumbnail.axFrame)", module: "HoverTrack")
 
     if let match = dockInspector.matchThumbnailToCGWindow(thumbnail: thumbnail) {
+      let isDocked = dockedWindowChecker?(match.windowID, match.pid) ?? false
       let hoverWindow = HoverWindow(
         pid: match.pid,
         windowID: match.windowID,
@@ -136,9 +148,12 @@ class WindowHoverTracker: NSObject, ObservableObject {
         windowName: match.windowName,
         bounds: thumbnail.axFrame,
         bundleIdentifier: NSRunningApplication(processIdentifier: match.pid)?.bundleIdentifier,
-        axElement: thumbnail.axElement
+        axElement: thumbnail.axElement,
+        isDocked: isDocked
       )
       setCurrentHoverWindowIfChanged(hoverWindow)
+    } else if let docked = dockedWindowResolver?(thumbnail.displayTitle, thumbnail.axFrame) {
+      setCurrentHoverWindowIfChanged(docked)
     } else {
       let hoverWindow = HoverWindow(
         pid: 0,
@@ -147,7 +162,8 @@ class WindowHoverTracker: NSObject, ObservableObject {
         windowName: nil,
         bounds: thumbnail.axFrame,
         bundleIdentifier: nil,
-        axElement: thumbnail.axElement
+        axElement: thumbnail.axElement,
+        isDocked: false
       )
       setCurrentHoverWindowIfChanged(hoverWindow)
     }
@@ -160,7 +176,9 @@ class WindowHoverTracker: NSObject, ObservableObject {
 
     let changed: Bool
     if let old = oldWindow, let new = newWindow {
-      changed = old.ownerName != new.ownerName || old.windowID != new.windowID
+      changed = old.ownerName != new.ownerName ||
+                old.windowID != new.windowID ||
+                old.isDocked != new.isDocked
     } else {
       changed = (oldWindow != nil) != (newWindow != nil)
     }

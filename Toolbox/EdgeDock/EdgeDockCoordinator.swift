@@ -264,6 +264,92 @@ class EdgeDockCoordinator {
     return sessions.values.filter { $0.isSnapped }.count
   }
 
+  /// 检查指定窗口是否已被吸附（供 MC 悬停检测使用）
+  func isWindowDocked(windowID: CGWindowID, pid: pid_t) -> Bool {
+    let key = "\(pid)_\(windowID)"
+    return sessions[key]?.isSnapped ?? false
+  }
+
+  /// 当已吸附窗口不在 CGWindow 屏内列表中时，用 MC 标题和宽高比解析对应 session。
+  func resolveDockedWindow(thumbnailTitle: String, thumbnailBounds: CGRect) -> HoverWindow? {
+    let normalizedTitle = thumbnailTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let thumbnailAspect = thumbnailBounds.width / max(thumbnailBounds.height, 1)
+
+    let ranked = sessions.values.compactMap { session -> (session: EdgeDockSession, titleScore: Int, aspectDiff: CGFloat)? in
+      guard session.isSnapped else { return nil }
+      let windowTitle = session.windowTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let appName = session.appName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+      let titleScore: Int
+      if !windowTitle.isEmpty, normalizedTitle == windowTitle {
+        titleScore = 100
+      } else if !windowTitle.isEmpty,
+                (normalizedTitle.contains(windowTitle) || windowTitle.contains(normalizedTitle)) {
+        titleScore = 80
+      } else if !appName.isEmpty, normalizedTitle == appName {
+        titleScore = 60
+      } else {
+        return nil
+      }
+
+      let windowAspect = session.savedFrame.width / max(session.savedFrame.height, 1)
+      return (session, titleScore, abs(windowAspect - thumbnailAspect))
+    }.sorted {
+      if $0.titleScore != $1.titleScore { return $0.titleScore > $1.titleScore }
+      return $0.aspectDiff < $1.aspectDiff
+    }
+
+    guard let best = ranked.first else { return nil }
+    if ranked.count > 1,
+       ranked[1].titleScore == best.titleScore,
+       abs(ranked[1].aspectDiff - best.aspectDiff) < 0.05 {
+      Logger.warning("Ambiguous docked MC thumbnail: \(thumbnailTitle)", module: "EdgeDock")
+      return nil
+    }
+
+    let session = best.session
+    return HoverWindow(
+      pid: session.pid,
+      windowID: session.windowID,
+      ownerName: session.appName,
+      windowName: session.windowTitle.isEmpty ? nil : session.windowTitle,
+      bounds: thumbnailBounds,
+      bundleIdentifier: session.bundleID,
+      axElement: session.axElement,
+      isDocked: true
+    )
+  }
+
+  /// 在 MC 中点击吸附窗口缩略图时贴边滑出并锁定（供 HighlightOverlayManager 使用）
+  func peekAndLockWindow(windowID: CGWindowID, pid: pid_t) {
+    assertOnMainThread()
+    let key = "\(pid)_\(windowID)"
+    guard let session = sessions[key], session.isSnapped else { return }
+
+    // 先进入锁定状态，再复用 Peek 的贴边滑出动画。
+    // 不调用 lockSession()，因为它会取消正在进行的 Peek 动画。
+    session.stopPeekLeaveTimer()
+    session.isLocked = true
+    lockedSessionIDs.insert(key)
+    if !lockOrder.contains(key) { lockOrder.append(key) }
+    stopAutoHideTimer()
+
+    peekWindow(key: key)
+    updateOverlayForEdge(session.edge)
+    Logger.info("Peeked and locked docked window from MC: \(session.appName)", module: "EdgeDock")
+  }
+
+  /// 悬停吸附窗口缩略图时脉冲对应边缘线条（供 AppDelegate 使用）
+  func pulseLine(for windowID: CGWindowID) {
+    assertOnMainThread()
+    if let left = leftOverlay, left.currentMode == .lineStrip {
+      left.pulseLine(for: windowID)
+    }
+    if let right = rightOverlay, right.currentMode == .lineStrip {
+      right.pulseLine(for: windowID)
+    }
+  }
+
   // MARK: - NSEvent Handling
 
   private func handleNSEvent(_ event: NSEvent) {
