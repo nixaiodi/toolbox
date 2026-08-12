@@ -19,6 +19,7 @@ SRC_DIR="$BUILD_DIR/Toolbox"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 BINARY="$APP_BUNDLE/Contents/MacOS/Toolbox"
 TARGET="arm64-apple-macos14.2"
+COMPATIBILITY_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-edgedock-compatibility-tests"
 
 SOURCES=(
   "$SRC_DIR/App/MissionControlProApp.swift"
@@ -35,6 +36,7 @@ SOURCES=(
   "$SRC_DIR/Core/ScrollWheelFlipper.swift"
   "$SRC_DIR/EdgeDock/EdgeDockCoordinator.swift"
   "$SRC_DIR/EdgeDock/EdgeDockAnimator.swift"
+  "$SRC_DIR/EdgeDock/EdgeDockWindowCompatibility.swift"
   "$SRC_DIR/EdgeDock/EdgeDockDragIndicator.swift"
   "$SRC_DIR/EdgeDock/EdgeDockSession.swift"
   "$SRC_DIR/EdgeDock/EdgeDockView.swift"
@@ -55,6 +57,16 @@ SOURCES=(
   "$SRC_DIR/Utils/CGWindowHelpers.swift"
   "$SRC_DIR/Utils/Logger.swift"
 )
+
+# Run the pure compatibility regression check before touching the running app.
+# This protects the Xiaomi jump-peek rule from being silently removed during
+# later EdgeDock refactors.
+swiftc \
+  "$SRC_DIR/EdgeDock/EdgeDockWindowCompatibility.swift" \
+  "$BUILD_DIR/Tests/EdgeDockWindowCompatibilityTests.swift" \
+  -o "$COMPATIBILITY_TEST_BINARY"
+"$COMPATIBILITY_TEST_BINARY"
+rm -f "$COMPATIBILITY_TEST_BINARY"
 
 # Kill running app
 pkill -f "$APP_NAME" 2>/dev/null || true

@@ -40,6 +40,10 @@ class EdgeDockAnimator {
 
   /// 平滑 X 轴动画（cubic ease-out / ease-in）
   ///
+  /// 注意：手机镜像等特殊窗口不能直接调用本方法做 peek。连续 60fps 的
+  /// AXPosition 写入会触发小米互联的 40pt 贴边钳制；调用方必须先经过
+  /// EdgeDockWindowCompatibility.performPeek 选择 jump 或 animated 路径。
+  ///
   /// - Parameters:
   ///   - startX: 起始 X 坐标
   ///   - endX: 目标 X 坐标

@@ -43,7 +43,11 @@ struct DockedWindowEntry {
   let screenID: String
   let colorIndex: Int
   var isLocked: Bool = false
+  var id: String { "\(pid)_\(windowID)" }
 }
+
+private let lineHeight: CGFloat = 58
+private let lineGap: CGFloat = 4
 
 // MARK: - EdgeDockOverlayWindow
 
@@ -281,69 +285,31 @@ class EdgeDockOverlayWindow: NSWindow {
     ignoresMouseEvents = true
     orderFrontRegardless()
 
-    cleanupHoverTracking()
-    stripView?.removeFromSuperview()
-    lineViews.removeAll()
-    // Also remove any stale strip containers left by collapseToBar race
-    for sv in contentView?.subviews ?? [] { sv.removeFromSuperview() }
-
     guard let cv = self.contentView else { return }
-    let stripContainer = NSView()
-    stripContainer.wantsLayer = true
-
-    let lineHeight: CGFloat = 58; let lineGap: CGFloat = 4
-    let totalH = CGFloat(entries.count) * lineHeight + CGFloat(max(0, entries.count - 1)) * lineGap
-
-    for (i, entry) in entries.enumerated() {
-      let lv = EdgeDockLineView(entry: entry, edge: edge, color: EdgeDockColors.nsColor(at: entry.colorIndex))
-      let yPos = totalH - CGFloat(i + 1) * lineHeight - CGFloat(i) * lineGap
-      lv.frame = NSRect(x: 0, y: yPos, width: 40, height: lineHeight)
-      stripContainer.addSubview(lv)
-      lineViews.append(lv)
-
-      // Add NSTrackingArea to each line view for reliable hover detection
-      let ta = NSTrackingArea(
-        rect: lv.bounds,
-        options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-        owner: self,
-        userInfo: ["lineIndex": i]
-      )
-      lv.addTrackingArea(ta)
-      lineTrackingAreas.append(ta)
+    if currentMode == .lineStrip, stripView != nil, !lineViews.isEmpty {
+      if reconcileLineViews(with: entries) {
+        currentMode = .lineStrip
+        ignoresMouseEvents = false
+        Logger.debug("showLineStrip: preserved \(lineViews.count) line positions", module: "EdgeDockUI")
+        return
+      }
+      // A newly docked window must not reshuffle an active strip. The next
+      // open rebuilds from sessions after this strip has collapsed.
+      ignoresMouseEvents = false
+      Logger.debug("showLineStrip: deferred refresh while strip is active", module: "EdgeDockUI")
+      return
+    } else {
+      for sv in contentView?.subviews ?? [] { sv.removeFromSuperview() }
     }
 
-    let h = frame.height
-    let stripY = (h - totalH) / 2
-    stripContainer.frame = NSRect(x: 0, y: stripY, width: 40, height: totalH)
-    stripContainer.alphaValue = 0
-    cv.addSubview(stripContainer)
-    self.stripView = stripContainer
-
-    // Add full-window tracking area for mouseMoved fallback
-    let windowTA = NSTrackingArea(
-      rect: .zero,
-      options: [.mouseMoved, .activeAlways, .inVisibleRect],
-      owner: self,
-      userInfo: nil
-    )
-    cv.addTrackingArea(windowTA)
-    lineTrackingAreas.append(windowTA)
-
-    barLayer.isHidden = true
-    NSAnimationContext.runAnimationGroup { ctx in
-      ctx.duration = 0.25
-      stripContainer.animator().alphaValue = 1
-    }
+    buildLineStrip(entries: entries, in: cv)
 
     currentMode = .lineStrip
-
-    // Re-enable mouse events after a frame to prevent stale mouseEntered
-    // from re-triggering peekWindow during overlay rebuild (lock→unlock race)
     DispatchQueue.main.async { [weak self] in
       self?.ignoresMouseEvents = false
     }
 
-    Logger.debug("showLineStrip: \(entries.count) lines, edge=\(edge), trackingAreas=\(lineTrackingAreas.count)", module: "EdgeDockUI")
+    Logger.debug("showLineStrip: built \(entries.count) lines, edge=\(edge)", module: "EdgeDockUI")
   }
 
   func collapseToBar() {
@@ -366,6 +332,14 @@ class EdgeDockOverlayWindow: NSWindow {
     }
   }
 
+  /// 更新指定窗口对应线条的锁定状态（原地刷新，不重排版）。
+  func setLineLocked(_ locked: Bool, for windowID: CGWindowID) {
+    for lv in lineViews where lv.entry.windowID == windowID {
+      lv.setLocked(locked)
+      return
+    }
+  }
+
   func hideOverlay() {
     stopBarClickTap()
     cleanupHoverTracking()
@@ -373,6 +347,103 @@ class EdgeDockOverlayWindow: NSWindow {
     barLayer.isHidden = true; dockLineLayer.isHidden = true
     stripView?.removeFromSuperview(); stripView = nil; lineViews.removeAll()
     orderOut(nil)
+  }
+
+  /// 当前条带可见时仅允许移除线条，余下线条的 frame 保持不变。
+  private func reconcileLineViews(with entries: [DockedWindowEntry]) -> Bool {
+    let existingByID = Dictionary(uniqueKeysWithValues: lineViews.map { ($0.entry.id, $0) })
+    let incomingByID = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
+    let existingIDs = Set(existingByID.keys)
+    let incomingIDs = Set(incomingByID.keys)
+
+    guard existingIDs.isSuperset(of: incomingIDs) else { return false }
+
+    let removedIDs = existingIDs.subtracting(incomingIDs)
+    guard !removedIDs.isEmpty else { return true }
+
+    ignoresMouseEvents = true
+    updateHoveredLine(index: nil)
+    for lineView in lineViews where removedIDs.contains(lineView.entry.id) {
+      lineView.removeFromSuperview()
+    }
+    lineViews.removeAll { removedIDs.contains($0.entry.id) }
+
+    rebuildHoverTracking()
+    DispatchQueue.main.async { [weak self] in self?.ignoresMouseEvents = false }
+    return true
+  }
+
+  private func rebuildHoverTracking() {
+    cleanupHoverTracking()
+    for (index, lineView) in lineViews.enumerated() {
+      let trackingArea = NSTrackingArea(
+        rect: lineView.bounds,
+        options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+        owner: self,
+        userInfo: ["lineIndex": index]
+      )
+      lineView.addTrackingArea(trackingArea)
+      lineTrackingAreas.append(trackingArea)
+    }
+    if let contentView {
+      let trackingArea = NSTrackingArea(
+        rect: .zero,
+        options: [.mouseMoved, .activeAlways, .inVisibleRect],
+        owner: self,
+        userInfo: nil
+      )
+      contentView.addTrackingArea(trackingArea)
+      lineTrackingAreas.append(trackingArea)
+    }
+  }
+
+  private func buildLineStrip(entries: [DockedWindowEntry], in container: NSView) {
+    cleanupHoverTracking()
+    stripView?.removeFromSuperview(); stripView = nil
+    lineViews.removeAll()
+
+    let totalH = CGFloat(entries.count) * lineHeight + CGFloat(max(0, entries.count - 1)) * lineGap
+    let stripContainer = NSView()
+    stripContainer.wantsLayer = true
+
+    for (i, entry) in entries.enumerated() {
+      let lv = EdgeDockLineView(entry: entry, edge: associatedEdge, color: EdgeDockColors.nsColor(at: entry.colorIndex))
+      let yPos = totalH - CGFloat(i + 1) * lineHeight - CGFloat(i) * lineGap
+      lv.frame = NSRect(x: 0, y: yPos, width: 40, height: lineHeight)
+      stripContainer.addSubview(lv)
+      lineViews.append(lv)
+
+      let ta = NSTrackingArea(
+        rect: lv.bounds,
+        options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+        owner: self,
+        userInfo: ["lineIndex": i]
+      )
+      lv.addTrackingArea(ta)
+      lineTrackingAreas.append(ta)
+    }
+
+    let h = frame.height
+    let stripY = (h - totalH) / 2
+    stripContainer.frame = NSRect(x: 0, y: stripY, width: 40, height: totalH)
+    stripContainer.alphaValue = 0
+    container.addSubview(stripContainer)
+    self.stripView = stripContainer
+
+    let windowTA = NSTrackingArea(
+      rect: .zero,
+      options: [.mouseMoved, .activeAlways, .inVisibleRect],
+      owner: self,
+      userInfo: nil
+    )
+    container.addTrackingArea(windowTA)
+    lineTrackingAreas.append(windowTA)
+
+    barLayer.isHidden = true
+    NSAnimationContext.runAnimationGroup { ctx in
+      ctx.duration = 0.25
+      stripContainer.animator().alphaValue = 1
+    }
   }
 
   // MARK: - Mouse Events
@@ -470,7 +541,7 @@ class EdgeDockOverlayWindow: NSWindow {
 // MARK: - EdgeDockLineView
 
 class EdgeDockLineView: NSView {
-  let entry: DockedWindowEntry
+  var entry: DockedWindowEntry
   let edge: String
   let color: NSColor
   private let barLayer = CALayer()
@@ -580,6 +651,19 @@ class EdgeDockLineView: NSView {
     
     img.unlockFocus()
     return img
+  }
+
+  func setLocked(_ locked: Bool) {
+    guard entry.isLocked != locked else { return }
+    entry.isLocked = locked
+    rebuildAppearance()
+  }
+
+  private func rebuildAppearance() {
+    for sv in subviews { sv.removeFromSuperview() }
+    if let sublayers = layer?.sublayers { for sl in sublayers { sl.removeFromSuperlayer() } }
+    lockIconLayer = nil; iconView = nil; labelView = nil; isHovered = false
+    setupViews()
   }
 
   func setHovered(_ hovered: Bool) {

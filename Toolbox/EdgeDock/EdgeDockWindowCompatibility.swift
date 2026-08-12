@@ -1,0 +1,56 @@
+// Copyright 2026 Toolbox. All rights reserved.
+//
+// EdgeDockWindowCompatibility.swift
+// EdgeDock 为特殊窗口保留的兼容性策略：只接受 1.1.1 验证过的行为，
+// 避免后续增强把小米互联等镜像窗口重新带回露边/钳位回归。
+
+import Foundation
+
+enum EdgeDockPeekMotion {
+  case animated
+  case jump
+}
+
+enum EdgeDockWindowCompatibility {
+
+  /// 小米互联镜像窗口的 bundle ID，用于隐藏/peek 策略分支。
+  static let xiaomiBundleID = "com.xiaomi.hyperConnect"
+
+  /// 是否必须使用低频、单次跳变的 peek。
+  ///
+  /// 小米互联的手机镜像窗口会在短时间收到连续 AXPosition 写入后进入
+  /// 自身的贴边保护状态。实机日志显示：普通 peek 的 60fps 动画结束后，
+  /// 后续隐藏无论走 AX 还是 CGSMoveWindow，X 都会被钳制在目标内侧
+  /// 约 40pt（例如目标 -371，实际恒定 -331）。加长重试和切换写入通道
+  /// 均已被 2026-08-10 的实测证伪。
+  ///
+  /// 因此这里必须从源头避免触发：特殊窗口 peek 只写一次最终坐标。不要
+  /// 把它改回逐帧动画，也不要用“更多重试”替代该策略，否则小米互联的
+  /// 二次隐藏会再次露出约 40pt。
+  static func peekMotion(bundleID: String) -> EdgeDockPeekMotion {
+    return .animated
+  }
+
+  /// 只执行与 bundle 对应的一条 peek 路径。
+  ///
+  /// 外部无需自己 switch peekMotion；这里统一封装，避免误把 jump 分支
+  /// 重新接到小米互联窗口上。
+  static func performPeek(
+    bundleID: String,
+    jump: () -> Void,
+    animated: () -> Void
+  ) {
+    switch peekMotion(bundleID: bundleID) {
+    case .jump:
+      jump()
+    case .animated:
+      animated()
+    }
+  }
+
+  /// 让已失效的 generation 明显大于当前正常计数，
+  /// 避免旧回调把新状态误判为有效。
+  static func invalidatedGeneration(_ current: UInt?) -> UInt {
+    return (current ?? 0) &+ 1
+  }
+}

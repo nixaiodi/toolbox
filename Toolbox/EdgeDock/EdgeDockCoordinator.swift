@@ -237,9 +237,9 @@ class EdgeDockCoordinator {
       let axPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
       hideWindow(axElement: session.axElement, windowID: session.windowID,
                  edge: session.edge, windowWidth: session.savedFrame.width,
-                 axY: axPos.y, screen: screen)
+                 axY: axPos.y, screen: screen, bundleID: session.bundleID)
     }
-    Logger.info("EdgeDock resumed (\(sessions.count) docked windows re-hidden)", module: "EdgeDock")
+    Logger.info("EdgeDock resumed (\\(sessions.count) docked windows re-hidden)", module: "EdgeDock")
   }
 
   /// 恢复所有已吸附的窗口到可见状态（用于崩溃恢复或用户手动恢复）
@@ -530,9 +530,9 @@ class EdgeDockCoordinator {
     // Stop auto-hide timer for locked session
     stopAutoHideTimer()
     
-    // Update line strip to show locked state
-    updateOverlayForEdge(session.edge)
-    
+    // Update line strip to show locked state (gray bar + lock icon)
+    overlay(for: session.edge)?.setLineLocked(true, for: session.windowID)
+
     // Ensure locked window is raised to front
     NSRunningApplication(processIdentifier: session.pid)?.activate()
     AXUIElementPerformAction(session.axElement, kAXRaiseAction as CFString)
@@ -556,6 +556,9 @@ class EdgeDockCoordinator {
     // won't trigger handleLineHover → peekWindow to re-peek this window.
     if peekedSessionID == sessionID { peekedSessionID = nil }
     
+    // Restore line strip color before hiding (rebuild from colored state)
+    overlay(for: session.edge)?.setLineLocked(false, for: session.windowID)
+
     // Use hideWindow() (same 3-step strategy as initial dock) instead of
     // animateSmoothX(). Special windows like phone-mirror can lag behind
     // during rapid AX position changes in animation, leaving ~40px visible.
@@ -563,7 +566,7 @@ class EdgeDockCoordinator {
     let axSavedPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
     hideWindow(axElement: session.axElement, windowID: session.windowID,
                edge: session.edge, windowWidth: session.savedFrame.width,
-               axY: axSavedPos.y, screen: screen)
+               axY: axSavedPos.y, screen: screen, bundleID: session.bundleID)
     
     // Defer overlay rebuild to avoid showLineStrip() triggering mouseEntered
     // which would re-peek the window via handleLineHover → peekWindow.
@@ -737,9 +740,20 @@ class EdgeDockCoordinator {
 
   // MARK: - Window Hiding (SideBar approach)
 
-  private func hideWindow(axElement: AXUIElement, windowID: CGWindowID, edge: String, windowWidth: CGFloat, axY: CGFloat, screen: NSScreen) {
-    let visX = visualHiddenX(edge: edge, windowWidth: windowWidth, screen: screen)
-    let deepX = deepHiddenX(edge: edge, windowWidth: windowWidth, screen: screen)
+  /// 小米互联镜像窗口的隐藏走 1.1.1 已验证的简单三步策略，不做宽度防御、
+  /// 不做 generation 防串扰、不做 settle 有限重试。后续升级的增强仅用于
+  /// 普通窗口，避免对特殊窗口引入新的隐藏回归。
+  private func hideWindow(axElement: AXUIElement, windowID: CGWindowID, edge: String, windowWidth: CGFloat, axY: CGFloat, screen: NSScreen, bundleID: String? = nil) {
+    if bundleID == EdgeDockWindowCompatibility.xiaomiBundleID {
+      hideWindowLegacy(axElement: axElement, windowID: windowID, edge: edge, windowWidth: windowWidth, axY: axY, screen: screen)
+      return
+    }
+
+    // 防御：镜像窗口（小米互联等）可能自行增宽窗口，按实际宽度取大者，
+    // 避免按旧宽度算出的隐藏位置仍露边。AX 读取失败时回退到传入宽度。
+    let actualWidth = getAXSize(axElement)?.width ?? windowWidth
+    let hideWidth = max(windowWidth, actualWidth)
+    let deepX = deepHiddenX(edge: edge, windowWidth: hideWidth, screen: screen)
 
     // Cancel any pending hide settle for this window
     hideSettleWork[windowID]?.cancel()
@@ -754,23 +768,55 @@ class EdgeDockCoordinator {
     let err = CGSSetWindowAlpha(cid, CInt(windowID), 0.01)
     Logger.debug("CGSSetWindowAlpha(0.01) WID=\(windowID) err=\(err)", module: "EdgeDock")
 
-    // 3. 延迟贴边，并在特殊窗口未接受 AX 位置时有限重试。
-    // 小米互联镜像窗口偶发节流 AX 写入；只在实际未到位时继续，不增加常驻轮询。
-    let target = CGPoint(x: visX, y: axY)
+    // 3. 延迟贴边并校验最终坐标。特殊窗口的根治逻辑在 peekWindow：
+    // 从源头避免 60fps AX 写入突发，而不是在这里与窗口反复争抢位置。
+    // 本重试只负责吸收普通 AX 调用偶发丢帧，不能替代低频 peek 策略。
     let generation = (hideSettleGeneration[windowID] ?? 0) &+ 1
     hideSettleGeneration[windowID] = generation
     scheduleHideSettle(
-      axElement: axElement, windowID: windowID, target: target,
+      axElement: axElement, windowID: windowID, edge: edge,
+      windowWidth: windowWidth, axY: axY, screen: screen,
       generation: generation, retryIndex: 0, delay: 0.1
     )
 
-    Logger.info("Hide: deepX=\(deepX) visX=\(visX) edge=\(edge) screen=\(screen.localizedName) WID=\(windowID)", module: "EdgeDock")
+    Logger.info("Hide: deepX=\\(deepX) visX=\\(visX) edge=\\(edge) screen=\\(screen.localizedName) WID=\\(windowID) w=\\(hideWidth)", module: "EdgeDock")
+  }
+
+  /// 1.1.1 已验证的三步隐藏：deepMove → WindowServer alpha=0.01 → 0.1s 后贴边。
+  /// 与 1.1.1 完全一致：不做宽度重读、不做 generation、不做无限重试。
+  private func hideWindowLegacy(axElement: AXUIElement, windowID: CGWindowID, edge: String, windowWidth: CGFloat, axY: CGFloat, screen: NSScreen) {
+    let visX = visualHiddenX(edge: edge, windowWidth: windowWidth, screen: screen)
+    let deepX = deepHiddenX(edge: edge, windowWidth: windowWidth, screen: screen)
+
+    // Cancel any pending settle for this window
+    hideSettleWork[windowID]?.cancel()
+    hideSettleWork.removeValue(forKey: windowID)
+
+    // 1. Move to deep storage first (ensures it's completely off-screen during transition)
+    setAXPosition(axElement, position: CGPoint(x: deepX, y: axY))
+
+    // 2. Set alpha to 0.01 (makes window truly invisible at WindowServer level)
+    let cid = CGSMainConnectionID()
+    let err = CGSSetWindowAlpha(cid, CInt(windowID), 0.01)
+    Logger.debug("CGSSetWindowAlpha(0.01) WID=\\(windowID) err=\\(err)", module: "EdgeDock")
+
+    // 3. After brief delay, settle to visualHidden position (1px off-screen)
+    let work = DispatchWorkItem { [weak self] in
+      self?.setAXPosition(axElement, position: CGPoint(x: visX, y: axY))
+    }
+    hideSettleWork[windowID] = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
+
+    Logger.info("Hide[xiaomi] deepX=\\(deepX) visX=\\(visX) edge=\\(edge) screen=\\(screen.localizedName) WID=\\(windowID)", module: "EdgeDock")
   }
 
   private func scheduleHideSettle(
     axElement: AXUIElement,
     windowID: CGWindowID,
-    target: CGPoint,
+    edge: String,
+    windowWidth: CGFloat,
+    axY: CGFloat,
+    screen: NSScreen,
     generation: UInt,
     retryIndex: Int,
     delay: TimeInterval
@@ -779,20 +825,32 @@ class EdgeDockCoordinator {
       guard let self = self,
             self.hideSettleGeneration[windowID] == generation else { return }
 
+      // 小米窗口可能在 settle 期间发生 1px 尺寸抖动。每一轮都按实时宽度
+      // 重算目标，不能把第一次采样的 X 坐标冻结到整个重试链结束。
+      let actualWidth = self.getAXSize(axElement)?.width ?? windowWidth
+      let hideWidth = max(windowWidth, actualWidth)
+      let target = CGPoint(
+        x: self.visualHiddenX(edge: edge, windowWidth: hideWidth, screen: screen),
+        y: axY
+      )
       self.setAXPosition(axElement, position: target)
+
       let current = self.getAXPosition(axElement)
       let tolerance: CGFloat = 2
       let settled = current.map {
         abs($0.x - target.x) <= tolerance && abs($0.y - target.y) <= tolerance
       } ?? false
       if settled {
+        if retryIndex > 0 {
+          Logger.info("Hide settle converged WID=\(windowID) attempt=\(retryIndex)", module: "EdgeDock")
+        }
         self.hideSettleWork.removeValue(forKey: windowID)
         self.hideSettleGeneration.removeValue(forKey: windowID)
         return
       }
 
-      // 小米互联窗口节流窗口约 1s+，用 0.3/0.6/1.0s 三级重试覆盖，
-      // 普通窗口第一次校验到位后立即结束，不会执行额外重试。
+      // 有限重试仅处理普通 AX 丢帧。若特殊窗口仍恒定相差约 40pt，说明
+      // peek 侧又引入了高频写入；禁止继续扩大这里的重试预算来掩盖根因。
       let retryDelays: [TimeInterval] = [0.3, 0.6, 1.0]
       guard retryIndex < retryDelays.count else {
         Logger.warning(
@@ -805,7 +863,8 @@ class EdgeDockCoordinator {
       }
 
       self.scheduleHideSettle(
-        axElement: axElement, windowID: windowID, target: target,
+        axElement: axElement, windowID: windowID, edge: edge,
+        windowWidth: windowWidth, axY: axY, screen: screen,
         generation: generation, retryIndex: retryIndex + 1,
         delay: retryDelays[retryIndex]
       )
@@ -819,6 +878,19 @@ class EdgeDockCoordinator {
     let cid = CGSMainConnectionID()
     let err = CGSSetWindowAlpha(cid, CInt(windowID), 1.0)
     Logger.debug("CGSSetWindowAlpha(1.0) WID=\(windowID) err=\(err)", module: "EdgeDock")
+  }
+
+  /// 让即将显示/peek 的窗口失效掉旧的隐藏 settle。
+  ///
+  /// hideWindow 的最终坐标校验是异步的；如果用户在隐藏后的 2 秒内再次
+  /// 悬停同一条线，旧回调必须彻底失效，否则它会把刚 peek 出来的窗口重新
+  /// 写回屏幕外。generation 比单独 cancel 更重要，因为回调可能已经开始执行。
+  private func cancelHideSettle(windowID: CGWindowID) {
+    hideSettleWork[windowID]?.cancel()
+    hideSettleWork.removeValue(forKey: windowID)
+    hideSettleGeneration[windowID] = EdgeDockWindowCompatibility.invalidatedGeneration(
+      hideSettleGeneration[windowID]
+    )
   }
 
   // MARK: - Perform Dock
@@ -859,7 +931,8 @@ class EdgeDockCoordinator {
 
     // Hide window using SideBar approach
     hideWindow(axElement: identified.axElement, windowID: identified.windowID,
-               edge: edge, windowWidth: axSize.width, axY: axPos.y, screen: screen)
+               edge: edge, windowWidth: axSize.width, axY: axPos.y, screen: screen,
+               bundleID: identified.bundleID)
 
     session.snap()
     savePersistence()
@@ -1011,12 +1084,11 @@ class EdgeDockCoordinator {
     if let prevKey = peekedSessionID, prevKey != key,
        let prevSession = sessions[prevKey], prevSession.isPeeking, !prevSession.isLocked {
       prevSession.isPeeking = false
-      let cid = CGSMainConnectionID()
-      _ = CGSSetWindowAlpha(cid, CInt(prevSession.windowID), 0.01)
       let prevScreen = screenForSession(prevSession)
-      let prevHideX = visualHiddenX(edge: prevSession.edge, windowWidth: prevSession.savedFrame.width, screen: prevScreen)
       let prevAxY = nsscreenToAXPosition(prevSession.savedFrame.origin, windowSize: prevSession.savedFrame.size).y
-      setAXPosition(prevSession.axElement, position: CGPoint(x: prevHideX, y: prevAxY))
+      hideWindow(axElement: prevSession.axElement, windowID: prevSession.windowID,
+                 edge: prevSession.edge, windowWidth: prevSession.savedFrame.width,
+                 axY: prevAxY, screen: prevScreen, bundleID: prevSession.bundleID)
       Logger.debug("Instant hide previous peek: \(prevSession.appName)", module: "EdgeDock")
     }
 
@@ -1091,7 +1163,7 @@ class EdgeDockCoordinator {
     // Use hideWindow() directly — same proven 3-step strategy as initial dock.
     hideWindow(axElement: session.axElement, windowID: session.windowID,
                edge: session.edge, windowWidth: session.savedFrame.width,
-               axY: axSavedPos.y, screen: screen)
+               axY: axSavedPos.y, screen: screen, bundleID: session.bundleID)
 
     peekedSessionID = nil
 
@@ -1337,9 +1409,10 @@ class EdgeDockCoordinator {
       // Re-hide using SideBar approach
       let axPos = nsscreenToAXPosition(savedFrame.origin, windowSize: savedFrame.size)
       hideWindow(axElement: axWindows[0], windowID: entry.windowID,
-                 edge: entry.edge, windowWidth: savedFrame.width, axY: axPos.y, screen: screen)
+                 edge: entry.edge, windowWidth: savedFrame.width, axY: axPos.y, screen: screen,
+                 bundleID: entry.bundleID)
       session.snap()
-      Logger.info("Recovered: \(entry.appName) → \(entry.edge) edge", module: "EdgeDock")
+      Logger.info("Recovered: \\(entry.appName) → \\(entry.edge) edge", module: "EdgeDock")
     }
 
     let edges = Set(sessions.values.filter { $0.isSnapped }.map { $0.edge })
