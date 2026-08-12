@@ -239,7 +239,7 @@ class EdgeDockCoordinator {
                  edge: session.edge, windowWidth: session.savedFrame.width,
                  axY: axPos.y, screen: screen, bundleID: session.bundleID)
     }
-    Logger.info("EdgeDock resumed (\\(sessions.count) docked windows re-hidden)", module: "EdgeDock")
+    Logger.info("EdgeDock resumed (\(sessions.count) docked windows re-hidden)", module: "EdgeDock")
   }
 
   /// 恢复所有已吸附的窗口到可见状态（用于崩溃恢复或用户手动恢复）
@@ -744,7 +744,7 @@ class EdgeDockCoordinator {
   /// 不做 generation 防串扰、不做 settle 有限重试。后续升级的增强仅用于
   /// 普通窗口，避免对特殊窗口引入新的隐藏回归。
   private func hideWindow(axElement: AXUIElement, windowID: CGWindowID, edge: String, windowWidth: CGFloat, axY: CGFloat, screen: NSScreen, bundleID: String? = nil) {
-    if bundleID == EdgeDockWindowCompatibility.xiaomiBundleID {
+    if EdgeDockWindowCompatibility.hideMotion(bundleID: bundleID) == .directVisual {
       hideWindowLegacy(axElement: axElement, windowID: windowID, edge: edge, windowWidth: windowWidth, axY: axY, screen: screen)
       return
     }
@@ -779,35 +779,64 @@ class EdgeDockCoordinator {
       generation: generation, retryIndex: 0, delay: 0.1
     )
 
-    Logger.info("Hide: deepX=\\(deepX) visX=\\(visX) edge=\\(edge) screen=\\(screen.localizedName) WID=\\(windowID) w=\\(hideWidth)", module: "EdgeDock")
+    Logger.info("Hide: deepX=\(deepX) edge=\(edge) screen=\(screen.localizedName) WID=\(windowID) w=\(hideWidth)", module: "EdgeDock")
   }
 
-  /// 1.1.1 已验证的三步隐藏：deepMove → WindowServer alpha=0.01 → 0.1s 后贴边。
-  /// 与 1.1.1 完全一致：不做宽度重读、不做 generation、不做无限重试。
+  /// 小米互联镜像窗口不接受超远离屏坐标：实机探针证明 deepX 会被 macOS
+  /// 钳制为保留约 40pt 可见区域，而直接写 visualX 可以完整隐藏。
+  /// 因此这里只设置 WindowServer alpha，再按实时宽度直接写入 1px 出屏位置；
+  /// 不做 deep move、不改尺寸、不重试，避免主动触发可见区保护。
   private func hideWindowLegacy(axElement: AXUIElement, windowID: CGWindowID, edge: String, windowWidth: CGFloat, axY: CGFloat, screen: NSScreen) {
-    let visX = visualHiddenX(edge: edge, windowWidth: windowWidth, screen: screen)
-    let deepX = deepHiddenX(edge: edge, windowWidth: windowWidth, screen: screen)
+    let actualWidth = getAXSize(axElement)?.width ?? windowWidth
+    // 小米镜像窗口会在每次 peek 后自行缩窄约 1px。这里必须只用实时宽度，
+    // 不能沿用普通窗口的 max(saved, actual)：旧宽度会把右边缘推到 0px，
+    // 触发 macOS 的可见区保护并固定露出约 40pt。
+    let visX = visualHiddenX(edge: edge, windowWidth: actualWidth, screen: screen)
 
-    // Cancel any pending settle for this window
     hideSettleWork[windowID]?.cancel()
     hideSettleWork.removeValue(forKey: windowID)
 
-    // 1. Move to deep storage first (ensures it's completely off-screen during transition)
-    setAXPosition(axElement, position: CGPoint(x: deepX, y: axY))
-
-    // 2. Set alpha to 0.01 (makes window truly invisible at WindowServer level)
+    // 1. WindowServer 先变透明，避免位置切换的单帧闪烁。
     let cid = CGSMainConnectionID()
     let err = CGSSetWindowAlpha(cid, CInt(windowID), 0.01)
-    Logger.debug("CGSSetWindowAlpha(0.01) WID=\\(windowID) err=\\(err)", module: "EdgeDock")
 
-    // 3. After brief delay, settle to visualHidden position (1px off-screen)
+    // 2. 直接写合法的视觉隐藏位。禁止先写 deepX；新建小米窗口会将
+    // 超远离屏目标钳制到屏幕内约 40pt，正是历史露边现象的来源。
+    setAXPosition(axElement, position: CGPoint(x: visX, y: axY))
+
+    Logger.info(
+      "Hide[xiaomi] direct visualX=\(visX) edge=\(edge) screen=\(screen.localizedName) WID=\(windowID) savedW=\(windowWidth) actualW=\(actualWidth) alphaErr=\(err)",
+      module: "EdgeDock"
+    )
+
+    // 3. 延迟只读验证，不再写位置。若应用随后自行改写坐标，日志会明确记录。
     let work = DispatchWorkItem { [weak self] in
-      self?.setAXPosition(axElement, position: CGPoint(x: visX, y: axY))
+      guard let self = self else { return }
+      let readback = self.getAXPosition(axElement)
+      let diffX = readback.map { abs($0.x - visX) } ?? -1
+      // 用户可能在 120ms 内再次 hover，同一窗口已经回到屏幕边缘；这不是
+      // hide 被钳制，不能记录为 CLAMPED 假警报。
+      let supersededByPeek = readback.map { abs($0.x - screen.frame.minX) <= 2 || abs($0.x - screen.frame.maxX) <= 2 } ?? false
+      if supersededByPeek {
+        Logger.info(
+          "Hide[xiaomi] verification superseded by peek: targetX=\(visX) actualX=\(readback?.x ?? -999) WID=\(windowID)",
+          module: "EdgeDock"
+        )
+      } else if diffX > 2 {
+        Logger.warning(
+          "Hide[xiaomi] CLAMPED after direct visual move: targetX=\(visX) actualX=\(readback?.x ?? -999) diff=\(diffX) WID=\(windowID) savedW=\(windowWidth) actualW=\(actualWidth)",
+          module: "EdgeDock"
+        )
+      } else {
+        Logger.info(
+          "Hide[xiaomi] settled: targetX=\(visX) actualX=\(readback?.x ?? -999) WID=\(windowID) savedW=\(windowWidth) actualW=\(actualWidth)",
+          module: "EdgeDock"
+        )
+      }
+      self.hideSettleWork.removeValue(forKey: windowID)
     }
     hideSettleWork[windowID] = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
-
-    Logger.info("Hide[xiaomi] deepX=\\(deepX) visX=\\(visX) edge=\\(edge) screen=\\(screen.localizedName) WID=\\(windowID)", module: "EdgeDock")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
   }
 
   private func scheduleHideSettle(
@@ -1110,7 +1139,6 @@ class EdgeDockCoordinator {
     let screen = screenForSession(session)
     let axSavedPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
     let startX = slideStartX(edge: session.edge, windowWidth: session.savedFrame.width, screen: screen)
-    setAXPosition(session.axElement, position: CGPoint(x: startX, y: axSavedPos.y))
 
     // Peek: fully visible, flush against the session's screen edge (not global edge)
     let screenFrame = screen.frame
@@ -1128,10 +1156,21 @@ class EdgeDockCoordinator {
     let cgVisBottomY = primaryH - visibleFrame.minY - windowH
     let peekY: CGFloat = min(max(axSavedPos.y, cgVisTopY), cgVisBottomY)
 
-    animatePeekX(from: startX, to: peekX, y: peekY,
-                 axElement: session.axElement, windowID: session.windowID,
-                 alphaFrom: 1.0, alphaTo: 1.0,
-                 duration: 0.35, easeOut: true)
+    if EdgeDockWindowCompatibility.peekMotion(bundleID: session.bundleID) == .jump {
+      // 小米互联只允许一次最终坐标写入。不要先写 startX，也不要用
+      // performPeek 闭包包装：前者会触发 40pt 钳制，后者曾破坏快捷键锁定时序。
+      setAXPosition(session.axElement, position: CGPoint(x: peekX, y: peekY))
+      Logger.info(
+        "Peek[xiaomi] direct targetX=\(peekX) targetY=\(peekY) WID=\(session.windowID)",
+        module: "EdgeDock"
+      )
+    } else {
+      setAXPosition(session.axElement, position: CGPoint(x: startX, y: axSavedPos.y))
+      animatePeekX(from: startX, to: peekX, y: peekY,
+                   axElement: session.axElement, windowID: session.windowID,
+                   alphaFrom: 1.0, alphaTo: 1.0,
+                   duration: 0.35, easeOut: true)
+    }
 
     // Raise window to front so it's always on top of other peeked windows
     NSRunningApplication(processIdentifier: session.pid)?.activate()
@@ -1412,7 +1451,7 @@ class EdgeDockCoordinator {
                  edge: entry.edge, windowWidth: savedFrame.width, axY: axPos.y, screen: screen,
                  bundleID: entry.bundleID)
       session.snap()
-      Logger.info("Recovered: \\(entry.appName) → \\(entry.edge) edge", module: "EdgeDock")
+      Logger.info("Recovered: \(entry.appName) → \(entry.edge) edge", module: "EdgeDock")
     }
 
     let edges = Set(sessions.values.filter { $0.isSnapped }.map { $0.edge })

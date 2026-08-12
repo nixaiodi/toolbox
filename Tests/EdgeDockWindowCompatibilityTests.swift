@@ -1,7 +1,7 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
 // EdgeDockWindowCompatibilityTests.swift
-// 只保护两件事：小米互联不能回退到 jump 专用分支；performPeek 必须严格走单一分支。
+// 保护小米互联的选择性隐藏策略，并确保 peek 仍保持原有动画路径。
 
 import Foundation
 
@@ -9,8 +9,21 @@ import Foundation
 struct EdgeDockWindowCompatibilityTests {
   static func main() {
     precondition(
-      EdgeDockWindowCompatibility.peekMotion(bundleID: "com.xiaomi.hyperConnect") == .animated,
-      "小米互联窗口使用 1.1.1 已验证的 60fps 动画可选路径"
+      EdgeDockWindowCompatibility.hideMotion(bundleID: "com.xiaomi.hyperConnect") == .directVisual,
+      "小米互联禁止 deep move，必须直接写 visualX"
+    )
+    precondition(
+      EdgeDockWindowCompatibility.hideMotion(bundleID: "com.apple.finder") == .deepThenVisual,
+      "普通窗口必须保留 deepThenVisual 增强策略"
+    )
+    precondition(
+      EdgeDockWindowCompatibility.hideMotion(bundleID: nil) == .deepThenVisual,
+      "未知 bundle 必须保持普通窗口策略"
+    )
+
+    precondition(
+      EdgeDockWindowCompatibility.peekMotion(bundleID: "com.xiaomi.hyperConnect") == .jump,
+      "小米互联 peek 禁止 60fps AX 动画，必须单次 jump"
     )
     precondition(
       EdgeDockWindowCompatibility.peekMotion(bundleID: "com.apple.finder") == .animated,
@@ -24,8 +37,8 @@ struct EdgeDockWindowCompatibilityTests {
       jump: { jumpCount += 1 },
       animated: { animatedCount += 1 }
     )
-    precondition(jumpCount == 0 && animatedCount == 1,
-                 "小米互联窗口使用 1.1.1 动画路径，与普通窗口一致")
+    precondition(jumpCount == 1 && animatedCount == 0,
+                 "小米互联窗口只能执行一次 jump")
 
     jumpCount = 0
     animatedCount = 0

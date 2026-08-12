@@ -11,10 +11,21 @@ enum EdgeDockPeekMotion {
   case jump
 }
 
+enum EdgeDockHideMotion {
+  case deepThenVisual
+  case directVisual
+}
+
 enum EdgeDockWindowCompatibility {
 
   /// 小米互联镜像窗口的 bundle ID，用于隐藏/peek 策略分支。
   static let xiaomiBundleID = "com.xiaomi.hyperConnect"
+
+  /// 小米互联的固定尺寸镜像窗口不能先写超远离屏坐标：macOS 会将 deepX
+  /// 钳制为保留约 40pt 可见区域。该窗口必须直接写合法的 visualX。
+  static func hideMotion(bundleID: String?) -> EdgeDockHideMotion {
+    return bundleID == xiaomiBundleID ? .directVisual : .deepThenVisual
+  }
 
   /// 是否必须使用低频、单次跳变的 peek。
   ///
@@ -28,13 +39,13 @@ enum EdgeDockWindowCompatibility {
   /// 把它改回逐帧动画，也不要用“更多重试”替代该策略，否则小米互联的
   /// 二次隐藏会再次露出约 40pt。
   static func peekMotion(bundleID: String) -> EdgeDockPeekMotion {
-    return .animated
+    return bundleID == xiaomiBundleID ? .jump : .animated
   }
 
   /// 只执行与 bundle 对应的一条 peek 路径。
   ///
-  /// 外部无需自己 switch peekMotion；这里统一封装，避免误把 jump 分支
-  /// 重新接到小米互联窗口上。
+  /// 仅保留给纯策略测试使用。Coordinator 的实际 peek 不使用闭包包装，
+  /// 避免改变 peekedSessionID → 快捷键锁定的原始执行时序。
   static func performPeek(
     bundleID: String,
     jump: () -> Void,

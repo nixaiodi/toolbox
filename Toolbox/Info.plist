@@ -4,8 +4,8 @@
   Info.plist — 工具箱
 
   版本命名规则：
-    CFBundleShortVersionString = 主版本号（如 1.1.5）
-    CFBundleVersion            = mmddhh（月日时，如 081211 = 8月12日11时）
+    CFBundleShortVersionString = 主版本号（如 1.1.6）
+    CFBundleVersion            = mmddhhmm（月日时分，如 08121437 = 8月12日14:37）
 
   每次发版时同时更新这两个字段。
 -->
@@ -26,9 +26,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.1.5</string>
+	<string>1.1.6</string>
 	<key>CFBundleVersion</key>
-	<string>081211</string>
+	<string>08121437</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSUIElement</key>
