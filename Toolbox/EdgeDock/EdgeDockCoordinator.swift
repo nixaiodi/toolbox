@@ -370,12 +370,96 @@ class EdgeDockCoordinator {
     case .leftMouseDragged:
       handleMouseDragged(cgLocation: cgLocation)
     case .leftMouseUp:
-      handleMouseUp(cgLocation: cgLocation)
+      // Dock 应用图标点击优先：命中已吸附应用时，复用 MC 的呼出+锁定路径。
+      // 普通窗口拖拽 mouseUp 继续走原逻辑。
+      if !handleDockApplicationClick(cgLocation: cgLocation) {
+        handleMouseUp(cgLocation: cgLocation)
+      }
     case .flagsChanged:
       handleFlagsChanged(modifiers: event.modifierFlags)
     default:
       break
     }
+  }
+
+  /// 处理 macOS Dock 应用图标点击。
+  ///
+  /// 直接命中鼠标下的 AXApplicationDockItem，并通过 AXURL 解析 bundle ID。
+  /// 不监听所有 didActivateApplication，避免 Cmd+Tab、程序主动 activate 和
+  /// EdgeDock 自身 peek 引发误触或递归。
+  @discardableResult
+  private func handleDockApplicationClick(cgLocation: CGPoint) -> Bool {
+    guard let dockPID = NSRunningApplication.runningApplications(
+      withBundleIdentifier: "com.apple.dock"
+    ).first?.processIdentifier else { return false }
+
+    let dockApp = AXUIElementCreateApplication(dockPID)
+    var hitElement: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(
+      dockApp, Float(cgLocation.x), Float(cgLocation.y), &hitElement
+    ) == .success, let item = hitElement else { return false }
+
+    var subroleValue: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(
+      item, kAXSubroleAttribute as CFString, &subroleValue
+    ) == .success,
+      let subrole = subroleValue as? String,
+      subrole == "AXApplicationDockItem" else { return false }
+
+    var urlValue: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(
+      item, kAXURLAttribute as CFString, &urlValue
+    ) == .success,
+      let appURL = urlValue as? URL,
+      let bundleID = Bundle(url: appURL)?.bundleIdentifier else { return false }
+
+    let candidates = sessions.values.filter {
+      $0.isSnapped && !$0.isLocked && $0.bundleID == bundleID
+    }
+    guard !candidates.isEmpty else { return false }
+
+    let target: EdgeDockSession?
+    if candidates.count == 1 {
+      target = candidates[0]
+    } else {
+      // 同一应用有多个吸附窗口时，只处理系统当前 focused window；
+      // 无法唯一确认就不自作主张呼出错误窗口。
+      let axApp = AXUIElementCreateApplication(candidates[0].pid)
+      var focusedValue: CFTypeRef?
+      if AXUIElementCopyAttributeValue(
+        axApp, kAXFocusedWindowAttribute as CFString, &focusedValue
+      ) == .success,
+        let focusedWindow = focusedValue,
+        CFGetTypeID(focusedWindow) == AXUIElementGetTypeID() {
+        let focusedElement = unsafeBitCast(focusedWindow, to: AXUIElement.self)
+        var focusedWindowID: CGWindowID = 0
+        _ = _AXUIElementGetWindow(focusedElement, &focusedWindowID)
+        target = candidates.first { $0.windowID == focusedWindowID }
+      } else {
+        target = nil
+      }
+    }
+
+    guard let target else {
+      Logger.info(
+        "Dock click ignored: ambiguous docked windows bundle=\(bundleID) count=\(candidates.count)",
+        module: "EdgeDock"
+      )
+      return true
+    }
+
+    let targetID = target.id
+    Logger.info(
+      "Dock app clicked: bundle=\(bundleID) target=\(target.appName) WID=\(target.windowID)",
+      module: "EdgeDock"
+    )
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+      guard let self,
+            let current = self.sessions[targetID],
+            current.isSnapped, !current.isLocked else { return }
+      self.peekAndLockWindow(windowID: current.windowID, pid: current.pid)
+    }
+    return true
   }
 
   private func handleMouseDown(cgLocation: CGPoint, modifiers: NSEvent.ModifierFlags) {
