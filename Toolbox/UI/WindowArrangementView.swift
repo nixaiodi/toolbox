@@ -72,7 +72,7 @@ struct WindowArrangementView: View {
           settingRow(
             icon: "square.split.2x2",
             label: "接管系统原生分屏",
-            subtitle: "关闭 macOS 原生分屏避免冲突；关闭后退出时自动还原",
+            subtitle: "关闭原生分屏防冲突；退出时自动还原",
             isOn: $settingsService.manageNativeTiling
           )
         }

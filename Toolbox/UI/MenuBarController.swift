@@ -113,14 +113,18 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
   /// 设置 Popover
   private func setupPopover() {
     popover = NSPopover()
-    popover.contentSize = NSSize(width: 340, height: 400)
-    popover.behavior = .transient  // 点击外部自动关闭
-    popover.contentViewController = NSHostingController(
+    // 高度由 SwiftUI 内容自适应（sizingOptions=.preferredContentSize，macOS 13+）：
+    // 面板内容增删卡片时自动调整高度，不再被固定值裁切底部。
+    let hostingController = NSHostingController(
       rootView: PopoverView(
         accessibilityService: accessibilityService,
         settingsService: settingsService
       )
     )
+    hostingController.sizingOptions = .preferredContentSize
+    popover.contentViewController = hostingController
+    popover.contentSize = NSSize(width: 340, height: hostingController.view.fittingSize.height)
+    popover.behavior = .transient  // 点击外部自动关闭
     popover.delegate = self
   }
 
