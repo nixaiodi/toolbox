@@ -30,6 +30,19 @@ struct EdgeDockWindowCompatibilityTests {
       "普通窗口必须保持 animated"
     )
 
+    precondition(
+      EdgeDockWindowCompatibility.restoreMotion(bundleID: "com.xiaomi.hyperConnect") == .jump,
+      "小米互联解除吸附禁止尺寸写入与 60fps 滑入动画，必须单次 jump 到最终坐标"
+    )
+    precondition(
+      EdgeDockWindowCompatibility.restoreMotion(bundleID: "com.apple.finder") == .animated,
+      "普通窗口解除吸附必须保持 animated 滑入体验"
+    )
+    precondition(
+      EdgeDockWindowCompatibility.restoreMotion(bundleID: nil) == .animated,
+      "未知 bundle 解除吸附必须保持普通窗口策略"
+    )
+
     var jumpCount = 0
     var animatedCount = 0
     EdgeDockWindowCompatibility.performPeek(

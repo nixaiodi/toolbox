@@ -16,6 +16,11 @@ enum EdgeDockHideMotion {
   case directVisual
 }
 
+enum EdgeDockRestoreMotion {
+  case animated
+  case jump
+}
+
 enum EdgeDockWindowCompatibility {
 
   /// 小米互联镜像窗口的 bundle ID，用于隐藏/peek 策略分支。
@@ -57,6 +62,19 @@ enum EdgeDockWindowCompatibility {
     case .animated:
       animated()
     }
+  }
+
+  /// 解除吸附（restore）的运动策略。
+  ///
+  /// 小米互联镜像窗口解除吸附必须单次 jump：不写尺寸、不写屏幕外动画起点、
+  /// 不做 60fps 滑入动画。2026-08-21 实机日志证明：对可见状态的镜像窗口
+  /// 连续写入 AXSize/AXPosition（动画起点 + 60fps 滑入 ≈ 24 次写）会触发
+  /// 可见区保护争抢，每次 AX 调用阻塞 1~2 秒，解除吸附全程卡死主线程
+  /// 7.5 秒并导致系统级输入停顿、事件 tap 被系统禁用。
+  ///
+  /// 与 peek 同理：必须从源头避免连续写入，而不是加长重试。
+  static func restoreMotion(bundleID: String?) -> EdgeDockRestoreMotion {
+    return bundleID == xiaomiBundleID ? .jump : .animated
   }
 
   /// 让已失效的 generation 明显大于当前正常计数，

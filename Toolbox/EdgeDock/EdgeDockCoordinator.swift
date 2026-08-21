@@ -1269,6 +1269,7 @@ class EdgeDockCoordinator {
 
   func performUndock(key: String, animated: Bool = true) {
     assertOnMainThread()
+    let undockStart = CFAbsoluteTimeGetCurrent()
     guard let session = sessions[key] else {
       Logger.warning("performUndock: no session for key=\(key)", module: "EdgeDock")
       return
@@ -1308,7 +1309,8 @@ class EdgeDockCoordinator {
     updateOverlayForEdge(session.edge, animated: false)
     savePersistence()
     NSRunningApplication(processIdentifier: session.pid)?.activate()
-    Logger.info("Undocked: \(session.appName) (\(session.windowID))", module: "EdgeDock")
+    let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - undockStart) * 1000)
+    Logger.info("Undocked: \(session.appName) (\(session.windowID)) 耗时\(elapsedMs)ms", module: "EdgeDock")
   }
 
   private func restoreWindowToVisible(session: EdgeDockSession, animated: Bool = true) {
@@ -1318,13 +1320,7 @@ class EdgeDockCoordinator {
     hideSettleWork.removeValue(forKey: session.windowID)
     hideSettleGeneration[session.windowID] = (hideSettleGeneration[session.windowID] ?? 0) &+ 1
 
-    // 1. Restore alpha
-    showWindow(axElement: session.axElement, windowID: session.windowID)
-
-    // 2. Restore size
-    setAXSize(session.axElement, size: session.savedFrame.size)
-
-    // 3. Determine restore target:
+    // Determine restore target:
     //    - Prefer preDockFrame (position before drag) if available
     //    - Otherwise center the window on the associated screen
     let targetFrame: NSRect
@@ -1343,7 +1339,7 @@ class EdgeDockCoordinator {
       Logger.debug("Restoring to screen center: \(targetFrame)", module: "EdgeDock")
     }
 
-    // 4. Clamp target position to visible screen area
+    // Clamp target position to visible screen area
     let restoreScreen = screenForSession(session)
     let vf = restoreScreen.visibleFrame
     let w = targetFrame.width
@@ -1352,8 +1348,26 @@ class EdgeDockCoordinator {
     let clampedY = max(vf.minY, min(targetFrame.origin.y, vf.maxY - h))
     let clampedFrame = NSRect(x: clampedX, y: clampedY, width: w, height: h)
 
-    // 5. Position window
+    // Position window
     let axTarget = nsscreenToAXPosition(clampedFrame.origin, windowSize: clampedFrame.size)
+
+    // 小米互联红线（restoreMotion == .jump）：解除吸附必须单次写最终坐标。
+    // 禁止写尺寸、禁止写屏幕外动画起点、禁止 60fps 滑入——对可见状态的
+    // 镜像窗口连续 AX 写入会触发可见区保护争抢，每次调用阻塞 1~2 秒
+    // （2026-08-21 实机日志：解除吸附卡死主线程 7.5 秒）。
+    if EdgeDockWindowCompatibility.restoreMotion(bundleID: session.bundleID) == .jump {
+      setAXPosition(session.axElement, position: axTarget)
+      showWindow(axElement: session.axElement, windowID: session.windowID)
+      AXUIElementPerformAction(session.axElement, kAXRaiseAction as CFString)
+      Logger.info("Restoring \(session.appName) jump → \(axTarget)", module: "EdgeDock")
+      return
+    }
+
+    // 1. Restore alpha
+    showWindow(axElement: session.axElement, windowID: session.windowID)
+
+    // 2. Restore size
+    setAXSize(session.axElement, size: session.savedFrame.size)
 
     if animated {
       let startX = slideStartX(edge: session.edge, windowWidth: session.savedFrame.width, screen: restoreScreen)
@@ -1477,27 +1491,29 @@ class EdgeDockCoordinator {
     Logger.debug("Peek: \(session.appName) x: \(startX) → \(peekX) screen=\(screen.localizedName)", module: "EdgeDock")
   }
 
-  private func unpeekWindow() {
+  private func unpeekWindow(hideBack: Bool = true) {
     assertOnMainThread()
     guard let key = peekedSessionID, let session = sessions[key] else { return }
-    
+
     // Don't unpeek if session is locked
     guard !session.isLocked else { return }
-    
+
     cancelPeekAnimation()
     session.isPeeking = false
 
     let screen = screenForSession(session)
     let axSavedPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
 
-    // Use hideWindow() directly — same proven 3-step strategy as initial dock.
-    hideWindow(axElement: session.axElement, windowID: session.windowID,
-               edge: session.edge, windowWidth: session.savedFrame.width,
-               axY: axSavedPos.y, screen: screen, bundleID: session.bundleID)
+    if hideBack {
+      // Use hideWindow() directly — same proven 3-step strategy as initial dock.
+      hideWindow(axElement: session.axElement, windowID: session.windowID,
+                 edge: session.edge, windowWidth: session.savedFrame.width,
+                 axY: axSavedPos.y, screen: screen, bundleID: session.bundleID)
+    }
 
     peekedSessionID = nil
 
-    Logger.debug("Unpeek: \(session.appName) → hideWindow edge=\(session.edge) screen=\(screen.localizedName)", module: "EdgeDock")
+    Logger.debug("Unpeek: \(session.appName) → hideBack=\(hideBack) edge=\(session.edge) screen=\(screen.localizedName)", module: "EdgeDock")
   }
 
   private func cancelPeekAnimation() {
@@ -1666,7 +1682,14 @@ class EdgeDockCoordinator {
       performUndock(key: key)
     } else {
       Logger.info("Line clicked: \(entry.appName) key=\(key)", module: "EdgeDock")
-      unpeekWindow()
+      // 解除吸附时跳过「先隐藏回边缘」的中间步骤：restore 阶段马上会写最终
+      // 坐标，中间隐藏是纯多余的 AX 写入，且对可见状态的镜像窗口会触发
+      // 可见区保护争抢（每次调用阻塞 1~2 秒）。
+      if peekedSessionID == key {
+        unpeekWindow(hideBack: false)
+      } else {
+        unpeekWindow()  // 其他会话处于 peek 时保持原有隐藏回退行为
+      }
       performUndock(key: key)
     }
   }

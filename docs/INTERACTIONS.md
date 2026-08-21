@@ -21,7 +21,7 @@
 
 **退出**：见第 2/3 节的解除方式。
 
-**小米互联红线**：`com.xiaomi.hyperConnect` 窗口 peek 必须单次 jump、隐藏必须 directVisual（`EdgeDockWindowCompatibility.swift`，构建门禁保护，任何改动不得绕过）。
+**小米互联红线**：`com.xiaomi.hyperConnect` 窗口 peek 必须单次 jump、隐藏必须 directVisual、解除吸附必须单次 jump 到最终坐标（禁止尺寸写入与滑入动画）（`EdgeDockWindowCompatibility.swift`，构建门禁保护，任何改动不得绕过）。
 
 ---
 

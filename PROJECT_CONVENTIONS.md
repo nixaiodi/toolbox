@@ -29,7 +29,9 @@
 - **极低能耗/性能是工具核心初衷**：任何改动不得显著抬高性能或能耗基线；优化应"只降不升"。
 - **改动隔离**：优化/修复某模块时，只动该模块及其直接 UI，严禁波及其他模块功能。
 - **小米互联兼容策略是红线**（2026-08 多次踩坑）：`com.xiaomi.hyperConnect` 窗口的
-  peek 必须单次 jump（禁止 60fps AX 动画）、隐藏必须 directVisual（禁止 deepX），
+  peek 必须单次 jump（禁止 60fps AX 动画）、隐藏必须 directVisual（禁止 deepX）、
+  **解除吸附必须单次 jump 到最终坐标（禁止尺寸写入、禁止屏幕外动画起点、禁止滑入动画，
+  否则触发可见区保护争抢导致主线程卡死数秒——2026-08-21 实机复现）**，
   由 `EdgeDockWindowCompatibility.swift` 统一管理，任何优化不得绕过该策略，
   有回归测试 `Tests/EdgeDockWindowCompatibilityTests.swift` 保护，构建时自动校验。
 
