@@ -101,6 +101,8 @@ class EdgeDockCoordinator {
   private var lockedDragSessionID: String? // Session being dragged while locked
   private var lockedDragInitialEdgeX: CGFloat = 0 // Edge X position at drag start
   private var appTerminationObserver: NSObjectProtocol?
+  private var screenChangeObserver: NSObjectProtocol?
+  private var lastReconcileTime: Date = .distantPast
 
   // MARK: - Auto-Hide Timer (2s)
   private var autoHideTimer: Timer?
@@ -149,6 +151,16 @@ class EdgeDockCoordinator {
       self?.handleAppTerminated(pid: app.processIdentifier)
     }
 
+    // 监听显示器热插拔：外接/拔掉显示器时迁移吸附窗口到正确屏幕
+    screenChangeObserver = NotificationCenter.default.addObserver(
+      forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      // 延迟 300ms 等 AppKit 完成窗口重排
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+        self?.reconcileScreens()
+      }
+    }
+
     Logger.info("EdgeDock coordinator installed (v2.1, recovered \(sessions.count) sessions)", module: "EdgeDock")
   }
 
@@ -187,6 +199,10 @@ class EdgeDockCoordinator {
     if let observer = appTerminationObserver {
       NSWorkspace.shared.notificationCenter.removeObserver(observer)
       appTerminationObserver = nil
+    }
+    if let observer = screenChangeObserver {
+      NotificationCenter.default.removeObserver(observer)
+      screenChangeObserver = nil
     }
 
     // 移除 NSEvent Monitor
@@ -254,9 +270,9 @@ class EdgeDockCoordinator {
     sessions.removeAll()
     UserDefaults.standard.removeObject(forKey: persistenceKey)
 
-    // 更新 overlay
+    // 更新 overlay（静默：全部恢复，不播放 dock 动画）
     let edges = Set(snappedSessions.map { $0.edge })
-    for edge in edges { updateOverlayForEdge(edge) }
+    for edge in edges { updateOverlayForEdge(edge, animated: false) }
 
     Logger.info("Restored \(snappedSessions.count) docked windows", module: "EdgeDock")
   }
@@ -337,7 +353,7 @@ class EdgeDockCoordinator {
     stopAutoHideTimer()
 
     peekWindow(key: key)
-    updateOverlayForEdge(session.edge)
+    updateOverlayForEdge(session.edge, animated: false)
     Logger.info("Peeked and locked docked window from MC: \(session.appName)", module: "EdgeDock")
   }
 
@@ -505,28 +521,27 @@ class EdgeDockCoordinator {
   private func handleMouseDragged(cgLocation: CGPoint) {
     guard isDragging, let identified = draggedWindow, let initialPos = initialWindowPosition else { return }
     
-    // Drag-to-unlock: check if locked window moved far enough from edge
+    // Drag-to-unlock: check if locked window moved far enough from edge.
+    // 双判定：鼠标实时距离（主，不依赖 CGWindowList 缓存）+ 窗口位置距离（兜底）。
+    // 任一超过 unlockDistance 立即解锁，保证拖走窗口时响应迅速、无视觉残留。
     if let sessionID = lockedDragSessionID, let session = sessions[sessionID] {
+      let mouseDist = edgeDistance(
+        for: NSEvent.mouseLocation, edge: session.edge, screenID: session.screenID
+      )
+      var windowDist: CGFloat = 0
       if let currentBounds = getCGWindowBounds(windowID: identified.windowID) {
-        let distFromEdge: CGFloat
-        if session.edge == "left" {
-          let screenMinX = NSScreen.screens.first(where: { $0.localizedName == session.screenID })?.frame.minX ?? 0
-          distFromEdge = currentBounds.origin.x - screenMinX
-        } else {
-          let screenMaxX = NSScreen.screens.first(where: { $0.localizedName == session.screenID })?.frame.maxX ?? 0
-          distFromEdge = screenMaxX - (currentBounds.origin.x + currentBounds.width)
-        }
-        if distFromEdge > Self.unlockDistance {
-          Logger.info("Drag-to-unlock: \(session.appName) moved \(distFromEdge)px from edge", module: "EdgeDock")
-          // Clean up lock state directly (skip unlockSession's hide animation)
-          session.isLocked = false
-          session.isPeeking = false
-          lockedSessionIDs.remove(sessionID)
-          lockOrder.removeAll { $0 == sessionID }
-          if targetSessionID == sessionID { targetSessionID = nil }
-          performUndock(key: sessionID, animated: false)
-          resetDragState()
-        }
+        windowDist = edgeDistance(
+          forBounds: currentBounds, edge: session.edge, screenID: session.screenID
+        )
+      }
+      let distFromEdge = max(mouseDist, windowDist)
+      if distFromEdge > Self.unlockDistance {
+        Logger.info(
+          "Drag-to-unlock: \(session.appName) moved \(distFromEdge)px from edge (mouse=\(mouseDist) window=\(windowDist))",
+          module: "EdgeDock"
+        )
+        performDragUnlock(key: sessionID)
+        resetDragState()
       }
       return
     }
@@ -542,8 +557,29 @@ class EdgeDockCoordinator {
 
   private func handleMouseUp(cgLocation: CGPoint) {
     defer { resetDragState(hideIndicator: false) }
+
+    // 锁定窗口拖拽松手兜底：拖拽过程中若未触发解锁（如拖离距离未超阈值），
+    // 松手时按鼠标实时位置再判定一次，保证锁定/解锁状态与窗口位置一致，
+    // 避免 overlay（锁定线条/磨砂条）在窗口离开边缘后仍然残留。
+    if let sessionID = lockedDragSessionID, let session = sessions[sessionID] {
+      let mouseDist = edgeDistance(
+        for: NSEvent.mouseLocation, edge: session.edge, screenID: session.screenID
+      )
+      if mouseDist > Self.unlockDistance {
+        Logger.info(
+          "Drag-to-unlock (mouse up fallback): \(session.appName) \(mouseDist)px from edge",
+          module: "EdgeDock"
+        )
+        performDragUnlock(key: sessionID)
+      } else {
+        Logger.debug(
+          "Locked drag ended near edge (\(mouseDist)px), keeping locked", module: "EdgeDock"
+        )
+      }
+      return
+    }
+
     guard isDragging, hasWindowMoved else { return }
-    guard lockedDragSessionID == nil else { return }
 
     // 优先使用轮询期间记录的吸附就绪状态（evaluateDragState 每 30ms 更新），
     // 未就绪时以鼠标抬起位置实时计算兜底，避免临界区抖动导致漏吸附。
@@ -656,7 +692,7 @@ class EdgeDockCoordinator {
     // which would re-peek the window via handleLineHover → peekWindow.
     DispatchQueue.main.async { [weak self] in
       guard let self = self else { return }
-      self.updateOverlayForEdge(session.edge)
+      self.updateOverlayForEdge(session.edge, animated: false)
       
       // Start auto-hide timer if no other sessions are locked
       if self.lockedSessionIDs.isEmpty {
@@ -682,8 +718,123 @@ class EdgeDockCoordinator {
       Logger.info("Session cleaned up (app terminated): \(session.appName)", module: "EdgeDock")
     }
 
-    for edge in affectedEdges { updateOverlayForEdge(edge) }
+    for edge in affectedEdges { updateOverlayForEdge(edge, animated: false) }
     savePersistence()
+  }
+
+  // MARK: - Screen Hot-Plug Reconciliation
+
+  /// 显示器热插拔后重新对齐所有吸附窗口和 overlay。
+  ///
+  /// 规则：只有整个桌面布局的最外侧边缘可以吸附。
+  /// - 左边缘吸附 → 迁移到 globalMinX 对应的屏幕
+  /// - 右边缘吸附 → 迁移到 globalMaxX 对应的屏幕
+  /// 原屏幕仍存在时只更新坐标（frame 可能变化）；不存在时迁移到新屏幕。
+  private func reconcileScreens() {
+    assertOnMainThread()
+    // macOS 热插拔会连续发多次通知，1 秒内只处理一次
+    let now = Date()
+    guard now.timeIntervalSince(lastReconcileTime) > 1.0 else { return }
+    lastReconcileTime = now
+
+    guard !settingsService.isPaused, settingsService.enableEdgeDock else { return }
+
+    let currentScreens = NSScreen.screens
+    guard !currentScreens.isEmpty else { return }
+
+    // 计算当前桌面布局的最外侧边缘
+    let globalMinX = currentScreens.map { $0.frame.minX }.min()!
+    let globalMaxX = currentScreens.map { $0.frame.maxX }.max()!
+
+    // 最左侧屏幕（左边缘吸附的目标）和最右侧屏幕（右边缘吸附的目标）
+    // 注意：max(by:) 的闭包返回 true 时 $0 排在 $1 后面，所以要反过来写
+    let leftmostScreen = currentScreens.min { $0.frame.minX < $1.frame.minX }!
+    let rightmostScreen = currentScreens.max { $0.frame.maxX < $1.frame.maxX }!
+
+    let currentScreenIDs = Set(currentScreens.map { $0.localizedName })
+
+    var migratedCount = 0
+    var updatedCount = 0
+
+    for (key, session) in sessions {
+      guard session.isSnapped else { continue }
+
+      // 解除锁定状态（迁移时不保持锁定）
+      if session.isLocked {
+        session.isLocked = false
+        lockedSessionIDs.remove(key)
+        lockOrder.removeAll { $0 == key }
+        if peekedSessionID == key { peekedSessionID = nil }
+        if targetSessionID == key { targetSessionID = nil }
+        session.isPeeking = false
+        cancelPeekAnimation()
+      }
+
+      // 取消该窗口的隐藏 settle（避免旧回调干扰新位置）
+      cancelHideSettle(windowID: session.windowID)
+
+      // 判断目标屏幕
+      let targetScreen: NSScreen
+      let screenStillExists = currentScreenIDs.contains(session.screenID)
+
+      if screenStillExists {
+        // 原屏幕仍存在：检查该边缘是否仍是最外侧
+        let existingScreen = currentScreens.first { $0.localizedName == session.screenID }!
+        let isStillOutermost: Bool
+        if session.edge == "left" {
+          isStillOutermost = abs(existingScreen.frame.minX - globalMinX) < 5
+        } else {
+          isStillOutermost = abs(existingScreen.frame.maxX - globalMaxX) < 5
+        }
+
+        if isStillOutermost {
+          // 原屏幕仍在最外侧：只需更新坐标（分辨率/DPI 可能变了）
+          targetScreen = existingScreen
+          updatedCount += 1
+        } else {
+          // 原屏幕不再是最外侧：迁移到新的最外侧屏幕
+          targetScreen = (session.edge == "left") ? leftmostScreen : rightmostScreen
+          migratedCount += 1
+        }
+      } else {
+        // 原屏幕不存在：迁移到对应边缘的最外侧屏幕
+        targetScreen = (session.edge == "left") ? leftmostScreen : rightmostScreen
+        migratedCount += 1
+      }
+
+      // 更新 session 的 screenID
+      session.screenID = targetScreen.localizedName
+
+      // Clamp savedFrame 的 Y 坐标到新屏幕的 visibleFrame
+      let vf = targetScreen.visibleFrame
+      let clampedY = max(vf.minY, min(session.savedFrame.origin.y, vf.maxY - session.savedFrame.height))
+      session.savedFrame.origin.y = clampedY
+
+      // 重新隐藏到新屏幕的边缘
+      let axPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
+      hideWindow(
+        axElement: session.axElement, windowID: session.windowID,
+        edge: session.edge, windowWidth: session.savedFrame.width,
+        axY: axPos.y, screen: targetScreen, bundleID: session.bundleID
+      )
+    }
+
+    // 隐藏所有 overlay，用当前屏幕重新定位
+    leftOverlay?.hideOverlay()
+    rightOverlay?.hideOverlay()
+
+    // 重建有吸附窗口的边缘 overlay（静默：屏幕迁移不播放 dock 动画）
+    let edges = Set(sessions.values.filter { $0.isSnapped }.map { $0.edge })
+    for edge in edges { updateOverlayForEdge(edge, animated: false) }
+
+    savePersistence()
+
+    if migratedCount > 0 || updatedCount > 0 {
+      Logger.info(
+        "Screen reconcile: migrated=\(migratedCount) updated=\(updatedCount) screens=\(currentScreens.map { $0.localizedName })",
+        module: "EdgeDock"
+      )
+    }
   }
 
   // MARK: - Polling
@@ -1060,6 +1211,56 @@ class EdgeDockCoordinator {
 
   // MARK: - Perform Undock
 
+  /// 拖拽解锁：用户把已锁定窗口拖离边缘时调用。
+  ///
+  /// 与 performUndock 的区别：
+  /// - 窗口保持用户拖到的当前位置（不 restore、不瞬移回 preDockFrame），
+  ///   用户拖到哪，窗口就停在哪，只是解除锁定 + 吸附状态。
+  /// - 静默清理所有 EdgeDock 视觉（锁定线条/锁图标/peek 边框），
+  ///   overlay 走静默更新路径，不重播 dock 完成动画（黑色磨砂条）。
+  private func performDragUnlock(key: String) {
+    assertOnMainThread()
+    guard let session = sessions[key] else { return }
+
+    // 确保窗口可见（锁定窗口本应可见；此处幂等，防御异常状态）
+    showWindow(axElement: session.axElement, windowID: session.windowID)
+
+    // 清理锁定 + peek 状态（含 peekedSessionID，避免状态泄漏）
+    session.isLocked = false
+    session.isPeeking = false
+    lockedSessionIDs.remove(key)
+    lockOrder.removeAll { $0 == key }
+    if targetSessionID == key { targetSessionID = nil }
+    if peekedSessionID == key { peekedSessionID = nil }
+
+    // 取消进行中的动画与隐藏 settle，避免旧回调把窗口拉回屏外
+    cancelPeekAnimation()
+    cancelHideSettle(windowID: session.windowID)
+
+    // 恢复 line 颜色（若 lineStrip 仍显示锁定样式，先还原再移除）
+    overlay(for: session.edge)?.setLineLocked(false, for: session.windowID)
+
+    session.unsnap()
+    sessions.removeValue(forKey: key)
+    updateOverlayForEdge(session.edge, animated: false)
+    savePersistence()
+    Logger.info("Drag-unlocked: \(session.appName) (\(session.windowID))", module: "EdgeDock")
+  }
+
+  /// 点到所在屏幕边缘的水平距离（AppKit 坐标；CG 坐标 X 轴与 AppKit 一致，可直接复用）。
+  private func edgeDistance(for point: NSPoint, edge: String, screenID: String) -> CGFloat {
+    guard let screen = NSScreen.screens.first(where: { $0.localizedName == screenID }) else { return 0 }
+    return (edge == "left") ? (point.x - screen.frame.minX) : (screen.frame.maxX - point.x)
+  }
+
+  /// 窗口 bounds（CG 坐标）到所在屏幕边缘的水平距离。
+  private func edgeDistance(forBounds bounds: CGRect, edge: String, screenID: String) -> CGFloat {
+    guard let screen = NSScreen.screens.first(where: { $0.localizedName == screenID }) else { return 0 }
+    return (edge == "left")
+      ? (bounds.origin.x - screen.frame.minX)
+      : (screen.frame.maxX - (bounds.origin.x + bounds.width))
+  }
+
   func performUndock(key: String, animated: Bool = true) {
     assertOnMainThread()
     guard let session = sessions[key] else {
@@ -1098,7 +1299,7 @@ class EdgeDockCoordinator {
     
     restoreWindowToVisible(session: session, animated: animated)
     sessions.removeValue(forKey: key)
-    updateOverlayForEdge(session.edge)
+    updateOverlayForEdge(session.edge, animated: false)
     savePersistence()
     NSRunningApplication(processIdentifier: session.pid)?.activate()
     Logger.info("Undocked: \(session.appName) (\(session.windowID))", module: "EdgeDock")
@@ -1318,12 +1519,17 @@ class EdgeDockCoordinator {
     return (edge == "left") ? leftOverlay : rightOverlay
   }
 
-  func updateOverlayForEdge(_ edge: String) {
+  /// 更新指定边缘的 overlay。
+  ///
+  /// - Parameter animated: 是否播放 dock 完成动画（白色线条 → 黑色磨砂条）。
+  ///   仅 performDock（新窗口吸附）时应为 true；解除/迁移/恢复等场景传 false，
+  ///   避免用户拖走窗口时磨砂条动画凭空重播。
+  func updateOverlayForEdge(_ edge: String, animated: Bool = true) {
     assertOnMainThread()
     guard let ov = overlay(for: edge) else { return }
     let edgeSessions = sessions.values.filter { $0.edge == edge && $0.isSnapped }
 
-    Logger.debug("updateOverlayForEdge(\(edge)): \(edgeSessions.count) snapped sessions, mode=\(ov.currentMode)", module: "EdgeDock")
+    Logger.debug("updateOverlayForEdge(\(edge)): \(edgeSessions.count) snapped sessions, mode=\(ov.currentMode), animated=\(animated)", module: "EdgeDock")
 
     if edgeSessions.isEmpty {
       ov.hideOverlay()
@@ -1350,7 +1556,13 @@ class EdgeDockCoordinator {
 
     switch ov.currentMode {
     case .hidden, .bar:
-      ov.showDockAnimation(entries: entries, edge: edge, screen: screen)
+      if animated {
+        ov.showDockAnimation(entries: entries, edge: edge, screen: screen)
+      } else if ov.currentMode == .hidden {
+        // 静默路径：不重播 dock 完成动画；hidden 时直接显示 bar 保证可见。
+        ov.showBar(edge: edge)
+      }
+      // currentMode == .bar 且非动画：bar 是聚合指示条，无需按窗口数重建，保持现状。
     case .lineStrip:
       ov.showLineStrip(entries: entries, edge: edge, screen: screen)
     }
@@ -1539,7 +1751,7 @@ class EdgeDockCoordinator {
     }
 
     let edges = Set(sessions.values.filter { $0.isSnapped }.map { $0.edge })
-    for edge in edges { updateOverlayForEdge(edge) }
+    for edge in edges { updateOverlayForEdge(edge, animated: false) }
   }
 
   // MARK: - AX Utilities

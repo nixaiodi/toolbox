@@ -1,14 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/Property-List-1.0.dtd">
-<!--
-  Info.plist — 工具箱
-
-  版本命名规则：
-    CFBundleShortVersionString = 主版本号（如 1.1.6）
-    CFBundleVersion            = mmddhhmm（月日时分，如 08121525 = 8月12日15:25）
-
-  每次发版时同时更新这两个字段。
--->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
@@ -28,7 +19,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>1.1.6</string>
 	<key>CFBundleVersion</key>
-	<string>08121525</string>
+	<string>08181735</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSUIElement</key>

@@ -47,10 +47,10 @@ class EdgeDockSession {
   let windowTitle: String
 
   // Snap state
-  let savedFrame: NSRect          // AppKit coords at snap time
+  var savedFrame: NSRect          // AppKit coords at snap time (var: screen reconcile updates Y)
   let preDockFrame: NSRect?       // Window position before drag (for restore)
   let edge: String                // "left" or "right"
-  let screenID: String            // NSScreen.localizedName
+  var screenID: String            // NSScreen.localizedName (var: screen reconcile updates)
   let screenInfo: ScreenInfo
   let colorIndex: Int
 
