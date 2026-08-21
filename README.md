@@ -121,7 +121,7 @@ TOOLBOX_SIGNING_IDENTITY="Your Certificate Name" ./build.sh
 
 版本号遵循以下规则：
 
-- `CFBundleShortVersionString`：主版本号，例如 `1.1.2`
-- `CFBundleVersion`：`mmddhh`，例如 `080316` 表示 8 月 3 日 16 时
+- `CFBundleShortVersionString`：主版本号，例如 `1.1.6`——**仅经作者明确同意后修改**
+- `CFBundleVersion`：打包时间戳，月日时分（`mmddhhmm`），例如 `08211634` 表示 8 月 21 日 16 时 34 分
 
-发版前请在 `Toolbox/Info.plist` 中同步更新这两个字段。
+`CFBundleVersion` 由 `build.sh` 在每次打包时自动生成，无需手动更新；源码中的该字段仅为占位。

@@ -61,6 +61,19 @@ mkdir -p "$APP_BUNDLE/Contents/Resources"
 # Copy Info.plist
 cp "$SRC_DIR/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 
+# ============================================================
+# 版本号硬性规则（李工 2026-08-21 明确，构建脚本机械强制）：
+#   1. CFBundleShortVersionString（主版本号，当前 1.1.6）未经李工明确允许，
+#      任何人都不得修改——本脚本永不改写该字段。
+#   2. CFBundleVersion（括号中的时间戳）= 月日时分 (mmddhhmm)，
+#      每次打包由本脚本自动盖为当前时间，例如 08211634 = 8月21日16时34分。
+# 只盖打包产物内的副本，不回写源 Info.plist，避免构建造成 git 噪音；
+# 源文件中的 CFBundleVersion 仅为占位，以产物内的盖章为准。
+# ============================================================
+BUILD_STAMP="$(date +%m%d%H%M)"
+plutil -replace CFBundleVersion -string "$BUILD_STAMP" "$APP_BUNDLE/Contents/Info.plist"
+echo "Build stamp: ${BUILD_STAMP}（主版本号保持 $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_BUNDLE/Contents/Info.plist" 2>/dev/null || echo '未知') 不变）"
+
 # Copy AppIcon
 ICON_SRC="$SRC_DIR/Resources/AppIcon.icns"
 if [[ -f "$ICON_SRC" ]]; then
