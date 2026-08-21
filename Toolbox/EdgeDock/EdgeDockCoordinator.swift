@@ -1763,14 +1763,22 @@ class EdgeDockCoordinator {
   private func recoverPersistedSessions() {
     assertOnMainThread()
     guard let data = UserDefaults.standard.data(forKey: persistenceKey),
-          let entries = try? JSONDecoder().decode([PersistedSession].self, from: data) else { return }
+          let entries = try? JSONDecoder().decode([PersistedSession].self, from: data),
+          !entries.isEmpty else { return }
+
+    var survivingEntries: [PersistedSession] = []
 
     for entry in entries {
-      guard NSRunningApplication(processIdentifier: entry.pid) != nil else { continue }
-      let axApp = AXUIElementCreateApplication(entry.pid)
-      var ref: AnyObject?
-      guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &ref) == .success,
-            let axWindows = ref as? [AXUIElement], !axWindows.isEmpty else { continue }
+      // P0-7 红线修复：必须按持久化的 windowID 在目标进程的 AX 窗口列表中
+      // 精确匹配。应用重启后窗口顺序不可预测，绝不允许拿 axWindows[0] 顶替——
+      // 那会把无关窗口扔出屏幕并透明化（"窗口凭空消失"级事故）。
+      // 匹配不到（原窗口已关闭）则放弃该条目，绝不隐藏任何无关窗口。
+      guard NSRunningApplication(processIdentifier: entry.pid) != nil,
+            let axWindow = matchAXWindow(pid: entry.pid, windowID: entry.windowID) else {
+        Logger.info("Recovery skipped (window gone): \(entry.appName) WID=\(entry.windowID)", module: "EdgeDock")
+        continue
+      }
+      survivingEntries.append(entry)
 
       let savedFrame = NSRect(x: entry.savedFrameX, y: entry.savedFrameY,
                               width: entry.savedFrameW, height: entry.savedFrameH)
@@ -1780,7 +1788,7 @@ class EdgeDockCoordinator {
                                   isPrimary: screen == NSScreen.screens.first)
 
       let session = EdgeDockSession(
-        pid: entry.pid, windowID: entry.windowID, axElement: axWindows[0],
+        pid: entry.pid, windowID: entry.windowID, axElement: axWindow,
         bundleID: entry.bundleID, appName: entry.appName, windowTitle: entry.windowTitle,
         savedFrame: savedFrame, preDockFrame: nil,
         edge: entry.edge, screenID: entry.screenID,
@@ -1790,15 +1798,42 @@ class EdgeDockCoordinator {
 
       // Re-hide using SideBar approach
       let axPos = nsscreenToAXPosition(savedFrame.origin, windowSize: savedFrame.size)
-      hideWindow(axElement: axWindows[0], windowID: entry.windowID,
+      hideWindow(axElement: axWindow, windowID: entry.windowID,
                  edge: entry.edge, windowWidth: savedFrame.width, axY: axPos.y, screen: screen,
                  bundleID: entry.bundleID)
       session.snap()
       Logger.info("Recovered: \(entry.appName) → \(entry.edge) edge", module: "EdgeDock")
     }
 
+    // 持久化只保留成功恢复的条目：已关闭窗口的陈旧记录不再残留，
+    // 避免无效条目无限累积。
+    if survivingEntries.count != entries.count {
+      if survivingEntries.isEmpty {
+        UserDefaults.standard.removeObject(forKey: persistenceKey)
+      } else if let data = try? JSONEncoder().encode(survivingEntries) {
+        UserDefaults.standard.set(data, forKey: persistenceKey)
+      }
+      Logger.info("Persistence pruned: \(entries.count - survivingEntries.count) stale entr\(entries.count - survivingEntries.count == 1 ? "y" : "ies") removed", module: "EdgeDock")
+    }
+
     let edges = Set(sessions.values.filter { $0.isSnapped }.map { $0.edge })
     for edge in edges { updateOverlayForEdge(edge, animated: false) }
+  }
+
+  /// 在目标进程的 AX 窗口列表中按 CGWindowID 精确查找窗口（P0-7）。
+  /// 找不到返回 nil，调用方必须放弃恢复而不是拿别的窗口顶替。
+  private func matchAXWindow(pid: pid_t, windowID: CGWindowID) -> AXUIElement? {
+    let axApp = AXUIElementCreateApplication(pid)
+    var ref: AnyObject?
+    guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &ref) == .success,
+          let axWindows = ref as? [AXUIElement] else { return nil }
+    for axWin in axWindows {
+      var cgID: CGWindowID = 0
+      if _AXUIElementGetWindow(axWin, &cgID) == .success, cgID == windowID {
+        return axWin
+      }
+    }
+    return nil
   }
 
   // MARK: - AX Utilities
