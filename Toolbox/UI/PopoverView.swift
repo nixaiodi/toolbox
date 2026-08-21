@@ -140,7 +140,7 @@ struct PopoverView: View {
       HStack {
         Button(action: {
           NSApp.activate(ignoringOtherApps: true)
-          let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.4"
+          let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "未知版本"
           NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "工具箱",
             .applicationVersion: version,

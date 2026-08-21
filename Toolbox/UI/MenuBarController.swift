@@ -53,7 +53,7 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
   /// 显示关于面板
   func showAboutPanel() {
     NSApp.activate(ignoringOtherApps: true)
-    let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.4"
+    let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "未知版本"
     NSApp.orderFrontStandardAboutPanel(
       options: [
             .applicationName: "工具箱",
