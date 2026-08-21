@@ -1355,11 +1355,29 @@ class EdgeDockCoordinator {
     // 禁止写尺寸、禁止写屏幕外动画起点、禁止 60fps 滑入——对可见状态的
     // 镜像窗口连续 AX 写入会触发可见区保护争抢，每次调用阻塞 1~2 秒
     // （2026-08-21 实机日志：解除吸附卡死主线程 7.5 秒）。
+    //
+    // 且 AX 写入必须在后台队列执行：镜像 App 主线程拥塞时单次 AX 调用
+    // 也可能阻塞 1~2 秒，同步调用会冻结主线程与事件 tap，造成系统级
+    // 输入停顿。后台执行 = 无论目标 App 多慢，UI 与全系统输入都不受影响。
     if EdgeDockWindowCompatibility.restoreMotion(bundleID: session.bundleID) == .jump {
-      setAXPosition(session.axElement, position: axTarget)
-      showWindow(axElement: session.axElement, windowID: session.windowID)
-      AXUIElementPerformAction(session.axElement, kAXRaiseAction as CFString)
-      Logger.info("Restoring \(session.appName) jump → \(axTarget)", module: "EdgeDock")
+      let element = session.axElement
+      let windowID = session.windowID
+      let target = axTarget
+      DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+        guard let self = self else { return }
+        let t0 = CFAbsoluteTimeGetCurrent()
+        self.setAXPosition(element, position: target)
+        let t1 = CFAbsoluteTimeGetCurrent()
+        self.showWindow(axElement: element, windowID: windowID)
+        let t2 = CFAbsoluteTimeGetCurrent()
+        AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+        let t3 = CFAbsoluteTimeGetCurrent()
+        Logger.info(
+          "Jump restore: pos=\(Int((t1 - t0) * 1000))ms alpha=\(Int((t2 - t1) * 1000))ms raise=\(Int((t3 - t2) * 1000))ms",
+          module: "EdgeDock"
+        )
+      }
+      Logger.info("Restoring \(session.appName) jump(async) → \(axTarget)", module: "EdgeDock")
       return
     }
 
