@@ -76,6 +76,7 @@ enum Logger {
   /// 标记一次新启动，在日志中写入分隔线
   static func markSessionStart() {
     guard let url = logFileURL else { return }
+    ensureLogDirectory()
     rotateIfNeeded()
     logQueue.sync {
       let separator = """
@@ -126,12 +127,24 @@ enum Logger {
       let line = "\(timestamp) | \(level.pad(to: 5)) | \(module.pad(to: 16)) | \(message)\n"
       if let data = line.data(using: .utf8) {
         if !FileManager.default.fileExists(atPath: url.path) {
+          ensureLogDirectory()
           try? data.write(to: url, options: .atomic)
         } else {
           appendData(data, to: url)
         }
       }
     }
+  }
+
+  /// 确保日志目录存在。目录可能被系统清理工具整目录删除；删除后所有
+  /// `try?` 写入都会静默失败，诊断将完全失去依据，所以写前必须自愈。
+  private static func ensureLogDirectory() {
+    guard let dir = logDir else { return }
+    var isDir: ObjCBool = false
+    if FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue {
+      return
+    }
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
   }
 
   // MARK: - 日志轮转
