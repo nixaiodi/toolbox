@@ -72,6 +72,14 @@ class SettingsService: ObservableObject {
     }
   }
 
+  /// 是否接管系统原生窗口整理（macOS 15+ 原生分屏，默认 true 保持现有行为）。
+  /// 关闭后：启动不再改写系统设置；退出时把此前改写的两项还原为系统默认开启。
+  @Published var manageNativeTiling: Bool {
+    didSet {
+      UserDefaults.standard.set(manageNativeTiling, forKey: AppSettings.manageNativeTiling)
+    }
+  }
+
   // MARK: - Initialization
 
   init() {
@@ -83,5 +91,6 @@ class SettingsService: ObservableObject {
     self.arrangementHoldDuration = UserDefaults.standard.object(forKey: AppSettings.arrangementHoldDuration) as? Double ?? 0.7
     self.enableEdgeDock = UserDefaults.standard.object(forKey: AppSettings.enableEdgeDock) as? Bool ?? true
     self.enableScrollWheelFlip = UserDefaults.standard.object(forKey: AppSettings.enableScrollWheelFlip) as? Bool ?? false
+    self.manageNativeTiling = UserDefaults.standard.object(forKey: AppSettings.manageNativeTiling) as? Bool ?? true
   }
 }

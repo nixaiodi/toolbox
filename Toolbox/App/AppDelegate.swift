@@ -47,6 +47,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   private var coreEngineInitialized = false
   private var hoverWindowCancellable: AnyCancellable?
+  private var nativeTilingCancellable: AnyCancellable?
   private var isSleeping = false
 
   // Signal handling for graceful shutdown (kill command)
@@ -65,6 +66,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   private func setupSignalHandlers() {
     signal(SIGTERM) { _ in
       AppDelegate.sharedEdgeDock?.uninstall()
+      AppDelegate.restoreNativeWindowTilingIfDisabled()
       exit(0)
     }
   }
@@ -75,28 +77,50 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // 标记日志会话开始
     Logger.markSessionStart()
 
-    // 禁用 macOS 15+ 系统原生窗口吸附（避免与悬浮分屏功能冲突）
-    disableNativeWindowTiling()
-
-    // 1. 初始化 Services
+    // 1. 初始化 Services（提前：原生分屏接管决策需要读取用户设置）
     let accessibility = AccessibilityService()
     let settings = SettingsService()
     self.accessibilityService = accessibility
     self.settingsService = settings
 
-    // 2. 初始化 MenuBarController
+    // 2. 禁用 macOS 15+ 系统原生窗口吸附（仅当用户开启「接管系统原生分屏」）
+    if settings.manageNativeTiling {
+      disableNativeWindowTiling()
+    } else {
+      // 用户已关闭接管：确保系统设置处于还原状态（兜底上次强退未还原的情况）
+      DispatchQueue.global(qos: .utility).async {
+        AppDelegate.restoreNativeWindowTilingIfDisabled()
+      }
+    }
+
+    // 3. 订阅开关变化：切换时立即生效（P0-8 可逆化）
+    nativeTilingCancellable = settings.$manageNativeTiling
+      .dropFirst()
+      .removeDuplicates()
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] enabled in
+        if enabled {
+          self?.disableNativeWindowTiling()
+        } else {
+          DispatchQueue.global(qos: .utility).async {
+            AppDelegate.restoreNativeWindowTilingIfDisabled()
+          }
+        }
+      }
+
+    // 4. MenuBarController
     let menuBar = MenuBarController(
       accessibilityService: accessibility,
       settingsService: settings
     )
     self.menuBarController = menuBar
 
-    // 3. 设置权限授权后的回调
+    // 5. 设置权限授权后的回调
     accessibility.onAllPermissionsGranted = { [weak self] in
       self?.initializeCoreEngine()
     }
 
-    // 4. 检查权限，都已授权则初始化核心引擎
+    // 6. 检查权限，都已授权则初始化核心引擎
     accessibility.checkAccessibilityPermission()
     accessibility.checkScreenRecordingPermission()
     if accessibility.allPermissionsGranted {
@@ -139,6 +163,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     edgeDockCoordinator?.uninstall()
     edgeDockCoordinator = nil
     teardownCoreEngine()
+    // P0-8：用户关闭了「接管系统原生分屏」时，退出前还原系统设置
+    AppDelegate.restoreNativeWindowTilingIfDisabled()
     Logger.info("Application will terminate", module: "AppDelegate")
   }
 
@@ -283,13 +309,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   // MARK: - Native Tiling
 
+  /// 「已禁用原生窗口吸附」标记（本应用 UserDefaults）
+  private static let nativeTilingDisabledMarkerKey = "MCP_NativeTilingDisabled"
+
   /// 禁用 macOS 15+ 的系统原生窗口吸附功能，避免与悬浮分屏冲突
   private func disableNativeWindowTiling() {
     let defaults = UserDefaults.standard
 
     // 检查是否已经设置过
-    let key = "MCP_NativeTilingDisabled"
-    if defaults.bool(forKey: key) {
+    if defaults.bool(forKey: Self.nativeTilingDisabledMarkerKey) {
       Logger.debug("原生窗口吸附已在此前会话中禁用，跳过", module: "AppDelegate")
       return
     }
@@ -327,12 +355,41 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         DispatchQueue.main.async {
-          defaults.set(true, forKey: key)
+          defaults.set(true, forKey: Self.nativeTilingDisabledMarkerKey)
           Logger.info("已禁用 macOS 原生窗口吸附 (EnableStandardClickToShowDock=NO, GloballyEnabled=NO)", module: "AppDelegate")
         }
       } catch {
         Logger.warning("禁用原生窗口吸附失败: \(error)", module: "AppDelegate")
       }
     }
+  }
+
+  /// 还原系统原生窗口整理设置（P0-8 可逆化）。
+  /// 仅当用户关闭了「接管系统原生分屏」时执行：把启动时改写的两项写回系统
+  /// 默认开启，并清除禁用标记。同步执行（退出路径需要保证完成后再退）；
+  /// 幂等——重复调用只会重复写相同的值，无副作用。
+  static func restoreNativeWindowTilingIfDisabled() {
+    let defaults = UserDefaults.standard
+    // 未显式关闭接管（含键不存在）时不做任何事，保持既有行为
+    guard defaults.object(forKey: AppSettings.manageNativeTiling) as? Bool == false else { return }
+
+    for (key, label) in [("GloballyEnabled", "GloballyEnabled"),
+                         ("EnableStandardClickToShowDock", "EnableStandardClickToShowDock")] {
+      let process = Process()
+      process.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
+      process.arguments = ["write", "com.apple.WindowManager", key, "-bool", "YES"]
+      do {
+        try process.run()
+        process.waitUntilExit()
+        if process.terminationStatus != 0 {
+          Logger.warning("还原原生窗口整理失败 (\(label)) status=\(process.terminationStatus)", module: "AppDelegate")
+        }
+      } catch {
+        Logger.warning("还原原生窗口整理失败 (\(label)): \(error)", module: "AppDelegate")
+      }
+    }
+
+    defaults.removeObject(forKey: nativeTilingDisabledMarkerKey)
+    Logger.info("已还原 macOS 原生窗口整理 (GloballyEnabled=YES, EnableStandardClickToShowDock=YES)", module: "AppDelegate")
   }
 }

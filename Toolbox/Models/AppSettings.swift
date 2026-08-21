@@ -23,4 +23,6 @@ enum AppSettings {
   static let enableEdgeDock = "enableEdgeDock"
   /// 鼠标滚轮方向翻转开关
   static let enableScrollWheelFlip = "enableScrollWheelFlip"
+  /// 接管系统原生窗口整理开关（关闭后启动不改写系统设置，退出时还原）
+  static let manageNativeTiling = "manageNativeTiling"
 }

@@ -55,6 +55,28 @@ struct WindowArrangementView: View {
           )
         }
       }
+
+      glassCard {
+        VStack(spacing: 0) {
+          HStack {
+            Text("系统整合")
+              .font(.system(size: 10, weight: .semibold))
+              .foregroundColor(.white)
+              .textCase(.uppercase)
+            Spacer()
+          }
+          .padding(.horizontal, 16)
+          .padding(.top, 12)
+          .padding(.bottom, 8)
+
+          settingRow(
+            icon: "square.split.2x2",
+            label: "接管系统原生分屏",
+            subtitle: "关闭 macOS 原生分屏避免冲突；关闭后退出时自动还原",
+            isOn: $settingsService.manageNativeTiling
+          )
+        }
+      }
     }
   }
 
