@@ -405,6 +405,12 @@ class EdgeDockCoordinator {
   /// EdgeDock 自身 peek 引发误触或递归。
   @discardableResult
   private func handleDockApplicationClick(cgLocation: CGPoint) -> Bool {
+    // 能耗早退：没有任何「已吸附且未锁定」的会话时，任何 bundleID 都不可能命中，
+    // 直接返回，避免每次全局鼠标抬起都做 Dock AX IPC 查询。
+    guard sessions.values.contains(where: { $0.isSnapped && !$0.isLocked }) else {
+      return false
+    }
+
     guard let dockPID = NSRunningApplication.runningApplications(
       withBundleIdentifier: "com.apple.dock"
     ).first?.processIdentifier else { return false }
