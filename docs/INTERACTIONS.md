@@ -107,9 +107,9 @@
 |---|---|
 | 合盖/休眠 | 全模块 suspend（停 Timer/monitor）；唤醒 resume（Coordinator:235-260） |
 | 正常退出/SIGTERM | 先恢复所有吸附窗口到原位再退出（AppDelegate:65-70） |
-| 崩溃/强杀后重启 | 从 JSON 持久化恢复吸附会话并重新隐藏（recoverPersistedSessions；已知缺陷 P0-7 待修） |
+| 崩溃/强杀后重启 | 从 JSON 持久化恢复吸附会话并重新隐藏（recoverPersistedSessions；P0-7 已修：按 windowID 经 `_AXUIElementGetWindow` 精确匹配，匹配不到放弃恢复并清理陈旧条目） |
 | 显示器热插拔 | 300ms 延迟后 reconcileScreens 迁移吸附窗口（f3ebb7e） |
-| 首启 | 静默写两项系统设置：`com.apple.WindowManager GloballyEnabled NO` + `EnableStandardClickToShowDock NO`（AppDelegate:287-337；P0-8 将可逆化） |
+| 首启 | 当「接管系统原生分屏」开启时写两项系统设置：`com.apple.WindowManager GloballyEnabled NO` + `EnableStandardClickToShowDock NO`（AppDelegate；P0-8 已可逆化：设置项 `manageNativeTiling` 默认 true 行为不变；关闭后启动不改写、退出/SIGTERM 自动还原并清标记） |
 | 权限检查 | 授权前 5s 轮询，授权后自停（AccessibilityService:13,117） |
 
 ---
