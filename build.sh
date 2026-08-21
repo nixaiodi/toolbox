@@ -21,42 +21,22 @@ BINARY="$APP_BUNDLE/Contents/MacOS/Toolbox"
 TARGET="arm64-apple-macos14.2"
 COMPATIBILITY_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-edgedock-compatibility-tests"
 
-SOURCES=(
-  "$SRC_DIR/App/MissionControlProApp.swift"
-  "$SRC_DIR/App/AppDelegate.swift"
-  "$SRC_DIR/Core/DockAXInspector.swift"
-  "$SRC_DIR/Core/EventTapManager.swift"
-  "$SRC_DIR/Core/HighlightOverlayManager.swift"
-  "$SRC_DIR/Core/KeyboardInterceptor.swift"
-  "$SRC_DIR/Core/MissionControlDetector.swift"
-  "$SRC_DIR/Core/WindowActionExecutor.swift"
-  "$SRC_DIR/Core/WindowArrangementExecutor.swift"
-  "$SRC_DIR/Core/WindowArrangementManager.swift"
-  "$SRC_DIR/Core/WindowHoverTracker.swift"
-  "$SRC_DIR/Core/ScrollWheelFlipper.swift"
-  "$SRC_DIR/EdgeDock/EdgeDockCoordinator.swift"
-  "$SRC_DIR/EdgeDock/EdgeDockAnimator.swift"
-  "$SRC_DIR/EdgeDock/EdgeDockWindowCompatibility.swift"
-  "$SRC_DIR/EdgeDock/EdgeDockDragIndicator.swift"
-  "$SRC_DIR/EdgeDock/EdgeDockSession.swift"
-  "$SRC_DIR/EdgeDock/EdgeDockView.swift"
-  "$SRC_DIR/Models/AppSettings.swift"
-  "$SRC_DIR/Models/HoverWindow.swift"
-  "$SRC_DIR/Overlay/ArrangementOverlayWindow.swift"
-  "$SRC_DIR/Overlay/HighlightOverlayWindow.swift"
-  "$SRC_DIR/Overlay/HighlightView.swift"
-  "$SRC_DIR/Overlay/SnapLayoutsOverlayView.swift"
-  "$SRC_DIR/Services/AccessibilityService.swift"
-  "$SRC_DIR/Services/AutoLaunchService.swift"
-  "$SRC_DIR/Services/SettingsService.swift"
-  "$SRC_DIR/UI/FeatureToggleView.swift"
-  "$SRC_DIR/UI/MenuBarController.swift"
-  "$SRC_DIR/UI/PermissionGuideView.swift"
-  "$SRC_DIR/UI/PopoverView.swift"
-  "$SRC_DIR/UI/WindowArrangementView.swift"
-  "$SRC_DIR/Utils/CGWindowHelpers.swift"
-  "$SRC_DIR/Utils/Logger.swift"
-)
+# Dynamically collect all Swift sources under Toolbox/.
+# New files are picked up automatically (no manual registration needed).
+# Tests/ lives at the repo root, outside SRC_DIR, so it is naturally excluded.
+SOURCES=()
+while IFS= read -r f; do SOURCES+=("$f"); done < <(find "$SRC_DIR" -name "*.swift" -type f | sort)
+if [[ ${#SOURCES[@]} -eq 0 ]]; then
+  echo "error: no Swift sources found under $SRC_DIR" >&2
+  exit 1
+fi
+
+# Optimization flags: Release by default; TOOLBOX_DEBUG=1 enables #if DEBUG code paths.
+SWIFT_OPTS=(-O)
+if [[ "${TOOLBOX_DEBUG:-}" == "1" ]]; then
+  SWIFT_OPTS=(-D DEBUG -O)
+  echo "Debug mode: -D DEBUG enabled (debug logging active)"
+fi
 
 # Run the pure compatibility regression check before touching the running app.
 # This protects the Xiaomi jump-peek rule from being silently removed during
@@ -68,8 +48,9 @@ swiftc \
 "$COMPATIBILITY_TEST_BINARY"
 rm -f "$COMPATIBILITY_TEST_BINARY"
 
-# Kill running app
-pkill -f "$APP_NAME" 2>/dev/null || true
+# Kill running app (match the executable path precisely, not any command line
+# that merely contains the app name — avoids killing unrelated processes).
+pkill -f "$APP_NAME.app/Contents/MacOS/Toolbox" 2>/dev/null || true
 sleep 0.5
 
 # Clean and create app bundle
@@ -92,15 +73,15 @@ swiftc \
   -target "$TARGET" \
   -sdk "$(xcrun --show-sdk-path)" \
   -framework Cocoa \
-  -O \
+  "${SWIFT_OPTS[@]}" \
   -o "$BINARY" \
   "${SOURCES[@]}"
 
 echo "Build succeeded: $BINARY"
 
-# Code sign (fixed certificate)
+# Code sign (fixed certificate; errors must be visible, never swallowed)
 SIGNING_IDENTITY="${TOOLBOX_SIGNING_IDENTITY:-Toolbox Developer}"
-codesign --force --sign "$SIGNING_IDENTITY" "$APP_BUNDLE" 2>/dev/null
+codesign --force --sign "$SIGNING_IDENTITY" "$APP_BUNDLE"
 echo "Code signed ($SIGNING_IDENTITY)"
 
 # Run if requested
