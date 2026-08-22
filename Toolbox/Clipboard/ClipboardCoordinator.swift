@@ -40,7 +40,9 @@ final class ClipboardCoordinator {
   func start() {
     guard !isActive else { return }
     isActive = true
-    store.open()  // 幂等：首次启动已打开则为空操作；关闭后再开启时在此重开
+    // 按设置打开存储：自定义目录优先，空值用默认目录
+    let customPath = settingsService.clipboardStoragePath
+    store.open(at: customPath.isEmpty ? nil : URL(fileURLWithPath: customPath))
     applyHotkey()
     monitor.start()
     Logger.info("剪切板功能已启用", module: "Clipboard")
@@ -91,6 +93,54 @@ final class ClipboardCoordinator {
       guard let self else { return }
       self.panelController?.reloadAfterClear()
       Logger.info("剪切板历史已手动清空", module: "Clipboard")
+    }
+  }
+
+  // MARK: - 存储位置
+
+  /// 当前生效的存储目录展示路径（设置值为空 = 默认目录）
+  var storageDirectoryPath: String {
+    let custom = settingsService.clipboardStoragePath
+    return custom.isEmpty ? ClipboardStore.defaultDatabaseDirectory().path : custom
+  }
+
+  /// 更换存储目录并迁移数据。completion 主队列回调；参数为错误信息，nil 表示成功。
+  ///
+  /// 完整性保障：迁移期间暂停捕获与热键；面板释放（重开后下次呼出重建）；
+  /// 失败自动按原设置回滚重开并恢复运行。
+  func changeStorageDirectory(to newDir: URL, completion: @escaping (String?) -> Void) {
+    let wasActive = isActive
+    if wasActive {
+      hotkeyManager.uninstall()
+      panelController?.hide()
+      panelController = nil
+      monitor.stop()
+      Logger.info("剪切板存储迁移开始，捕获已暂停", module: "Clipboard")
+    }
+
+    let previousCustomPath = settingsService.clipboardStoragePath
+
+    store.migrate(to: newDir) { [weak self] error in
+      guard let self else { return }
+      if let error {
+        // 回滚到原位置并恢复运行
+        if wasActive {
+          self.store.open(at: previousCustomPath.isEmpty ? nil : URL(fileURLWithPath: previousCustomPath))
+          self.applyHotkey()
+          self.monitor.start()
+        }
+        Logger.error("剪切板存储迁移失败已回滚: \(error)", module: "Clipboard")
+        completion(error)
+        return
+      }
+
+      self.settingsService.clipboardStoragePath = newDir.path
+      if wasActive {
+        self.applyHotkey()
+        self.monitor.start()
+        Logger.info("剪切板存储迁移完成，捕获已恢复", module: "Clipboard")
+      }
+      completion(nil)
     }
   }
 

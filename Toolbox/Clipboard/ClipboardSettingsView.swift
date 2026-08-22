@@ -19,12 +19,18 @@ struct ClipboardSettingsView: View {
   @State private var clearFeedback = false
   @State private var keyMonitor: Any?
 
+  // 存储迁移状态
+  @State private var isMigrating = false
+  @State private var migrationMessage: String?
+  @State private var migrationFailed = false
+
   var body: some View {
     ScrollView(showsIndicators: false) {
       VStack(spacing: 12) {
         enableCard
         hotkeyCard
         cleanupCard
+        storageCard
         energyNote
       }
     }
@@ -152,6 +158,127 @@ struct ClipboardSettingsView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+      }
+    }
+  }
+
+  // MARK: - 存储位置卡片
+
+  private var storageCard: some View {
+    glassCard("存储位置") {
+      VStack(spacing: 0) {
+        HStack(alignment: .top, spacing: 10) {
+          rowIcon("folder")
+          VStack(alignment: .leading, spacing: 3) {
+            Text(currentDisplayPath)
+              .font(.system(size: 9.5, design: .monospaced))
+              .foregroundColor(.white.opacity(0.75))
+              .lineLimit(2)
+              .truncationMode(.middle)
+              .help(currentDisplayPath)
+            Text(storageStatusText)
+              .font(.system(size: 9))
+              .foregroundColor(storageStatusColor)
+          }
+          Spacer()
+          VStack(spacing: 4) {
+            Button(action: chooseStorageDirectory) {
+              Text(isMigrating ? "迁移中…" : "选择…")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(Color.white.opacity(0.12)))
+            }
+            .buttonStyle(.plain)
+            .disabled(isMigrating)
+
+            if isCustomPathActive {
+              Button(action: resetStorageToDefault) {
+                Text("恢复默认")
+                  .font(.system(size: 10))
+                  .foregroundColor(.white.opacity(0.7))
+                  .padding(.horizontal, 10)
+                  .padding(.vertical, 3)
+                  .background(Capsule().fill(Color.white.opacity(0.06)))
+              }
+              .buttonStyle(.plain)
+              .disabled(isMigrating)
+            }
+          }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+
+        if let message = migrationMessage {
+          Divider().background(Color.white.opacity(0.07))
+          Text(message)
+            .font(.system(size: 9.5))
+            .foregroundColor(migrationFailed ? Color.red.opacity(0.9) : Color(red: 0.5, green: 0.85, blue: 0.55).opacity(0.9))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+        }
+      }
+    }
+  }
+
+  private var currentDisplayPath: String {
+    ClipboardCoordinator.shared?.storageDirectoryPath
+      ?? ClipboardStore.defaultDatabaseDirectory().path
+  }
+
+  private var isCustomPathActive: Bool {
+    !settingsService.clipboardStoragePath.isEmpty
+  }
+
+  private var storageStatusText: String {
+    if let message = migrationMessage, migrationFailed { return message }
+    return isCustomPathActive ? "自定义目录" : "默认目录（历史与图片存放于此）"
+  }
+
+  private var storageStatusColor: Color {
+    if let message = migrationMessage, migrationFailed { return Color.red.opacity(0.9) }
+    return .white.opacity(0.5)
+  }
+
+  private func chooseStorageDirectory() {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.canCreateDirectories = true
+    panel.allowsMultipleSelection = false
+    panel.prompt = "选择"
+    panel.message = "选择剪切板历史与图片的存放文件夹（将自动迁移现有数据）"
+    panel.directoryURL = URL(fileURLWithPath: currentDisplayPath)
+    panel.begin { response in
+      guard response == .OK, let url = panel.url else { return }
+      runMigration(to: url)
+    }
+  }
+
+  private func resetStorageToDefault() {
+    runMigration(to: ClipboardStore.defaultDatabaseDirectory())
+  }
+
+  private func runMigration(to url: URL) {
+    guard !isMigrating else { return }
+    isMigrating = true
+    migrationMessage = nil
+    migrationFailed = false
+
+    ClipboardCoordinator.shared?.changeStorageDirectory(to: url) { error in
+      isMigrating = false
+      if let error {
+        migrationFailed = true
+        migrationMessage = "迁移失败：\(error)"
+      } else {
+        migrationMessage = "已迁移至新位置，历史与图片完好"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+          if migrationMessage == "已迁移至新位置，历史与图片完好" {
+            migrationMessage = nil
+          }
+        }
       }
     }
   }

@@ -117,6 +117,13 @@ class SettingsService: ObservableObject {
     }
   }
 
+  /// 剪切板存储目录（空字符串 = 默认路径）
+  @Published var clipboardStoragePath: String {
+    didSet {
+      UserDefaults.standard.set(clipboardStoragePath, forKey: AppSettings.clipboardStoragePath)
+    }
+  }
+
   // MARK: - Initialization
 
   init() {
@@ -134,5 +141,6 @@ class SettingsService: ObservableObject {
     self.clipboardHotkeyModifiers = UserDefaults.standard.object(forKey: AppSettings.clipboardHotkeyModifiers) as? Int ?? 2048
     self.clipboardRetentionDays = UserDefaults.standard.object(forKey: AppSettings.clipboardRetentionDays) as? Int ?? 30
     self.clipboardMaxItems = UserDefaults.standard.object(forKey: AppSettings.clipboardMaxItems) as? Int ?? 200
+    self.clipboardStoragePath = UserDefaults.standard.string(forKey: AppSettings.clipboardStoragePath) ?? ""
   }
 }

@@ -38,4 +38,6 @@ enum AppSettings {
   static let clipboardRetentionDays = "clipboardRetentionDays"
   /// 历史条数上限
   static let clipboardMaxItems = "clipboardMaxItems"
+  /// 剪切板存储目录（空字符串 = 默认路径 ~/Library/Application Support/Toolbox/Clipboard）
+  static let clipboardStoragePath = "clipboardStoragePath"
 }

@@ -29,8 +29,10 @@ final class ClipboardStore {
   private let queue = DispatchQueue(label: "com.toolbox.app.clipboard.store", qos: .utility)
   private static let transient = unsafeBitCast(OpaquePointer(bitPattern: -1), to: sqlite3_destructor_type.self)
 
-  /// 图片落盘根目录
-  private let imagesDirectory: URL
+  /// 当前数据库所在目录（仅在 queue 内写入；读取走 currentDirectory）
+  private var databaseDirectory: URL
+  /// 图片落盘根目录（随迁移更新）
+  private var imagesDirectory: URL
 
   /// 是否已成功打开（线程安全的同步读取）
   var isOpen: Bool {
@@ -38,17 +40,26 @@ final class ClipboardStore {
   }
   private var _isOpen = false
 
+  /// 默认存储目录
+  static func defaultDatabaseDirectory() -> URL {
+    let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+      .appendingPathComponent("Toolbox/Clipboard", isDirectory: true)
+    return base ?? URL(fileURLWithPath: NSHomeDirectory())
+      .appendingPathComponent("Library/Application Support/Toolbox/Clipboard", isDirectory: true)
+  }
+
+  /// 当前生效的存储目录（线程安全读取）
+  var currentDirectory: URL {
+    queue.sync { databaseDirectory }
+  }
+
   // MARK: - Initialization
 
   init() {
-    let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-      .appendingPathComponent("Toolbox/Clipboard", isDirectory: true)
-    let dbDir = base ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/Toolbox/Clipboard")
-    imagesDirectory = dbDir.appendingPathComponent("Images", isDirectory: true)
-
-    try? FileManager.default.createDirectory(at: imagesDirectory, withIntermediateDirectories: true)
-
-    open()
+    let dir = Self.defaultDatabaseDirectory()
+    databaseDirectory = dir
+    imagesDirectory = dir.appendingPathComponent("Images", isDirectory: true)
+    // 不在 init 打开：启动路径由 Coordinator 按设置决定（默认或自定义目录）
   }
 
   deinit {
@@ -56,45 +67,56 @@ final class ClipboardStore {
   }
 
   /// 打开数据库（幂等：已打开时为空操作）。功能关闭会 close，重新开启必须重开。
-  func open() {
+  /// - Parameter directory: nil = 默认目录；指定时在该目录打开（不存在则创建）
+  func open(at directory: URL? = nil) {
     queue.sync {
       guard db == nil else { return }
 
-      var handle: OpaquePointer?
-      let path = FileManager.default
-        .urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-        .appendingPathComponent("Toolbox/Clipboard/history.db").path ?? "history.db(路径解析失败)"
-      let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
-      guard sqlite3_open_v2(path, &handle, flags, nil) == SQLITE_OK, let opened = handle else {
-        let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown"
-        Logger.error("剪切板数据库打开失败: \(message)", module: "ClipboardStore")
-        db = nil
-        return
-      }
-      db = opened
-
-      // 能耗与可靠性相关 PRAGMA：WAL 降低写放大；NORMAL 同步级别在 WAL 下安全且省 IO
-      exec("PRAGMA journal_mode=WAL;")
-      exec("PRAGMA synchronous=NORMAL;")
-      exec("PRAGMA busy_timeout=3000;")
-      exec("""
-        CREATE TABLE IF NOT EXISTS items (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          category INTEGER NOT NULL,
-          content_hash TEXT NOT NULL UNIQUE,
-          preview TEXT NOT NULL,
-          full_text TEXT,
-          file_path TEXT,
-          byte_size INTEGER NOT NULL DEFAULT 0,
-          source_app TEXT,
-          created_at REAL NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_items_created ON items(created_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_items_category ON items(category, created_at DESC);
-      """)
-      _isOpen = true
-      Logger.info("剪切板数据库就绪: \(path)", module: "ClipboardStore")
+      let dir = directory ?? Self.defaultDatabaseDirectory()
+      try? FileManager.default.createDirectory(
+        at: dir.appendingPathComponent("Images", isDirectory: true),
+        withIntermediateDirectories: true
+      )
+      databaseDirectory = dir
+      imagesDirectory = dir.appendingPathComponent("Images", isDirectory: true)
+      openLocked()
     }
+  }
+
+  /// 在 databaseDirectory 打开连接并建表（必须在 queue 内且 db == nil 时调用）
+  private func openLocked() {
+    var handle: OpaquePointer?
+    let path = databaseDirectory.appendingPathComponent("history.db").path
+    let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+    guard sqlite3_open_v2(path, &handle, flags, nil) == SQLITE_OK, let opened = handle else {
+      let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown"
+      Logger.error("剪切板数据库打开失败: \(message)", module: "ClipboardStore")
+      db = nil
+      return
+    }
+    db = opened
+
+    // 能耗与可靠性相关 PRAGMA：WAL 降低写放大；NORMAL 同步级别在 WAL 下安全且省 IO
+    exec("PRAGMA journal_mode=WAL;")
+    exec("PRAGMA synchronous=NORMAL;")
+    exec("PRAGMA busy_timeout=3000;")
+    exec("""
+      CREATE TABLE IF NOT EXISTS items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        category INTEGER NOT NULL,
+        content_hash TEXT NOT NULL UNIQUE,
+        preview TEXT NOT NULL,
+        full_text TEXT,
+        file_path TEXT,
+        byte_size INTEGER NOT NULL DEFAULT 0,
+        source_app TEXT,
+        created_at REAL NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_items_created ON items(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_items_category ON items(category, created_at DESC);
+    """)
+    _isOpen = true
+    Logger.info("剪切板数据库就绪: \(path)", module: "ClipboardStore")
   }
 
   /// 关闭数据库连接（功能开关关闭时调用，释放资源）
@@ -105,6 +127,113 @@ final class ClipboardStore {
       db = nil
       _isOpen = false
     }
+  }
+
+  // MARK: - 存储位置迁移
+
+  /// 迁移存储目录：关库 → 搬运数据与图片 → 新位置重开 → 修正图片绝对路径记录。
+  /// 目标已有 history.db 时保留目标数据（原数据原地不动）。
+  /// - Parameter completion: 主队列回调；参数为错误信息，nil 表示成功
+  func migrate(to newDir: URL, completion: @escaping (String?) -> Void) {
+    queue.async { [weak self] in
+      guard let self else {
+        DispatchQueue.main.async { completion("模块已释放") }
+        return
+      }
+      let fm = FileManager.default
+
+      // 0. 校验目标目录可写
+      do {
+        try fm.createDirectory(
+          at: newDir.appendingPathComponent("Images", isDirectory: true),
+          withIntermediateDirectories: true
+        )
+        let probe = newDir.appendingPathComponent(".toolbox_write_test")
+        try Data().write(to: probe)
+        try? fm.removeItem(at: probe)
+      } catch {
+        DispatchQueue.main.async { completion("目标目录不可写：\(error.localizedDescription)") }
+        return
+      }
+
+      if self.databaseDirectory.standardizedFileURL == newDir.standardizedFileURL {
+        DispatchQueue.main.async { completion(nil) }
+        return
+      }
+
+      let oldDir = self.databaseDirectory
+
+      // 1. 干净关闭现有连接（最后连接关闭时 SQLite 自动把 WAL 合并回主文件）
+      if let handle = self.db {
+        sqlite3_close_v2(handle)
+        self.db = nil
+        self._isOpen = false
+      }
+
+      // 2. 搬运数据文件（目标已有库则跳过搬运）
+      let destDB = newDir.appendingPathComponent("history.db")
+      if !fm.fileExists(atPath: destDB.path) {
+        for suffix in ["", "-wal", "-shm"] {
+          let source = oldDir.appendingPathComponent("history.db\(suffix)")
+          if fm.fileExists(atPath: source.path) {
+            try? fm.moveItem(
+              at: source,
+              to: newDir.appendingPathComponent("history.db\(suffix)")
+            )
+          }
+        }
+
+        // 图片目录：整目录搬；目标已有则逐个合并（同名跳过）
+        let srcImages = oldDir.appendingPathComponent("Images", isDirectory: true)
+        let destImages = newDir.appendingPathComponent("Images", isDirectory: true)
+        if fm.fileExists(atPath: srcImages.path) {
+          if !fm.fileExists(atPath: destImages.path) {
+            try? fm.moveItem(at: srcImages, to: destImages)
+          } else if let entries = try? fm.contentsOfDirectory(atPath: srcImages.path) {
+            for name in entries {
+              let from = srcImages.appendingPathComponent(name)
+              let to = destImages.appendingPathComponent(name)
+              if !fm.fileExists(atPath: to.path) {
+                try? fm.moveItem(at: from, to: to)
+              }
+            }
+          }
+        }
+      }
+
+      // 3. 新位置重新打开
+      self.databaseDirectory = newDir
+      self.imagesDirectory = newDir.appendingPathComponent("Images", isDirectory: true)
+      self.openLocked()
+
+      guard self.db != nil else {
+        DispatchQueue.main.async { completion("新位置数据库打开失败") }
+        return
+      }
+
+      // 4. 完整性关键：库内 file_path 是绝对路径，必须同步改写到新目录，
+      //    否则迁移后所有图片条目缩略图失效
+      if let stmt = self.prepare("UPDATE items SET file_path = ?1 || substr(file_path, length(?2) + 1) WHERE file_path IS NOT NULL AND substr(file_path, 1, length(?2)) = ?2") {
+        sqlite3_bind_text(stmt, 1, newDir.path, -1, Self.transient)
+        sqlite3_bind_text(stmt, 2, oldDir.path, -1, Self.transient)
+        sqlite3_step(stmt)
+        sqlite3_finalize(stmt)
+      }
+
+      Logger.info("剪切板存储已从 \(oldDir.path) 迁移至 \(newDir.path)", module: "ClipboardStore")
+      DispatchQueue.main.async { completion(nil) }
+    }
+  }
+
+  /// 队列内预编译 SQL（迁移专用小工具）
+  private func prepare(_ sql: String) -> OpaquePointer? {
+    var stmt: OpaquePointer?
+    guard let handle = db else { return nil }
+    guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+      Logger.error("SQL 预编译失败: \(String(cString: sqlite3_errmsg(handle)))", module: "ClipboardStore")
+      return nil
+    }
+    return stmt
   }
 
   // MARK: - 写入（去重合并）
