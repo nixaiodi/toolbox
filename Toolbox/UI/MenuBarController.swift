@@ -92,11 +92,16 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
       }
       .store(in: &cancellables)
 
-    // 监听清理模式锁定状态，更新图标外观（F2）
+    // 监听清理模式锁定状态，更新图标外观（F2）；锁定生效时自动收起面板（李工 2026-08-22 反馈），
+    // 屏幕提示交由清理模式 HUD 呈现，面板继续展开会显得杂乱
     settingsService.$isCleaningModeActive
       .receive(on: DispatchQueue.main)
-      .sink { [weak self] _ in
-        self?.updateMenuBarAppearance()
+      .sink { [weak self] active in
+        guard let self = self else { return }
+        if active, self.popover.isShown {
+          self.popover.performClose(nil)
+        }
+        self.updateMenuBarAppearance()
       }
       .store(in: &cancellables)
 
