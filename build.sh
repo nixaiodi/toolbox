@@ -63,7 +63,7 @@ cp "$SRC_DIR/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 
 # ============================================================
 # 版本号硬性规则（李工 2026-08-21 明确，构建脚本机械强制）：
-#   1. CFBundleShortVersionString（主版本号，当前 1.1.6）未经李工明确允许，
+#   1. CFBundleShortVersionString（主版本号，当前 2.0.0）未经李工明确允许，
 #      任何人都不得修改——本脚本永不改写该字段。
 #   2. CFBundleVersion（括号中的时间戳）= 月日时分 (mmddhhmm)，
 #      每次打包由本脚本自动盖为当前时间，例如 08211634 = 8月21日16时34分。
