@@ -29,3 +29,7 @@ Applications/
 website/
 *.docx
 *.html
+
+# 第三方开源项目调研（仅阅读用，可整体删除）
+开源剪贴板项目调研/
+
