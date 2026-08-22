@@ -92,6 +92,14 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
       }
       .store(in: &cancellables)
 
+    // 监听清理模式锁定状态，更新图标外观（F2）
+    settingsService.$isCleaningModeActive
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.updateMenuBarAppearance()
+      }
+      .store(in: &cancellables)
+
     updateMenuBarAppearance()
   }
 
@@ -149,6 +157,16 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     )
     pauseItem.target = self
     menu.addItem(pauseItem)
+
+    // 清理模式（F2）：锁定期间键盘不可用，此项是鼠标逃生通道
+    let cleaningTitle = settingsService.isCleaningModeActive ? "解除清理模式（键盘已锁定）" : "清理模式（锁定键盘）"
+    let cleaningItem = NSMenuItem(
+      title: cleaningTitle,
+      action: #selector(toggleCleaningMode),
+      keyEquivalent: ""
+    )
+    cleaningItem.target = self
+    menu.addItem(cleaningItem)
 
     let autoLaunchTitle = AutoLaunchService.shared.isEnabled ? "取消开机自动启动" : "开机自动启动"
     let autoLaunchItem = NSMenuItem(
@@ -211,10 +229,20 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     Logger.info("All docked windows restored via menu", module: "MenuBar")
   }
 
-  /// 更新菜单栏图标外观（暂停时变灰）
+  /// 切换清理模式锁定状态（F2）
+  @objc private func toggleCleaningMode() {
+    settingsService.isCleaningModeActive.toggle()
+    Logger.info(settingsService.isCleaningModeActive ? "Cleaning mode engaged via menu" : "Cleaning mode dismissed via menu", module: "MenuBar")
+  }
+
+  /// 更新菜单栏图标外观（清理模式锁定时强调色 > 暂停时变灰）
   private func updateMenuBarAppearance() {
     if let button = statusItem.button {
-      button.contentTintColor = settingsService.isPaused ? .secondaryLabelColor : nil
+      if settingsService.isCleaningModeActive {
+        button.contentTintColor = .controlAccentColor
+      } else {
+        button.contentTintColor = settingsService.isPaused ? .secondaryLabelColor : nil
+      }
     }
   }
 

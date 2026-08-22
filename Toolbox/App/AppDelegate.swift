@@ -39,6 +39,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   private var scrollWheelFlipper: ScrollWheelFlipper?
 
+  // MARK: - 清理模式（F2）
+
+  private var cleaningModeController: CleaningModeController?
+
   // MARK: - 剪切板（F1）
 
   private var clipboardCoordinator: ClipboardCoordinator?
@@ -266,6 +270,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       self.scrollWheelFlipper?.install()
     }
 
+    // --- 清理模式（F2）：未锁定时零注册零开销，开关开启即注册消费全部键盘事件 ---
+    let cleaningMode = CleaningModeController(settingsService: settings)
+    cleaningMode.register(with: tapManager)
+    self.cleaningModeController = cleaningMode
+
     // 互斥：窗口排列拖拽期间，暂停窗口吸附追踪
     arrangementManager.onArrangementStateChange = { [weak self] isActive in
       self?.edgeDockCoordinator?.setArrangementActive(isActive)
@@ -345,6 +354,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   /// 清理所有核心引擎资源
   private func teardownCoreEngine() {
     accessibilityService?.stopPeriodicCheck()
+    cleaningModeController?.uninstall()
+    cleaningModeController = nil
     keyboardInterceptor?.uninstall()
     windowArrangementManager?.uninstall()
     edgeDockCoordinator?.uninstall()

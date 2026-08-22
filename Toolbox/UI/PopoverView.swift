@@ -10,12 +10,14 @@ enum PopoverTab: Int, CaseIterable {
   case missionControl = 0
   case windowArrangement = 1
   case clipboard = 2
+  case cleaningMode = 3
 
   var title: String {
     switch self {
     case .missionControl: return "调度中心"
     case .windowArrangement: return "窗口排列"
     case .clipboard: return "剪切板"
+    case .cleaningMode: return "清理模式"
     }
   }
 }
@@ -96,7 +98,7 @@ struct PopoverView: View {
       Text(tab.title)
         .font(.system(size: 12, weight: .medium))
         .foregroundColor(selectedTab == tab ? .white : .white.opacity(0.4))
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(
           Capsule()
@@ -121,6 +123,8 @@ struct PopoverView: View {
         WindowArrangementView(settingsService: settingsService)
       case .clipboard:
         ClipboardSettingsView(settingsService: settingsService)
+      case .cleaningMode:
+        CleaningModeView(settingsService: settingsService)
       }
     }
     .padding(.horizontal, 16)

@@ -32,15 +32,18 @@ protocol EventHandler: AnyObject {
   var eventMask: CGEventMask { get }
   /// 是否需要 .defaultTap 模式（可修改/消费事件）
   var needsDefaultTap: Bool { get }
+  /// 事件分发优先级（越大越先收到事件；F2 清理模式用高优先级保证锁定期间最先消费键盘事件）
+  var eventPriority: Int { get }
   /// 处理事件，返回处理结果
   func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> EventTapResult
   /// tap 被系统禁用时的恢复回调
   func tapDisabled()
 }
 
-/// 默认实现：不需要 defaultTap
+/// 默认实现：不需要 defaultTap，普通优先级
 extension EventHandler {
   var needsDefaultTap: Bool { false }
+  var eventPriority: Int { 0 }
 }
 
 /// 统一事件 tap 管理器
@@ -56,12 +59,13 @@ class EventTapManager {
 
   // MARK: - Public API
 
-  /// 注册一个事件 handler
+  /// 注册一个事件 handler（按优先级降序插入，高优先级先收到事件）
   func register(_ handler: EventHandler) {
     lock.lock()
     defer { lock.unlock() }
     guard !handlers.contains(where: { $0 === handler }) else { return }
-    handlers.append(handler)
+    let insertIndex = handlers.firstIndex { $0.eventPriority < handler.eventPriority } ?? handlers.count
+    handlers.insert(handler, at: insertIndex)
     rebuildTap()
   }
 

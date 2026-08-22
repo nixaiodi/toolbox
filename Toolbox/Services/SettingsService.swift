@@ -80,6 +80,13 @@ class SettingsService: ObservableObject {
     }
   }
 
+  // MARK: - 清理模式（F2）
+
+  /// 清理模式：键盘锁定运行时状态。
+  /// 刻意不持久化——锁定态必须随进程消失，防止意外退出后重启键盘仍被锁；
+  /// 解锁唯一途径是长按 ⌘L 三秒（CleaningModeController），菜单栏右键可鼠标强制解锁。
+  @Published var isCleaningModeActive: Bool = false
+
   // MARK: - 剪切板（F1）
 
   /// 剪切板历史功能开关（默认 true，李工明确要求此功能）
