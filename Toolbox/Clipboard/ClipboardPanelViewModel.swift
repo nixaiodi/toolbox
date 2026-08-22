@@ -4,6 +4,8 @@
 // 剪切板面板视图模型（F1）
 //
 // 持有当前分类筛选、条目列表与键盘选中态；数据来自 ClipboardStore。
+// 选中态以 contentHash 为标识（而非下标）：列表置顶位移时选中行保持稳定，
+// 也避免 SwiftUI 行身份随下标变化引发的整表重建。
 
 import Foundation
 import Combine
@@ -47,8 +49,8 @@ final class ClipboardPanelViewModel: ObservableObject {
       reload()
     }
   }
-  /// 键盘导航的当前选中下标（nil = 未选中）
-  @Published private(set) var selectedIndex: Int?
+  /// 键盘/悬停选中的条目哈希（nil = 未选中）
+  @Published private(set) var selectedHash: String?
 
   private let store: ClipboardStore
   private let settingsService: SettingsService
@@ -62,11 +64,13 @@ final class ClipboardPanelViewModel: ObservableObject {
 
   func reload() {
     store.fetch(category: filter.category, limit: settingsService.clipboardMaxItems) { [weak self] results in
-      self?.items = results
-      if results.isEmpty {
-        self?.selectedIndex = nil
+      guard let self else { return }
+      self.items = results
+      // 默认选中最新一条；结果变化时若原选中项仍在列表则保持
+      if let current = self.selectedHash, results.contains(where: { $0.contentHash == current }) {
+        // 保持原选中
       } else {
-        self?.selectedIndex = 0
+        self.selectedHash = results.first?.contentHash
       }
     }
   }
@@ -74,34 +78,49 @@ final class ClipboardPanelViewModel: ObservableObject {
   /// 监听器捕获到新条目时置顶插入（避免整表刷新）
   func prepend(item: ClipboardItem) {
     guard filterMatches(item) else { return }
-    items.removeAll { $0.contentHash == item.contentHash }
-    items.insert(item, at: 0)
-    if items.count > settingsService.clipboardMaxItems {
-      items.removeLast(items.count - settingsService.clipboardMaxItems)
+    guard let index = items.firstIndex(where: { $0.contentHash == item.contentHash }) else {
+      items.insert(item, at: 0)
+      trimToLimit()
+      selectedHash = item.contentHash
+      return
     }
-    selectedIndex = 0
+    // 已存在：移到顶部（与数据库 upsert 置顶行为一致）
+    let existing = items.remove(at: index)
+    items.insert(existing, at: 0)
+    selectedHash = existing.contentHash
   }
 
   var selectedItem: ClipboardItem? {
-    guard let index = selectedIndex, items.indices.contains(index) else { return nil }
-    return items[index]
+    items.first { $0.contentHash == selectedHash }
   }
 
-  /// 直接选中某个下标（悬停高亮用）
-  func select(at index: Int) {
-    guard items.indices.contains(index) else { return }
-    selectedIndex = index
+  /// 直接选中某个条目（悬停高亮用）；等值时静默返回，避免无效重渲染
+  func select(hash: String) {
+    guard selectedHash != hash else { return }
+    selectedHash = hash
   }
 
   func moveSelection(forward: Bool) {
     guard !items.isEmpty else { return }
-    let current = selectedIndex ?? 0
-    let next = forward ? min(current + 1, items.count - 1) : max(current - 1, 0)
-    selectedIndex = next
+    let currentIndex = items.firstIndex { $0.contentHash == selectedHash } ?? 0
+    let next = forward ? min(currentIndex + 1, items.count - 1) : max(currentIndex - 1, 0)
+    selectedHash = items[next].contentHash
+  }
+
+  /// 面板打开时同步一次选中到首行（键盘操作起点）
+  func resetSelectionToTop() {
+    selectedHash = items.first?.contentHash
   }
 
   private func filterMatches(_ item: ClipboardItem) -> Bool {
     guard let category = filter.category else { return true }
     return item.category == category
+  }
+
+  private func trimToLimit() {
+    let limit = settingsService.clipboardMaxItems
+    if items.count > limit {
+      items.removeLast(items.count - limit)
+    }
   }
 }

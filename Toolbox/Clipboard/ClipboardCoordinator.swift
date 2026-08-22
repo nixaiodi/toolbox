@@ -40,9 +40,7 @@ final class ClipboardCoordinator {
   func start() {
     guard !isActive else { return }
     isActive = true
-    if !store.isOpen {
-      Logger.warning("剪切板数据库不可用，历史将无法持久化", module: "Clipboard")
-    }
+    store.open()  // 幂等：首次启动已打开则为空操作；关闭后再开启时在此重开
     applyHotkey()
     monitor.start()
     Logger.info("剪切板功能已启用", module: "Clipboard")

@@ -48,42 +48,53 @@ final class ClipboardStore {
 
     try? FileManager.default.createDirectory(at: imagesDirectory, withIntermediateDirectories: true)
 
-    var handle: OpaquePointer?
-    let path = dbDir.appendingPathComponent("history.db").path
-    let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
-    guard sqlite3_open_v2(path, &handle, flags, nil) == SQLITE_OK, let opened = handle else {
-      let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown"
-      Logger.error("剪切板数据库打开失败: \(message)", module: "ClipboardStore")
-      db = nil
-      return
-    }
-    db = opened
-
-    // 能耗与可靠性相关 PRAGMA：WAL 降低写放大；NORMAL 同步级别在 WAL 下安全且省 IO
-    exec("PRAGMA journal_mode=WAL;")
-    exec("PRAGMA synchronous=NORMAL;")
-    exec("PRAGMA busy_timeout=3000;")
-    exec("""
-      CREATE TABLE IF NOT EXISTS items (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        category INTEGER NOT NULL,
-        content_hash TEXT NOT NULL UNIQUE,
-        preview TEXT NOT NULL,
-        full_text TEXT,
-        file_path TEXT,
-        byte_size INTEGER NOT NULL DEFAULT 0,
-        source_app TEXT,
-        created_at REAL NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_items_created ON items(created_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_items_category ON items(category, created_at DESC);
-    """)
-    _isOpen = true
-    Logger.info("剪切板数据库就绪: \(path)", module: "ClipboardStore")
+    open()
   }
 
   deinit {
     close()
+  }
+
+  /// 打开数据库（幂等：已打开时为空操作）。功能关闭会 close，重新开启必须重开。
+  func open() {
+    queue.sync {
+      guard db == nil else { return }
+
+      var handle: OpaquePointer?
+      let path = FileManager.default
+        .urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+        .appendingPathComponent("Toolbox/Clipboard/history.db").path ?? "history.db(路径解析失败)"
+      let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+      guard sqlite3_open_v2(path, &handle, flags, nil) == SQLITE_OK, let opened = handle else {
+        let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown"
+        Logger.error("剪切板数据库打开失败: \(message)", module: "ClipboardStore")
+        db = nil
+        return
+      }
+      db = opened
+
+      // 能耗与可靠性相关 PRAGMA：WAL 降低写放大；NORMAL 同步级别在 WAL 下安全且省 IO
+      exec("PRAGMA journal_mode=WAL;")
+      exec("PRAGMA synchronous=NORMAL;")
+      exec("PRAGMA busy_timeout=3000;")
+      exec("""
+        CREATE TABLE IF NOT EXISTS items (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          category INTEGER NOT NULL,
+          content_hash TEXT NOT NULL UNIQUE,
+          preview TEXT NOT NULL,
+          full_text TEXT,
+          file_path TEXT,
+          byte_size INTEGER NOT NULL DEFAULT 0,
+          source_app TEXT,
+          created_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_items_created ON items(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_items_category ON items(category, created_at DESC);
+      """)
+      _isOpen = true
+      Logger.info("剪切板数据库就绪: \(path)", module: "ClipboardStore")
+    }
   }
 
   /// 关闭数据库连接（功能开关关闭时调用，释放资源）

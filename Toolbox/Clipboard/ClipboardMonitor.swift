@@ -46,7 +46,10 @@ final class ClipboardMonitor {
 
   private var timer: Timer?
   private var lastChangeCount: Int = 0
+  /// 最近一次入库条目的内容哈希（仅主队列读写）
   private var lastHash: String?
+  /// 最近一次入库图片的视觉指纹（拦截 TIFF→PNG 双写等视觉重复；nil 表示非图片或算不出）
+  private var lastVisualHash: String?
   private var lastChangeAt: Date = Date()
   private var isPanelVisible = false
   private(set) var isRunning = false
@@ -173,19 +176,23 @@ final class ClipboardMonitor {
         return
       }
 
-      let category: ClipboardItem.Category = Self.isLink(trimmed) ? .link : .text
-      let hash = ClipboardHashing.sha256Hex(Data(trimmed.utf8))
+      // Unicode NFC 归一化：同一可见文本的 NFD/NFC 字节形式不同，
+      // 不归一会让「看起来一样」的内容以不同哈希重复入库（中文场景高发）
+      let normalized = trimmed.precomposedStringWithCanonicalMapping
+
+      let category: ClipboardItem.Category = Self.isLink(normalized) ? .link : .text
+      let hash = ClipboardHashing.sha256Hex(Data(normalized.utf8))
       guard hash != lastHash else { return }
       lastHash = hash
 
-      let preview = String(trimmed.prefix(ClipboardConstants.previewLimit))
+      let preview = String(normalized.prefix(ClipboardConstants.previewLimit))
       store.insert(
         category: category,
         contentHash: hash,
         preview: preview,
-        fullText: trimmed,
+        fullText: normalized,
         imagePath: nil,
-        byteSize: trimmed.utf8.count,
+        byteSize: normalized.utf8.count,
         sourceApp: sourceApp
       ) { [weak self] item in
         if let item, let self {
@@ -195,7 +202,7 @@ final class ClipboardMonitor {
     }
   }
 
-  /// 图片捕获：哈希先行，重活（TIFF→PNG 转码）全部离开轮询路径（学 tinycast）
+  /// 图片捕获：后台转码算指纹，回主队列做去重裁决（lastHash 仅在主队列读写，无数据竞争）
   private func captureImage(_ data: Data, sourceApp: String?) {
     guard data.count <= ClipboardConstants.maxImageBytes else {
       Logger.debug("超大图片跳过入库 (\(data.count) 字节)", module: "Clipboard")
@@ -207,24 +214,31 @@ final class ClipboardMonitor {
       let pngData = Self.normalizeToPNG(data)
       guard let pngData, !pngData.isEmpty else { return }
 
-      let hash = ClipboardHashing.sha256Hex(pngData)
-      DispatchQueue.main.async {
-        guard hash != self.lastHash else { return }
-        self.lastHash = hash
-      }
+      let byteHash = ClipboardHashing.sha256Hex(pngData)
+      // 视觉指纹（8×8 灰度均值阈值）：同一张图先写 TIFF 再更新 PNG 的双写场景字节不同，
+      // 但视觉相同——用指纹拦截这类「看起来一样」的重复行
+      let visualFingerprint = Self.visualFingerprint(pngData)
 
-      guard let path = self.store.saveImage(pngData, hash: hash) else { return }
-      self.store.insert(
-        category: .image,
-        contentHash: hash,
-        preview: "图片 \(pngData.count) 字节",
-        fullText: nil,
-        imagePath: path,
-        byteSize: pngData.count,
-        sourceApp: sourceApp
-      ) { [weak self] item in
-        if let item, let self {
-          DispatchQueue.main.async {
+      DispatchQueue.main.async {
+        if byteHash == self.lastHash { return }
+        if let fingerprint = visualFingerprint, fingerprint == self.lastVisualHash {
+          Logger.debug("图片视觉指纹命中最近条目，跳过重复入库", module: "Clipboard")
+          return
+        }
+        self.lastHash = byteHash
+        self.lastVisualHash = visualFingerprint
+
+        guard let path = self.store.saveImage(pngData, hash: byteHash) else { return }
+        self.store.insert(
+          category: .image,
+          contentHash: byteHash,
+          preview: "图片 \(pngData.count) 字节",
+          fullText: nil,
+          imagePath: path,
+          byteSize: pngData.count,
+          sourceApp: sourceApp
+        ) { [weak self] item in
+          if let item, let self {
             self.onNewItem?(item)
           }
         }
@@ -239,6 +253,53 @@ final class ClipboardMonitor {
     }
     guard let rep = NSBitmapImageRep(data: data) else { return nil }
     return rep.representation(using: .png, properties: [:])
+  }
+
+  /// 8×8 灰度视觉指纹（均值阈值 → 64 位十六进制）。仅用于相邻两次捕获的相似性判断。
+  private static func visualFingerprint(_ pngData: Data) -> String? {
+    guard let image = NSImage(data: pngData) else { return nil }
+    let side = 8
+    guard let rep = NSBitmapImageRep(
+      bitmapDataPlanes: nil,
+      pixelsWide: side,
+      pixelsHigh: side,
+      bitsPerSample: 8,
+      samplesPerPixel: 4,
+      hasAlpha: false,
+      isPlanar: false,
+      colorSpaceName: .deviceRGB,
+      bytesPerRow: 0,
+      bitsPerPixel: 0
+    ) else { return nil }
+    rep.size = NSSize(width: side, height: side)
+
+    NSGraphicsContext.saveGraphicsState()
+    defer { NSGraphicsContext.restoreGraphicsState() }
+    guard let context = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+    NSGraphicsContext.current = context
+    image.draw(
+      in: NSRect(x: 0, y: 0, width: side, height: side),
+      from: NSRect(origin: .zero, size: image.size),
+      operation: .copy,
+      fraction: 1.0
+    )
+    context.flushGraphics()
+
+    var grays: [Double] = []
+    grays.reserveCapacity(side * side)
+    for y in 0..<side {
+      for x in 0..<side {
+        guard let c = rep.colorAt(x: x, y: y) else { continue }
+        grays.append(Double(c.redComponent) * 0.299 + Double(c.greenComponent) * 0.587 + Double(c.blueComponent) * 0.114)
+      }
+    }
+    guard !grays.isEmpty else { return nil }
+    let average = grays.reduce(0, +) / Double(grays.count)
+    var bits = UInt64(0)
+    for (index, gray) in grays.prefix(64).enumerated() where gray > average {
+      bits |= (1 << UInt64(index))
+    }
+    return String(bits, radix: 16)
   }
 
   /// 链接判定：单行、可解析、http/https 协议

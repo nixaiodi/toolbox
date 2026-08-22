@@ -96,19 +96,22 @@ struct ClipboardPanelView: View {
   private var itemList: some View {
     ScrollViewReader { proxy in
       listScrollContent
-        .onChange(of: viewModel.selectedIndex) { _, newIndex in
-          guard let index = newIndex else { return }
-          proxy.scrollTo(index, anchor: .center)
+        .onChange(of: viewModel.selectedHash) { _, newHash in
+          guard let hash = newHash else { return }
+          proxy.scrollTo(hash, anchor: .center)
         }
     }
     .padding(.top, 6)
   }
 
+  /// 行身份 = contentHash（数据库 UNIQUE 约束保证唯一）。
+  /// 不使用下标身份：置顶插入会让全体下标位移，LazyVStack 整批重建行视图，
+  /// 是「条目显示两遍」渲染伪影的根因。
   private var listScrollContent: some View {
     ScrollView(showsIndicators: false) {
       LazyVStack(spacing: 4) {
-        ForEach(itemPairs, id: \.element.id) { pair in
-          itemRow(at: pair.offset, item: pair.element)
+        ForEach(viewModel.items, id: \.contentHash) { item in
+          itemRow(item: item)
         }
       }
       .padding(.horizontal, 10)
@@ -116,19 +119,14 @@ struct ClipboardPanelView: View {
     }
   }
 
-  private var itemPairs: [(offset: Int, element: ClipboardItem)] {
-    Array(viewModel.items.enumerated())
-  }
-
   @ViewBuilder
-  private func itemRow(at index: Int, item: ClipboardItem) -> some View {
-    let selected = viewModel.selectedIndex == index
+  private func itemRow(item: ClipboardItem) -> some View {
+    let selected = viewModel.selectedHash == item.contentHash
     ClipboardItemRow(item: item, isSelected: selected)
-      .id(index)
       .contentShape(Rectangle())
       .onHover { hovering in
         guard hovering else { return }
-        viewModel.select(at: index)
+        viewModel.select(hash: item.contentHash)
       }
       .onTapGesture {
         onPick(item)
