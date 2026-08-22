@@ -196,6 +196,7 @@
 - 定时清理：不清理/保留 1 天/7 天/30 天（默认 30 天）；
 - 条数上限：100/200/500（默认 200）；
 - 「清空」按钮：删除全部历史与图片文件，面板若打开同步刷新。
+- 存储位置：显示当前目录（默认 `~/Library/Application Support/Toolbox/Clipboard`，设置值为空即默认），「选择…」换目录并自动迁移数据，「恢复默认」回迁。迁移流程：暂停捕获→关库→搬 history.db 与 Images→新位置重开→**改写库内图片绝对路径记录**→恢复运行；失败自动按原位置回滚重开。目标已有 history.db 时保留目标数据（原数据原地不动）。
 
 ### 11.4 剪切板关键常量
 
@@ -210,7 +211,7 @@
 | 图片入库上限 | 5MB | ClipboardConstants `maxImageBytes` |
 | 预览长度 | 300 字符 | ClipboardConstants `previewLimit` |
 | 清理节拍 | ~60s 一次 | ClipboardMonitor.swift `runHousekeepingIfNeeded` |
-| 存储路径 | ~/Library/Application Support/Toolbox/Clipboard/ | ClipboardStore.swift |
+| 存储路径（默认） | ~/Library/Application Support/Toolbox/Clipboard/（可改，设置键 clipboardStoragePath，迁移含图片路径记录改写） | ClipboardStore.swift |
 
 ### 11.5 剪切板回归清单（新增）
 
