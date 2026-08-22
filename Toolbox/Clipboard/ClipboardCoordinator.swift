@@ -51,6 +51,7 @@ final class ClipboardCoordinator {
     isActive = false
     hotkeyManager.uninstall()
     panelController?.hide()
+    panelController = nil  // 连面板窗口/SwiftUI 树一起释放，做到零残留
     monitor.stop()
     store.close()
     Logger.info("剪切板功能已停用（能耗归零）", module: "Clipboard")
