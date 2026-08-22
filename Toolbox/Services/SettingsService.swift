@@ -80,6 +80,43 @@ class SettingsService: ObservableObject {
     }
   }
 
+  // MARK: - 剪切板（F1）
+
+  /// 剪切板历史功能开关（默认 true，李工明确要求此功能）
+  @Published var enableClipboardHistory: Bool {
+    didSet {
+      UserDefaults.standard.set(enableClipboardHistory, forKey: AppSettings.enableClipboardHistory)
+    }
+  }
+
+  /// 呼出剪切板面板的快捷键 keyCode（Carbon 虚拟键码，默认 9 = V）
+  @Published var clipboardHotkeyCode: Int {
+    didSet {
+      UserDefaults.standard.set(clipboardHotkeyCode, forKey: AppSettings.clipboardHotkeyCode)
+    }
+  }
+
+  /// 呼出剪切板面板的快捷键修饰键（Carbon modifier 掩码，默认 optionKey = 2048）
+  @Published var clipboardHotkeyModifiers: Int {
+    didSet {
+      UserDefaults.standard.set(clipboardHotkeyModifiers, forKey: AppSettings.clipboardHotkeyModifiers)
+    }
+  }
+
+  /// 历史保留天数（0 = 不自动清理；可选 1/7/30，默认 30）
+  @Published var clipboardRetentionDays: Int {
+    didSet {
+      UserDefaults.standard.set(clipboardRetentionDays, forKey: AppSettings.clipboardRetentionDays)
+    }
+  }
+
+  /// 历史条数上限（默认 200）
+  @Published var clipboardMaxItems: Int {
+    didSet {
+      UserDefaults.standard.set(clipboardMaxItems, forKey: AppSettings.clipboardMaxItems)
+    }
+  }
+
   // MARK: - Initialization
 
   init() {
@@ -92,5 +129,10 @@ class SettingsService: ObservableObject {
     self.enableEdgeDock = UserDefaults.standard.object(forKey: AppSettings.enableEdgeDock) as? Bool ?? true
     self.enableScrollWheelFlip = UserDefaults.standard.object(forKey: AppSettings.enableScrollWheelFlip) as? Bool ?? false
     self.manageNativeTiling = UserDefaults.standard.object(forKey: AppSettings.manageNativeTiling) as? Bool ?? true
+    self.enableClipboardHistory = UserDefaults.standard.object(forKey: AppSettings.enableClipboardHistory) as? Bool ?? true
+    self.clipboardHotkeyCode = UserDefaults.standard.object(forKey: AppSettings.clipboardHotkeyCode) as? Int ?? 9
+    self.clipboardHotkeyModifiers = UserDefaults.standard.object(forKey: AppSettings.clipboardHotkeyModifiers) as? Int ?? 2048
+    self.clipboardRetentionDays = UserDefaults.standard.object(forKey: AppSettings.clipboardRetentionDays) as? Int ?? 30
+    self.clipboardMaxItems = UserDefaults.standard.object(forKey: AppSettings.clipboardMaxItems) as? Int ?? 200
   }
 }

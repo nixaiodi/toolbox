@@ -1,0 +1,114 @@
+// Copyright 2026 Toolbox. All rights reserved.
+//
+// ClipboardCoordinator.swift
+// 剪切板模块组合根（F1）
+//
+// 职责：按功能开关统一启停 监听器/热键/面板；睡眠唤醒钩子转发；
+// 对外提供 clearAllHistory 给设置页调用。面板懒创建（首次呼出才建窗，降低启动成本）。
+
+import Foundation
+
+/// 剪切板模块协调器
+final class ClipboardCoordinator {
+
+  /// 模块内单例引用（设置页清空按钮等场景使用；模式对齐 AppDelegate.sharedEdgeDock）
+  private(set) weak static var shared: ClipboardCoordinator?
+
+  private let store: ClipboardStore
+  private let monitor: ClipboardMonitor
+  private let hotkeyManager = ClipboardHotkeyManager()
+  private let settingsService: SettingsService
+
+  /// 面板懒创建：首次呼出才构建窗口
+  private var panelController: ClipboardPanelController?
+
+  private(set) var isActive = false
+
+  init(settingsService: SettingsService, store: ClipboardStore, monitor: ClipboardMonitor) {
+    self.settingsService = settingsService
+    self.store = store
+    self.monitor = monitor
+    ClipboardCoordinator.shared = self
+
+    hotkeyManager.onHotkey = { [weak self] in
+      self?.togglePanel()
+    }
+  }
+
+  // MARK: - 启停（功能开关唯一入口）
+
+  func start() {
+    guard !isActive else { return }
+    isActive = true
+    if !store.isOpen {
+      Logger.warning("剪切板数据库不可用，历史将无法持久化", module: "Clipboard")
+    }
+    applyHotkey()
+    monitor.start()
+    Logger.info("剪切板功能已启用", module: "Clipboard")
+  }
+
+  func stop() {
+    guard isActive else { return }
+    isActive = false
+    hotkeyManager.uninstall()
+    panelController?.hide()
+    monitor.stop()
+    store.close()
+    Logger.info("剪切板功能已停用（能耗归零）", module: "Clipboard")
+  }
+
+  /// 快捷键设置变化时重注册（仅在功能开启状态下生效）
+  func applyHotkey() {
+    guard isActive else { return }
+    hotkeyManager.install(
+      keyCode: settingsService.clipboardHotkeyCode,
+      modifiers: settingsService.clipboardHotkeyModifiers
+    )
+  }
+
+  // MARK: - 睡眠/唤醒（AppDelegate 钩子转发）
+
+  func suspend() {
+    monitor.suspend()
+  }
+
+  func resume() {
+    guard isActive else { return }
+    monitor.resume()
+  }
+
+  // MARK: - 面板
+
+  func togglePanel() {
+    guard isActive else { return }
+    let controller = ensurePanel()
+    controller.toggle()
+  }
+
+  /// 设置页「立即清空」：清库 + 刷新已打开的面板
+  func clearAllHistory() {
+    store.clearAll { [weak self] in
+      guard let self else { return }
+      self.panelController?.reloadAfterClear()
+      Logger.info("剪切板历史已手动清空", module: "Clipboard")
+    }
+  }
+
+  // MARK: - Private
+
+  private func ensurePanel() -> ClipboardPanelController {
+    if let controller = panelController {
+      return controller
+    }
+    let controller = ClipboardPanelController(store: store, settingsService: settingsService)
+    controller.onVisibilityChange = { [weak self] visible in
+      self?.monitor.setPanelVisible(visible)
+    }
+    monitor.onNewItem = { [weak controller] item in
+      controller?.prepend(item: item)
+    }
+    panelController = controller
+    return controller
+  }
+}

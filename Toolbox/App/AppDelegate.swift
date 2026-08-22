@@ -39,6 +39,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   private var scrollWheelFlipper: ScrollWheelFlipper?
 
+  // MARK: - 剪切板（F1）
+
+  private var clipboardCoordinator: ClipboardCoordinator?
+  private var clipboardEnableCancellable: AnyCancellable?
+  private var clipboardHotkeyCancellable: AnyCancellable?
+
   // MARK: - UI
 
   private var menuBarController: MenuBarController?
@@ -115,6 +121,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     )
     self.menuBarController = menuBar
 
+    // 4.5 剪切板模块（F1）：不依赖权限，随功能开关启停
+    setupClipboard(settings: settings)
+
     // 5. 设置权限授权后的回调
     accessibility.onAllPermissionsGranted = { [weak self] in
       self?.initializeCoreEngine()
@@ -144,6 +153,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     missionControlDetector?.stopDetection()
     windowHoverTracker?.stopTracking()
     eventTapManager?.uninstall()
+    clipboardCoordinator?.suspend()
     Logger.info("System going to sleep — all components suspended", module: "AppDelegate")
   }
 
@@ -155,6 +165,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     scrollWheelFlipper?.resume()
     missionControlDetector?.startDetection()  // 重启MC检测（含Dock observer注册 + 状态重置）
     eventTapManager?.install()
+    if settingsService?.enableClipboardHistory == true {
+      clipboardCoordinator?.resume()  // 唤醒重启监听（内部重新基线 changeCount）
+    }
     Logger.info("System woke up — all components resumed", module: "AppDelegate")
   }
 
@@ -162,10 +175,50 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // Restore all hidden docked windows before exit
     edgeDockCoordinator?.uninstall()
     edgeDockCoordinator = nil
+    clipboardCoordinator?.stop()
+    clipboardCoordinator = nil
     teardownCoreEngine()
     // P0-8：用户关闭了「接管系统原生分屏」时，退出前还原系统设置
     AppDelegate.restoreNativeWindowTilingIfDisabled()
     Logger.info("Application will terminate", module: "AppDelegate")
+  }
+
+  // MARK: - 剪切板（F1）
+
+  /// 初始化剪切板模块：按开关启停；快捷键变化即时重注册
+  private func setupClipboard(settings: SettingsService) {
+    let store = ClipboardStore()
+    let monitor = ClipboardMonitor(store: store, settingsService: settings)
+    let coordinator = ClipboardCoordinator(settingsService: settings, store: store, monitor: monitor)
+    self.clipboardCoordinator = coordinator
+
+    if settings.enableClipboardHistory {
+      coordinator.start()
+    } else {
+      Logger.info("剪切板功能当前为关闭状态，跳过启动", module: "AppDelegate")
+    }
+
+    clipboardEnableCancellable = settings.$enableClipboardHistory
+      .dropFirst()
+      .removeDuplicates()
+      .receive(on: DispatchQueue.main)
+      .sink { enabled in
+        if enabled {
+          coordinator.start()
+        } else {
+          coordinator.stop()
+        }
+      }
+
+    clipboardHotkeyCancellable = Publishers.CombineLatest(
+      settings.$clipboardHotkeyCode,
+      settings.$clipboardHotkeyModifiers
+    )
+    .dropFirst()
+    .receive(on: DispatchQueue.main)
+    .sink { [weak coordinator] _, _ in
+      coordinator?.applyHotkey()
+    }
   }
 
   // MARK: - Core Engine Initialization

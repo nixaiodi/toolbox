@@ -25,4 +25,17 @@ enum AppSettings {
   static let enableScrollWheelFlip = "enableScrollWheelFlip"
   /// 接管系统原生窗口整理开关（关闭后启动不改写系统设置，退出时还原）
   static let manageNativeTiling = "manageNativeTiling"
+
+  // MARK: - 剪切板（F1）
+
+  /// 剪切板历史功能开关
+  static let enableClipboardHistory = "enableClipboardHistory"
+  /// 呼出剪切板面板的快捷键 keyCode（Carbon 虚拟键码，默认 9 = V）
+  static let clipboardHotkeyCode = "clipboardHotkeyCode"
+  /// 呼出剪切板面板的快捷键修饰键（Carbon modifier 掩码，默认 optionKey = 2048）
+  static let clipboardHotkeyModifiers = "clipboardHotkeyModifiers"
+  /// 历史保留天数（0 = 不自动清理，可选 1/7/30）
+  static let clipboardRetentionDays = "clipboardRetentionDays"
+  /// 历史条数上限
+  static let clipboardMaxItems = "clipboardMaxItems"
 }
