@@ -30,3 +30,6 @@ website/
 *.docx
 *.html
 
+
+# SwiftPM 构建产物（轻截图历史工程，迁移前留档时排除）
+轻截图/FeatherSnap/.build/
