@@ -151,11 +151,11 @@ final class ClipboardMonitor {
   private func captureCurrentPasteboard() {
     let types = Set(pasteboard.types ?? [])
 
-    // 防自捕获：自己写回的内容带内部标记，跳过
+    // 防自捕获：自己写回的内容带内部标记，跳过。
+    // 这是防回环机制而非内容过滤——只针对本工具箱写回的条目；
+    // 用户复制的一切内容（含密码管理器打标 ConcealedType / 瞬态 / 自动生成类型）一律入库
+    // （李工 2026-08-24 明确：纯本地软件全量记录，禁止按类型黑名单过滤）。
     if types.contains(NSPasteboard.PasteboardType(ClipboardConstants.internalMarkerType)) { return }
-
-    // 敏感内容忽略（密码管理器打标 / 瞬态 / 自动生成），零权限成本
-    if !types.isDisjoint(with: ClipboardConstants.ignoredTypeSet) { return }
 
     let sourceApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
 
@@ -167,18 +167,12 @@ final class ClipboardMonitor {
       }
     }
 
-    // 文本 / 链接
-    if let text = pasteboard.string(forType: .string) {
-      let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !trimmed.isEmpty else { return }
-      guard trimmed.utf8.count <= ClipboardConstants.maxTextBytes else {
-        Logger.debug("超长文本跳过入库 (\(trimmed.utf8.count) 字节)", module: "Clipboard")
-        return
-      }
-
+    // 文本 / 链接（任何内容一律入库，无大小上限——李工 2026-08-24 明确）
+    if let text = pasteboard.string(forType: .string), !text.isEmpty {
       // Unicode NFC 归一化：同一可见文本的 NFD/NFC 字节形式不同，
-      // 不归一会让「看起来一样」的内容以不同哈希重复入库（中文场景高发）
-      let normalized = trimmed.precomposedStringWithCanonicalMapping
+      // 不归一会让「看起来一样」的内容以不同哈希重复入库（中文场景高发）。
+      // 归一化仅统一编码形式，不删改任何字符；原文按原样记录。
+      let normalized = text.precomposedStringWithCanonicalMapping
 
       let category: ClipboardItem.Category = Self.isLink(normalized) ? .link : .text
       let hash = ClipboardHashing.sha256Hex(Data(normalized.utf8))
@@ -202,13 +196,9 @@ final class ClipboardMonitor {
     }
   }
 
-  /// 图片捕获：后台转码算指纹，回主队列做去重裁决（lastHash 仅在主队列读写，无数据竞争）
+  /// 图片捕获：后台转码算指纹，回主队列做去重裁决（lastHash 仅在主队列读写，无数据竞争）。
+  /// 任何大小一律入库，无字节上限——李工 2026-08-24 明确。
   private func captureImage(_ data: Data, sourceApp: String?) {
-    guard data.count <= ClipboardConstants.maxImageBytes else {
-      Logger.debug("超大图片跳过入库 (\(data.count) 字节)", module: "Clipboard")
-      return
-    }
-
     DispatchQueue.global(qos: .utility).async { [weak self] in
       guard let self else { return }
       let pngData = Self.normalizeToPNG(data)
