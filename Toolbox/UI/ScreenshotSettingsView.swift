@@ -1,9 +1,11 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
 // ScreenshotSettingsView.swift
-// 工具箱 Popover「截图」标签页（F3，原独立应用「轻截图」设置项并入）
+// 工具箱面板「截图」设置 tab（F3，原独立应用「轻截图」并入）
 //
-// 职责：功能开关 + 快捷截图入口 + 生效热键展示 + 完整设置窗/数据目录入口。
+// 内容：功能开关 / 快捷截图入口 / 生效热键表 / 设置窗与数据目录入口。
+// 样式与其他四个 tab 统一：黑色半透明磨砂卡片（glassCard）+ 白色胶囊按钮，
+// 禁用强调色（2026-08-24 李工反馈蓝色系与整体视觉不统一）。
 // 热键自定义与历史保留条数在完整设置窗（SettingsController）中——复用原界面零重写。
 
 import SwiftUI
@@ -16,63 +18,96 @@ struct ScreenshotSettingsView: View {
   @State private var combos: [HotkeyAction: HotkeyCombo] = [:]
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      // 功能开关
-      HStack {
-        Text("启用截图").font(.system(size: 13)).foregroundColor(.white)
-        Spacer()
-        GlassToggle(isOn: $settingsService.enableScreenshot)
+    ScrollView(showsIndicators: false) {
+      VStack(spacing: 12) {
+        enableCard
+        if settingsService.enableScreenshot {
+          captureCard
+          hotkeyCard
+          entryCard
+        }
       }
-      .padding(.top, 2)
-
-      if settingsService.enableScreenshot {
-        // 快捷入口
-        HStack(spacing: 8) {
-          actionButton("区域截图") { ScreenshotModule.active?.captureRegion() }
-          actionButton("全屏截图") { ScreenshotModule.active?.captureFullScreen() }
-          actionButton("上次区域") { ScreenshotModule.active?.captureLastRegion() }
-        }
-
-        // 生效热键列表
-        VStack(alignment: .leading, spacing: 6) {
-          Text("快捷键").font(.system(size: 11, weight: .medium))
-            .foregroundColor(.white.opacity(0.5))
-          ForEach(HotkeyAction.allCases, id: \.self) { action in
-            HStack {
-              Text(action.displayName)
-                .font(.system(size: 12))
-                .foregroundColor(.white.opacity(0.85))
-              Spacer()
-              Text(hotkeyText(for: action))
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundColor(.white.opacity(0.65))
-            }
-          }
-          if hasFallback {
-            Text("部分快捷键被占用已自动回退，点「更多设置」查看生效组合")
-              .font(.system(size: 10))
-              .foregroundColor(.orange.opacity(0.85))
-          }
-        }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.05)))
-
-        // 更多设置 / 数据目录
-        HStack(spacing: 14) {
-          linkButton("更多设置…") { ScreenshotModule.active?.showSettings() }
-          linkButton("打开截图文件夹") { ScreenshotModule.active?.openSaveFolder() }
-          Spacer()
-        }
-      } else {
-        Text("截图功能已关闭，菜单栏右键与全局快捷键均不可用")
-          .font(.system(size: 11))
-          .foregroundColor(.white.opacity(0.45))
-      }
-
-      Spacer(minLength: 0)
     }
     .onAppear { refresh() }
     .onReceive(settingsService.$enableScreenshot) { _ in refresh() }
+  }
+
+  // MARK: - 功能开关卡片
+
+  private var enableCard: some View {
+    glassCard("截图") {
+      settingRow(
+        icon: "camera.viewfinder",
+        label: "启用截图",
+        subtitle: "区域 / 全屏 / 上次区域 / 贴图"
+      ) {
+        GlassToggle(isOn: $settingsService.enableScreenshot)
+      }
+    }
+  }
+
+  // MARK: - 快捷入口卡片
+
+  private var captureCard: some View {
+    glassCard("快捷截图") {
+      HStack(spacing: 8) {
+        actionButton("区域", systemImage: "crop") { ScreenshotModule.active?.captureRegion() }
+        actionButton("全屏", systemImage: "display") { ScreenshotModule.active?.captureFullScreen() }
+        actionButton("上次区域", systemImage: "arrow.counterclockwise") { ScreenshotModule.active?.captureLastRegion() }
+      }
+      .padding(.horizontal, 16)
+      .padding(.top, 4)
+      .padding(.bottom, 12)
+    }
+  }
+
+  // MARK: - 生效热键卡片
+
+  private var hotkeyCard: some View {
+    glassCard("快捷键") {
+      VStack(spacing: 0) {
+        ForEach(HotkeyAction.allCases, id: \.self) { action in
+          HStack {
+            Text(action.displayName)
+              .font(.system(size: 12))
+              .foregroundColor(.white.opacity(0.85))
+            Spacer()
+            Text(hotkeyText(for: action))
+              .font(.system(size: 11, weight: .medium, design: .monospaced))
+              .foregroundColor(.white.opacity(0.65))
+          }
+          .padding(.horizontal, 16)
+          .padding(.vertical, 6)
+
+          if action != HotkeyAction.allCases.last {
+            Divider().background(Color.white.opacity(0.07))
+          }
+        }
+      }
+      .padding(.bottom, 4)
+    }
+  }
+
+  // MARK: - 入口卡片
+
+  private var entryCard: some View {
+    glassCard("更多") {
+      HStack(spacing: 8) {
+        entryButton("热键与历史设置…") { ScreenshotModule.active?.showSettings() }
+        entryButton("打开截图文件夹") { ScreenshotModule.active?.openSaveFolder() }
+      }
+      .padding(.horizontal, 16)
+      .padding(.top, 4)
+      .padding(.bottom, 12)
+
+      if hasFallbackHotkeys {
+        Text("部分默认快捷键被占用已自动回退，以「热键与历史设置」中为准")
+          .font(.system(size: 9.5))
+          .foregroundColor(.orange.opacity(0.85))
+          .padding(.horizontal, 16)
+          .padding(.bottom, 10)
+      }
+    }
   }
 
   // MARK: - Helpers
@@ -82,7 +117,7 @@ struct ScreenshotSettingsView: View {
     combos = ScreenshotModule.active?.effectiveCombos ?? [:]
   }
 
-  private var hasFallback: Bool {
+  private var hasFallbackHotkeys: Bool {
     ScreenshotModule.active?.fallbackHotkeys.contains(where: \.usedFallback) == true
   }
 
@@ -91,29 +126,102 @@ struct ScreenshotSettingsView: View {
     return "\(c.displayString)\(action.displayLetter)"
   }
 
-  private func actionButton(_ title: String, action: @escaping () -> Void) -> some View {
+  /// 快捷截图按钮：触发前先收起面板，避免暗幕覆盖层与弹层抢层级
+  private func actionButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
     Button(action: {
-      // 面板是 transient 弹层：触发截图会话前先收起，避免暗幕覆盖层与弹层抢层级
       NSApp.sendAction(#selector(NSPopover.performClose(_:)), to: nil, from: nil)
       action()
     }) {
-      Text(title)
-        .font(.system(size: 12, weight: .medium))
-        .foregroundColor(.white)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 7)
-        .background(Capsule().fill(Color.accentColor.opacity(0.28)))
-        .overlay(Capsule().stroke(Color.accentColor.opacity(0.5), lineWidth: 1))
+      VStack(spacing: 4) {
+        Image(systemName: systemImage)
+          .font(.system(size: 14))
+        Text(title)
+          .font(.system(size: 11, weight: .medium))
+      }
+      .foregroundColor(.white)
+      .frame(maxWidth: .infinity)
+      .padding(.vertical, 9)
+      .background(
+        RoundedRectangle(cornerRadius: 9)
+          .fill(Color.white.opacity(0.08))
+          .overlay(
+            RoundedRectangle(cornerRadius: 9)
+              .stroke(Color.white.opacity(0.1), lineWidth: 0.5)
+          )
+      )
     }
     .buttonStyle(.plain)
   }
 
-  private func linkButton(_ title: String, action: @escaping () -> Void) -> some View {
+  private func entryButton(_ title: String, action: @escaping () -> Void) -> some View {
     Button(action: action) {
       Text(title)
-        .font(.system(size: 11))
-        .foregroundColor(.blue.opacity(0.9))
+        .font(.system(size: 11, weight: .medium))
+        .foregroundColor(.white)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(Color.white.opacity(0.12)))
     }
     .buttonStyle(.plain)
+  }
+
+  // MARK: - 卡片容器（与 ClipboardSettingsView 同款样式语言）
+
+  private func glassCard<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    VStack(spacing: 0) {
+      HStack {
+        Text(title)
+          .font(.system(size: 10, weight: .semibold))
+          .foregroundColor(.white)
+          .textCase(.uppercase)
+        Spacer()
+      }
+      .padding(.horizontal, 16)
+      .padding(.top, 12)
+      .padding(.bottom, 6)
+
+      content()
+    }
+    .background(
+      RoundedRectangle(cornerRadius: 14)
+        .fill(Color.black.opacity(0.4))
+        .overlay(
+          RoundedRectangle(cornerRadius: 14)
+            .stroke(Color.white.opacity(0.1), lineWidth: 0.5)
+        )
+    )
+  }
+
+  private func rowIcon(_ name: String) -> some View {
+    Image(systemName: name)
+      .font(.system(size: 13))
+      .foregroundColor(.white.opacity(0.5))
+      .frame(width: 28, height: 28)
+      .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.08)))
+  }
+
+  private func settingRow<Trailing: View>(
+    icon: String,
+    label: String,
+    subtitle: String,
+    @ViewBuilder trailing: () -> Trailing
+  ) -> some View {
+    HStack {
+      HStack(spacing: 10) {
+        rowIcon(icon)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(label)
+            .font(.system(size: 13))
+            .foregroundColor(.white)
+          Text(subtitle)
+            .font(.system(size: 10))
+            .foregroundColor(.white.opacity(0.6))
+        }
+      }
+      Spacer()
+      trailing()
+    }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 12)
   }
 }

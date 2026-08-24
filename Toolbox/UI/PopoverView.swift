@@ -5,21 +5,21 @@
 
 import SwiftUI
 
-/// Popover 选中标签
+/// Popover 选中标签（顺序即面板展示顺序：李工 2026-08-24 指定截图、剪切板居前）
 enum PopoverTab: Int, CaseIterable {
-  case missionControl = 0
-  case windowArrangement = 1
-  case clipboard = 2
-  case cleaningMode = 3
-  case screenshot = 4
+  case screenshot = 0
+  case clipboard = 1
+  case missionControl = 2
+  case windowArrangement = 3
+  case cleaningMode = 4
 
   var title: String {
     switch self {
+    case .screenshot: return "截图"
+    case .clipboard: return "剪切板"
     case .missionControl: return "调度中心"
     case .windowArrangement: return "窗口排列"
-    case .clipboard: return "剪切板"
     case .cleaningMode: return "清理模式"
-    case .screenshot: return "截图"
     }
   }
 }
@@ -30,7 +30,7 @@ struct PopoverView: View {
   @ObservedObject var accessibilityService: AccessibilityService
   @ObservedObject var settingsService: SettingsService
 
-  @State private var selectedTab: PopoverTab = .missionControl
+  @State private var selectedTab: PopoverTab = .screenshot
 
   private var visibleTabs: [PopoverTab] {
     PopoverTab.allCases
@@ -83,12 +83,16 @@ struct PopoverView: View {
   // MARK: - Pill Tab Bar
 
   private var pillTabBar: some View {
-    HStack(spacing: 6) {
+    // 五个 tab 后总自然宽度超出面板可用宽度，SwiftUI 会对超宽 HStack 做不均匀压缩，
+    // 胶囊被挤成近圆形且各段变形程度不一（2026-08-24 李工反馈「有的圆有的不圆」）。
+    // 修复：所有段 frame(maxWidth:.infinity) 强制等宽均分——每段尺寸恒定一致，
+    // 与文字长度无关；容器内边距 20→16、段间距 6→5 为最长四字标题留出余量。
+    HStack(spacing: 5) {
       ForEach(visibleTabs, id: \.rawValue) { tab in
         pillTab(tab)
       }
     }
-    .padding(.horizontal, 20)
+    .padding(.horizontal, 16)
   }
 
   private func pillTab(_ tab: PopoverTab) -> some View {
@@ -99,9 +103,11 @@ struct PopoverView: View {
     }) {
       Text(tab.title)
         .font(.system(size: 12, weight: .medium))
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
         .foregroundColor(selectedTab == tab ? .white : .white.opacity(0.4))
-        .padding(.horizontal, 12)
         .padding(.vertical, 7)
+        .frame(maxWidth: .infinity)
         .background(
           Capsule()
             .fill(selectedTab == tab ? Color.white.opacity(0.15) : Color.white.opacity(0.06))
