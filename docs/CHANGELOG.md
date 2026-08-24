@@ -5,6 +5,41 @@
 
 ---
 
+## 2026-08-24 · 修复：截图热键设置闪退面移除 + 改键显示错误 + Carbon 串扰（F3-R2）
+
+> 需求来源：李工实测反馈——①设置截图快捷键后应用闪退；②设置 ⌥F1 后界面仍显示默认 ⌥A；
+> ③旧设置窗风格与工具箱不统一。
+
+### 根因与修复
+
+1. **改键后仍显示旧默认（实锤修复）**：旧界面渲染文案 = 修饰键符号 + **动作固定字母**
+   （`displayString + displayLetter`），与实际录制的键码无关——⌥F1 存储成功
+   （defaults 解码实锤 `{"region":{"keyCode":122,"modifiers":2048}}`）但显示恒为 "⌥A"。
+   修复：HotkeyKit 新增 `HotkeyKeyName` 键码表（含 F1–F12）+ `HotkeyCombo.displayFull`，
+   所有展示一律用实际键名；用户已保存的 ⌥F1 无需重设即正确显示。
+2. **Carbon 热键跨模块串扰（真实缺陷，顺手根治）**：剪贴板热键 handler 不校验签名、
+   对一切 kEventHotKeyPressed 返回 noErr 并触发自己——同进程的截图热键按下时会同时误开剪切板面板。
+   双向修复：剪贴板（'TBCB'）与截图（'fshp'）两个 handler 均校验 EventHotKeyID 签名+ID，
+   不匹配返回 eventNotHandledErr 交还事件流。
+3. **闪退面整体移除**：两次注入复现未果（无 .ips 崩溃报告），但崩溃发生在旧自绘设置窗栈
+   （NSWindow+自定义第一响应者录制器+通知回环）。处置：整个旧栈删除，热键设置改为面板内行内录制
+   （复刻剪切板页成熟模式：本地监视器仅录制期间存在），既满足风格统一诉求也消灭该类故障面。
+
+### 其他改动
+
+- 「截图」页新增「历史记录」保留档位（10–100 条 Picker）与「数据」目录卡片；
+- 截图动作入口加单行 INFO 日志（低频，[FSBAR] 先例），路由问题可凭日志定位；
+- 删除 `Toolbox/Screenshot/UI/SettingsWindow.swift`（SettingsController/HotkeyRecorderView 随之退役）。
+
+- 改动文件：`Toolbox/Screenshot/ScreenshotModule.swift`、`Toolbox/Screenshot/HotkeyKit/HotkeyCombo.swift`、
+  `Toolbox/Screenshot/HotkeyKit/HotkeyManager.swift`、`Toolbox/UI/ScreenshotSettingsView.swift`、
+  `Toolbox/Clipboard/ClipboardHotkeyManager.swift`。
+- 验证：build 成功（双门禁）；系统级按键注入实测——⌥F1 触发区域会话日志 ✅、⌥V 剪贴板面板状态翻转 ✅、
+  未注册组合零路由 ✅、全程进程存活 ✅。⚠ 注意：从终端直启二进制时 TCC 屏幕录制归属终端上下文，
+  权限引导窗会出现属正常现象；经 Finder/open 启动不受影响。
+
+---
+
 ## 2026-08-24 · 优化：面板 tab 顺序与 UI 统一（F3-R1）
 
 > 需求来源：李工验收反馈三条——①tab 顺序调整为截图、剪切板居前；②部分 tab 胶囊被挤成圆形；

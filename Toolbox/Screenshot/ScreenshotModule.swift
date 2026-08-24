@@ -60,10 +60,9 @@ final class ScreenshotModule {
             }
         }
 
-        SettingsController.activate(hotkeys: hotkeys)
         fallbackHotkeys = hotkeys.registerWithOverrides()
         for hk in fallbackHotkeys where hk.usedFallback {
-            NSLog("⚠️ 截图默认热键被占用，已回退: \(hk.action.rawValue) → \(hk.combo.displayString)\(hk.action.displayLetter)")
+            NSLog("⚠️ 截图默认热键被占用，已回退: \(hk.action.rawValue) → \(hk.combo.displayFull)")
         }
         Logger.info("截图模块已启动（\(fallbackHotkeys.count) 个热键就绪）", module: "Screenshot")
     }
@@ -98,6 +97,8 @@ final class ScreenshotModule {
     func handle(_ action: HotkeyAction) {
         // 与其他模块一致：全局「暂停功能」时热键不动作
         guard settings?.isPaused != true else { return }
+        // 单行低频日志（同 [FSBAR] 先例）：验证签名过滤后路由正确性的现场证据
+        Logger.info("截图动作触发: \(action.rawValue)", module: "Screenshot")
         switch action {
         case .region:     coordinator.start(mode: .region)
         case .fullScreen: coordinator.start(mode: .fullScreen)
@@ -111,8 +112,22 @@ final class ScreenshotModule {
     @objc func captureFullScreen() { handle(.fullScreen) }
     @objc func captureLastRegion() { handle(.lastRegion) }
 
-    func showSettings() {
-        SettingsController.shared?.show()
+    // MARK: - 热键设置（面板「截图」页行内录制调用）
+
+    /// 应用新组合：注册 + 持久化 + HUD 反馈。失败（被占用等）返回 false，原组合保持。
+    @discardableResult
+    func applyCombo(_ action: HotkeyAction, combo: HotkeyCombo) -> Bool {
+        do {
+            let final = try hotkeys.register(action, combo: combo)
+            HotkeyStore.save(final, for: action)
+            HUD.show("✓ \(action.displayName)已设为 \(final.displayFull)", duration: 2.2)
+            Logger.info("热键已更新: \(action.rawValue) → \(final.displayFull)", module: "Screenshot")
+            return true
+        } catch {
+            HUD.show("❌ 该组合已被占用，换一个试试", duration: 2.2)
+            Logger.warning("热键设置失败: \(action.rawValue) \(combo.displayFull)", module: "Screenshot")
+            return false
+        }
     }
 
     func openSaveFolder() {

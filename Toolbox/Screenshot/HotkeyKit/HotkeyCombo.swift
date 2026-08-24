@@ -78,4 +78,33 @@ public extension HotkeyCombo {
         if modifiers & HotkeyCombo.command != 0 { s += "⌘" }
         return s
     }
+
+    /// 完整可读文案：修饰键 + **实际键名**（如 "⌥F1"）。
+    /// ⚠ 设置页/菜单一律用本属性展示——此前误用 displayString+动作固定字母，
+    /// 导致改键为非字母键后仍显示旧默认（2026-08-24 李工实测踩坑）。
+    var displayFull: String {
+        displayString + HotkeyKeyName.name(keyCode)
+    }
+}
+
+/// 键码 → 可读键名（含 F 键区）。仅展示用，注册链不受影响。
+public enum HotkeyKeyName {
+    public static func name(_ keyCode: UInt32) -> String {
+        names[Int(keyCode)] ?? "Key(\(keyCode))"
+    }
+
+    public static let names: [Int: String] = [
+        0: "A", 1: "S", 2: "D", 3: "F", 4: "H", 5: "G", 6: "Z", 7: "X",
+        8: "C", 9: "V", 11: "B", 12: "Q", 13: "W", 14: "E", 15: "R",
+        16: "Y", 17: "T", 31: "O", 32: "U", 34: "I", 35: "P", 37: "L",
+        38: "J", 40: "K", 45: "N", 46: "M",
+        18: "1", 19: "2", 20: "3", 21: "4", 23: "5", 22: "6", 26: "7", 28: "8", 25: "9", 29: "0",
+        27: "-", 24: "=", 33: "[", 30: "]", 41: ";", 39: "'", 43: ",", 44: "/", 47: ".",
+        49: "空格", 36: "↩", 51: "⌫", 53: "Esc", 48: "Tab",
+        123: "←", 124: "→", 125: "↓", 126: "↑", 115: "Home", 119: "End",
+        116: "PgUp", 121: "PgDn",
+        // F 键区（李工 2026-08-24 实测设置 ⌥F1 场景）
+        122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6",
+        98: "F7", 100: "F8", 101: "F9", 109: "F10", 103: "F11", 111: "F12",
+    ]
 }

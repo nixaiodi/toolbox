@@ -27,6 +27,12 @@ final class ClipboardHotkeyManager {
   /// 静态引用：Carbon C 回调无法携带上下文，模块内单实例使用
   private static weak var activeInstance: ClipboardHotkeyManager?
 
+  /// 'TBCB' — Toolbox Clipboard。Carbon 事件会广播给同 target 的所有 handler，
+  /// 必须校验签名+ID 后才认领，否则截图等其他模块的热键会误触发剪切板面板
+  /// （2026-08-24 与截图模块集成时发现的串扰缺陷）。
+  private static let signature = OSType(0x5442_4342)
+  private static let hotkeyID: UInt32 = 1
+
   // MARK: - 启停
 
   func install(keyCode: Int, modifiers: Int) {
@@ -38,7 +44,23 @@ final class ClipboardHotkeyManager {
     var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
     let handlerStatus = InstallEventHandler(
       GetApplicationEventTarget(),
-      { (_, _, _) -> OSStatus in
+      { (_, eventRef, _) -> OSStatus in
+        guard let eventRef else { return OSStatus(eventNotHandledErr) }
+        var hkID = EventHotKeyID()
+        let status = GetEventParameter(
+          eventRef,
+          EventParamName(kEventParamDirectObject),
+          EventParamType(typeEventHotKeyID),
+          nil,
+          MemoryLayout<EventHotKeyID>.size,
+          nil,
+          &hkID
+        )
+        guard status == noErr,
+              hkID.signature == ClipboardHotkeyManager.signature,
+              hkID.id == ClipboardHotkeyManager.hotkeyID else {
+          return OSStatus(eventNotHandledErr)   // 他模块热键：不认领，交还事件流
+        }
         ClipboardHotkeyManager.activeInstance?.fire()
         return noErr
       },
@@ -55,7 +77,7 @@ final class ClipboardHotkeyManager {
     let registerStatus = RegisterEventHotKey(
       UInt32(keyCode),
       UInt32(modifiers),
-      EventHotKeyID(signature: OSType(0x54424342), id: 1),
+      EventHotKeyID(signature: Self.signature, id: Self.hotkeyID),
       GetApplicationEventTarget(),
       0,
       &hotkeyRef

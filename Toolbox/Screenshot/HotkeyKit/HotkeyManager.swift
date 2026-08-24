@@ -48,7 +48,7 @@ public final class HotkeyManager {
         unregister(action)
 
         var hotKeyRef: EventHotKeyRef?
-        let hotKeyID = EventHotKeyID(signature: signature, id: UInt32(action.idValue))
+        let hotKeyID = EventHotKeyID(signature: Self.signature, id: UInt32(action.idValue))
         let status = RegisterEventHotKey(
             combo.keyCode,
             combo.modifiers,
@@ -149,10 +149,10 @@ public final class HotkeyManager {
         onAction?(action)
     }
 
-    private var signature: OSType {
-        // 'fshp' — FeatherSnap
-        OSType(0x66736870)
-    }
+    /// 'fshp' — FeatherSnap。static 供 Carbon C 回调校验事件归属：
+    /// 同进程存在多个 RegisterEventHotKey 使用方（如剪贴板模块），
+    /// 每个 handler 都会收到所有热键事件，必须按签名过滤，否则互相误触发。
+    static let signature: OSType = OSType(0x66736870)
 }
 
 /// 顶层 C 可调用回调（无捕获，满足 C 函数指针转换）
@@ -173,6 +173,8 @@ private func hotkeyEventCallback(
         &hotKeyID
     )
     guard status == noErr else { return status }
+    // 签名不符 = 其他模块注册的热键，交还事件流（2026-08-24 跨模块串扰修复）
+    guard hotKeyID.signature == HotkeyManager.signature else { return OSStatus(eventNotHandledErr) }
     guard let userData else { return OSStatus(eventNotHandledErr) }
     let manager = Unmanaged<HotkeyManager>.fromOpaque(userData).takeUnretainedValue()
     manager.dispatch(id: hotKeyID.id)
