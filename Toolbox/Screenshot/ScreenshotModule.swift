@@ -1,0 +1,139 @@
+// Copyright 2026 Toolbox. All rights reserved.
+//
+// ScreenshotModule.swift
+// 工具箱 截图模块（F3）组合根
+//
+// 轻截图（FeatherSnap）并入工具箱的集成引导层：
+// - 原独立 App 的 AppDelegate 启动逻辑收拢于此（热键注册、权限门、历史清理、设置窗激活）
+// - 不再自建菜单栏图标与 NSApp 生命周期：入口由 MenuBarController 右键菜单 /
+//   Popover「截图」标签页提供；生命周期随宿主 AppDelegate（启停/暂停）
+// - Kit 层（CaptureKit/HotkeyKit/AnnotateKit/HistoryKit）零改动直接迁移，
+//   仅剥离跨模块 import（同单模块编译）；数据与设置保持原位：
+//   ~/Library/Application Support/FeatherSnap/history 与 UserDefaults fs.* 键
+//   （数据连续性优先，不做迁移写入——2026-08-24 集成决策）
+
+import AppKit
+import Combine
+
+/// 截图模块门面：宿主只需认识这一层
+@MainActor
+final class ScreenshotModule {
+
+    /// 模块单例引用（同 AppDelegate.sharedEdgeDock 模式）：菜单栏/Popover 入口经此访问。
+    /// stop 后置空——入口自动退化为不可用，无需逐处判空接线。
+    /// nonisolated：宿主（MenuBarController 等非严格并发类型）需在任意上下文读取；
+    /// 写入只发生在 start/stop（主线程生命周期回调），运行时安全性由调用约定保证。
+    nonisolated(unsafe) static private(set) weak var active: ScreenshotModule?
+
+    // MARK: - 内部组件（原 FeatherSnapApp.AppDelegate 持有物）
+
+    private let hotkeys = HotkeyManager()
+    private lazy var coordinator = SessionCoordinator()
+    private let pins = PinController()
+    private let permission = PermissionGate()
+
+    private var started = false
+    private var cancellables = Set<AnyCancellable>()
+    /// 宿主设置服务（bind 时注入；「暂停功能」语义与其他模块一致）
+    private weak var settings: SettingsService?
+
+    /// 热键注册结果（供设置页展示生效组合与回退提示）
+    private(set) var fallbackHotkeys: [HotkeyManager.EffectiveHotkey] = []
+
+    // MARK: - 生命周期
+
+    /// 启动模块：接线 + 注册热键。重复调用安全。
+    func start() {
+        guard !started else { return }
+        started = true
+        Self.active = self
+
+        coordinator.onPermissionRequest = { [weak self] onGranted in
+            self?.requestScreenPermissionThen(onGranted)
+        }
+        coordinator.pinController = pins
+        HistoryStore.prune()   // 启动时事件驱动清理旧记录（无定时器）
+
+        hotkeys.onAction = { [weak self] action in
+            MainActor.assumeIsolated {
+                self?.handle(action)
+            }
+        }
+
+        SettingsController.activate(hotkeys: hotkeys)
+        fallbackHotkeys = hotkeys.registerWithOverrides()
+        for hk in fallbackHotkeys where hk.usedFallback {
+            NSLog("⚠️ 截图默认热键被占用，已回退: \(hk.action.rawValue) → \(hk.combo.displayString)\(hk.action.displayLetter)")
+        }
+        Logger.info("截图模块已启动（\(fallbackHotkeys.count) 个热键就绪）", module: "Screenshot")
+    }
+
+    /// 停用模块：注销全部热键并结束进行中的会话（贴图保留——用户可能还要看）。
+    func stop() {
+        guard started else { return }
+        started = false
+        Self.active = nil
+        hotkeys.unregisterAll()
+        if coordinator.isActive {
+            coordinator.teardown()
+        }
+        Logger.info("截图模块已停用", module: "Screenshot")
+    }
+
+    /// 订阅设置开关：enableScreenshot 关→stop / 开→start（与剪贴板模块同一模式）
+    func bind(settings: SettingsService) {
+        self.settings = settings
+        settings.$enableScreenshot
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] enabled in
+                enabled ? self?.start() : self?.stop()
+            }
+            .store(in: &cancellables)
+    }
+
+    // MARK: - 动作入口（菜单栏 / Popover 调用）
+
+    func handle(_ action: HotkeyAction) {
+        // 与其他模块一致：全局「暂停功能」时热键不动作
+        guard settings?.isPaused != true else { return }
+        switch action {
+        case .region:     coordinator.start(mode: .region)
+        case .fullScreen: coordinator.start(mode: .fullScreen)
+        case .lastRegion: coordinator.start(mode: .lastRegion)
+        case .pin:        coordinator.pinActiveSelection()
+        }
+    }
+
+    /// 菜单栏右键菜单入口（target-action 需 @objc；动作时点统一走 handle 的暂停检查）
+    @objc func captureRegion()     { handle(.region) }
+    @objc func captureFullScreen() { handle(.fullScreen) }
+    @objc func captureLastRegion() { handle(.lastRegion) }
+
+    func showSettings() {
+        SettingsController.shared?.show()
+    }
+
+    func openSaveFolder() {
+        SaveFolder.reveal()
+    }
+
+    /// 当前生效热键表（Popover 展示用）：持久化覆盖优先于启动注册表
+    var effectiveCombos: [HotkeyAction: HotkeyCombo] {
+        var combos = hotkeys.registeredCombos()
+        for (a, c) in HotkeyStore.loadAll() { combos[a] = c }
+        return combos
+    }
+
+    // MARK: - 权限引导流（原 AppDelegate.requestScreenPermissionThen 原样迁移）
+
+    /// 权限引导流：preflight 失败 → 引导窗 + 0.75s 临时轮询（唯一合法的临时轮询，授权达成立即销毁）
+    private func requestScreenPermissionThen(_ onGranted: @escaping @MainActor () -> Void) {
+        _ = permission.ensure {
+            self.requestScreenPermissionThen(onGranted)
+        } onGranted: {
+            onGranted()
+        }
+    }
+}

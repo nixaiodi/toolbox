@@ -49,6 +49,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   private var clipboardEnableCancellable: AnyCancellable?
   private var clipboardHotkeyCancellable: AnyCancellable?
 
+  // MARK: - 截图（F3，原独立应用「轻截图」并入）
+
+  private var screenshotModule: ScreenshotModule?
+
   // MARK: - UI
 
   private var menuBarController: MenuBarController?
@@ -128,6 +132,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // 4.5 剪切板模块（F1）：不依赖权限，随功能开关启停
     setupClipboard(settings: settings)
 
+    // 4.6 截图模块（F3，原独立应用「轻截图」并入）：仅需屏幕录制权限（宿主已持有），
+    //     随 enableScreenshot 开关启停；热键动作时点检查 isPaused（与其他模块一致）
+    let screenshot = ScreenshotModule()
+    screenshot.bind(settings: settings)
+    self.screenshotModule = screenshot
+    if settings.enableScreenshot {
+      screenshot.start()
+    } else {
+      Logger.info("截图功能当前为关闭状态，跳过启动", module: "AppDelegate")
+    }
+
     // 5. 设置权限授权后的回调
     accessibility.onAllPermissionsGranted = { [weak self] in
       self?.initializeCoreEngine()
@@ -140,7 +155,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       initializeCoreEngine()
     }
 
-    // 5. 监听睡眠/唤醒事件
+    // 截图模块入口经 ScreenshotModule.active 静态引用被菜单栏/Popover 访问，
+    // 无需向 MenuBarController 额外接线（同 AppDelegate.sharedEdgeDock 模式）
+
+    // 监听睡眠/唤醒事件
     let center = NSWorkspace.shared.notificationCenter
     center.addObserver(self, selector: #selector(systemWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
     center.addObserver(self, selector: #selector(systemDidWake), name: NSWorkspace.didWakeNotification, object: nil)
@@ -181,6 +199,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     edgeDockCoordinator = nil
     clipboardCoordinator?.stop()
     clipboardCoordinator = nil
+    screenshotModule?.stop()
+    screenshotModule = nil
     teardownCoreEngine()
     // P0-8：用户关闭了「接管系统原生分屏」时，退出前还原系统设置
     AppDelegate.restoreNativeWindowTilingIfDisabled()

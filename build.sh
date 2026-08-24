@@ -48,6 +48,36 @@ swiftc \
 "$COMPATIBILITY_TEST_BINARY"
 rm -f "$COMPATIBILITY_TEST_BINARY"
 
+# ============================================================
+# 截图模块回归门禁（F3，原轻截图 SelfTest 并入）：
+# 59 个像素级/坐标语义用例（外接屏基准、渲染方向、橡皮擦时序、序号回收等
+# 五次坐标修正的守护资产）。Kit 源码 + 自测运行器独立编译运行，
+# 任一失败即构建失败——防止截图几何回归静默入库。
+# ============================================================
+SCREENSHOT_SELFTEST_BIN="${TMPDIR:-/tmp}/toolbox-screenshot-selftest"
+FS_KIT_SOURCES=()
+while IFS= read -r f; do FS_KIT_SOURCES+=("$f"); done < <(find "$SRC_DIR/Screenshot/CaptureKit" "$SRC_DIR/Screenshot/HotkeyKit" "$SRC_DIR/Screenshot/AnnotateKit" "$SRC_DIR/Screenshot/HistoryKit" -name "*.swift" -type f | sort)
+if [[ ${#FS_KIT_SOURCES[@]} -eq 0 ]]; then
+  echo "error: no screenshot kit sources found under $SRC_DIR/Screenshot" >&2
+  exit 1
+fi
+# ⚠ 必须与主构建同 -target：缺省时宿主目标 ≥15.0 会把 CGDisplayCreateImage
+# （快速通道兼容层，14.4 废弃、15.0 移除）从警告升级为硬错误。
+swiftc \
+  -target "$TARGET" \
+  "${FS_KIT_SOURCES[@]}" \
+  "$BUILD_DIR/Tests/ScreenshotSelfTest/main.swift" \
+  -o "$SCREENSHOT_SELFTEST_BIN"
+if "$SCREENSHOT_SELFTEST_BIN" > "${TMPDIR:-/tmp}/toolbox-selftest-out.txt" 2>&1; then
+  tail -2 "${TMPDIR:-/tmp}/toolbox-selftest-out.txt"
+else
+  echo "error: 截图模块 SelfTest 未全部通过，明细如下：" >&2
+  cat "${TMPDIR:-/tmp}/toolbox-selftest-out.txt" >&2
+  rm -f "$SCREENSHOT_SELFTEST_BIN"
+  exit 1
+fi
+rm -f "$SCREENSHOT_SELFTEST_BIN"
+
 # Kill running app (match the executable path precisely, not any command line
 # that merely contains the app name — avoids killing unrelated processes).
 pkill -f "$APP_NAME.app/Contents/MacOS/Toolbox" 2>/dev/null || true

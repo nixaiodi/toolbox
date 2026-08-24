@@ -11,6 +11,7 @@ enum PopoverTab: Int, CaseIterable {
   case windowArrangement = 1
   case clipboard = 2
   case cleaningMode = 3
+  case screenshot = 4
 
   var title: String {
     switch self {
@@ -18,6 +19,7 @@ enum PopoverTab: Int, CaseIterable {
     case .windowArrangement: return "窗口排列"
     case .clipboard: return "剪切板"
     case .cleaningMode: return "清理模式"
+    case .screenshot: return "截图"
     }
   }
 }
@@ -125,6 +127,8 @@ struct PopoverView: View {
         ClipboardSettingsView(settingsService: settingsService)
       case .cleaningMode:
         CleaningModeView(settingsService: settingsService)
+      case .screenshot:
+        ScreenshotSettingsView(settingsService: settingsService)
       }
     }
     .padding(.horizontal, 16)

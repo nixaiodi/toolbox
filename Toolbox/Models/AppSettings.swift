@@ -40,4 +40,9 @@ enum AppSettings {
   static let clipboardMaxItems = "clipboardMaxItems"
   /// 剪切板存储目录（空字符串 = 默认路径 ~/Library/Application Support/Toolbox/Clipboard）
   static let clipboardStoragePath = "clipboardStoragePath"
+
+  // MARK: - 截图（F3）
+
+  /// 截图功能开关（默认 true；关闭即注销全部截图热键并结束会话）
+  static let enableScreenshot = "enableScreenshot"
 }

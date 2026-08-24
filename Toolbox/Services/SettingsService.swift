@@ -131,6 +131,15 @@ class SettingsService: ObservableObject {
     }
   }
 
+  // MARK: - 截图（F3）
+
+  /// 截图功能开关（默认 true，随轻截图模块并入；关闭即注销截图热键）
+  @Published var enableScreenshot: Bool {
+    didSet {
+      UserDefaults.standard.set(enableScreenshot, forKey: AppSettings.enableScreenshot)
+    }
+  }
+
   // MARK: - Initialization
 
   init() {
@@ -149,5 +158,6 @@ class SettingsService: ObservableObject {
     self.clipboardRetentionDays = UserDefaults.standard.object(forKey: AppSettings.clipboardRetentionDays) as? Int ?? 30
     self.clipboardMaxItems = UserDefaults.standard.object(forKey: AppSettings.clipboardMaxItems) as? Int ?? 200
     self.clipboardStoragePath = UserDefaults.standard.string(forKey: AppSettings.clipboardStoragePath) ?? ""
+    self.enableScreenshot = UserDefaults.standard.object(forKey: AppSettings.enableScreenshot) as? Bool ?? true
   }
 }

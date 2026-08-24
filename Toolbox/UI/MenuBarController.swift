@@ -150,6 +150,13 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
 
   // MARK: - Private Methods - Context Menu
 
+  /// 构造指向截图模块的菜单项（target = 模块自身，@objc 入口已在模块内暴露）
+  private func screenshotMenuItem(_ title: String, action: Selector, module: ScreenshotModule) -> NSMenuItem {
+    let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+    item.target = module
+    return item
+  }
+
   /// 显示右键菜单
   private func showContextMenu() {
     let menu = NSMenu()
@@ -172,6 +179,14 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     )
     cleaningItem.target = self
     menu.addItem(cleaningItem)
+
+    // 截图（F3，原独立应用「轻截图」并入）：功能开启时提供鼠标入口
+    if settingsService.enableScreenshot, let screenshot = ScreenshotModule.active {
+      menu.addItem(NSMenuItem.separator())
+      menu.addItem(screenshotMenuItem("区域截图", action: #selector(ScreenshotModule.captureRegion), module: screenshot))
+      menu.addItem(screenshotMenuItem("全屏截图", action: #selector(ScreenshotModule.captureFullScreen), module: screenshot))
+      menu.addItem(screenshotMenuItem("上次区域截图", action: #selector(ScreenshotModule.captureLastRegion), module: screenshot))
+    }
 
     let autoLaunchTitle = AutoLaunchService.shared.isEnabled ? "取消开机自动启动" : "开机自动启动"
     let autoLaunchItem = NSMenuItem(

@@ -5,6 +5,37 @@
 
 ---
 
+## 2026-08-24 · 新增：截图功能（F3）——轻截图（FeatherSnap）整体并入工具箱，只保留一个应用
+
+> 需求来源：李工 2026-08-24 指令「把轻截图集成到工具箱中，只保留一个应用」。集成评估确认
+> 轻截图设计文档 §12 早已按「可插拔引擎」预留整合路线，本次按其 A 形态清单执行。
+> 决策与踩坑记录见 `docs/decisions/2026-08-24-轻截图并入工具箱集成决策.md`。
+
+### 本次交付了什么（用户视角）
+
+1. **单应用常驻**：菜单栏只有「工具箱」一个图标；区域/全屏/上次区域/贴图四热键（⌥A/⌥F/⌥D/⌥T）由工具箱接管；
+2. **入口三合一**：右键菜单新增三个截图项；Popover 新增「截图」标签页（开关+快捷入口+生效热键表）；原设置窗（热键自定义/历史条数）从「更多设置…」打开；
+3. **数据零迁移**：历史库 `~/Library/Application Support/FeatherSnap/history`、设置键 `fs.*`、输出目录 `~/Pictures/轻截图` 原位续用，旧记录全部可见；
+4. **权限零新增**：截图仅需屏幕录制权限，工具箱已持有且签名证书一致（Toolbox Developer），无需重新授权。
+
+### 技术要点
+
+- 四个 Kit（CaptureKit/HotkeyKit/AnnotateKit/HistoryKit）+ 壳层 UI 共 24 文件迁入 `Toolbox/Screenshot/`，
+  剥离跨模块 import 后并入单模块编译；build.sh 动态收集源码零改动即纳入；
+- 入口收敛：不搬 main.swift / 轻截图 AppDelegate / 轻截图 MenuBarController；启动逻辑收拢为
+  `ScreenshotModule`（组合根），随 `enableScreenshot` 开关启停，动作时点检查 `isPaused`（与其他模块一致）；
+- SelfTest 67 用例移植为 `Tests/ScreenshotSelfTest/` 并接入 build.sh 构建门禁（失败即构建失败）；
+- 独立版源码迁移前已留档（commit c1d3ac3），验证通过后删除 `轻截图/FeatherSnap`。
+
+- 改动文件：`Toolbox/Screenshot/**`（新）、`Toolbox/UI/ScreenshotSettingsView.swift`（新）、
+  `Tests/ScreenshotSelfTest/main.swift`（新）、`Toolbox/App/AppDelegate.swift`、`Toolbox/UI/MenuBarController.swift`、
+  `Toolbox/UI/PopoverView.swift`、`Toolbox/Services/SettingsService.swift`、`Toolbox/Models/AppSettings.swift`、
+  `build.sh`、`docs/INTERACTIONS.md` §7/§13。
+- 验证：`./build.sh` 成功（小米兼容门禁 + SelfTest 门禁 67/67 全绿）；/Applications 安装版启动日志
+  「截图模块已启动（4 个热键就绪）」；独立版进程已退出释放热键。热键实测与选区交互待李工验收。
+
+---
+
 ## 2026-08-24 · 修复：剪切板部分内容不入库（剔除全部内容过滤规则，F1-R1）
 
 > 需求来源：李工口头反馈「有时候复制的一些内容无法记录到剪切板」。踩坑决策记录见
