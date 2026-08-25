@@ -167,25 +167,16 @@ struct ScreenshotSettingsView: View {
   }
 
   // MARK: - 数据目录卡片
+  // F4-4（李工 2026-08-24）：历史库已并入统一数据目录（剪切板存储位置派生），
+  // 删除「历史数据目录」行；仅保留动态路径的「截图保存目录」入口。
 
   private var dataCard: some View {
     glassCard("数据") {
       VStack(spacing: 0) {
         dataRow(
-          icon: "archivebox",
-          label: "历史数据目录",
-          subtitle: "Application Support/FeatherSnap"
-        ) {
-          HistoryStore.prune()
-          NSWorkspace.shared.open(HistoryStore.dir)
-        }
-
-        Divider().background(Color.white.opacity(0.07))
-
-        dataRow(
           icon: "folder",
           label: "截图保存目录",
-          subtitle: "~/Pictures/轻截图"
+          subtitle: SaveFolder.displayPath
         ) {
           ScreenshotModule.active?.openSaveFolder()
         }
@@ -206,6 +197,8 @@ struct ScreenshotSettingsView: View {
           Text(subtitle)
             .font(.system(size: 10))
             .foregroundColor(.white.opacity(0.6))
+            .lineLimit(1)
+            .truncationMode(.middle)
         }
       }
       Spacer()

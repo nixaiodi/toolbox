@@ -26,9 +26,70 @@ public enum HistoryStore {
 
     public static var maxKeep: Int { customKeep }
 
+    /// 历史库当前目录（宿主注入优先，见 relocate）。Kit 纪律：本文件不引用壳层符号，
+    /// 统一数据目录由 ScreenshotModule 启动时注入（F4-4），SelfTest 门禁独立编译不受影响。
+    private static var relocatedDir: URL?
+
+    /// 宿主注入历史库目录（统一数据根 <root>/ScreenshotHistory）；存储位置变更时重新注入。
+    public static func relocate(to url: URL) { relocatedDir = url }
+
     public static var dir: URL {
+        if let relocatedDir { return relocatedDir }
+        // 兜底：并入前旧位置（未注入时使用，如 SelfTest 门禁环境）
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         return base.appendingPathComponent("FeatherSnap/history", isDirectory: true)
+    }
+
+    /// 一次性迁移（幂等，启动事件驱动、无定时器）：
+    /// 并入前旧库 Application Support/FeatherSnap/history → 当前统一数据目录。
+    /// 旧条目时间更早，合并后排在现有记录之后；完成后清空旧目录。
+    /// - Parameter baseOverride: 模拟「家目录 Application Support」的注入点（独立测试工具用），nil = 真实路径
+    public static func migrateLegacyIfNeeded(baseOverride: URL? = nil) {
+        let fm = FileManager.default
+        guard let base = baseOverride ?? fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        let legacy = base.appendingPathComponent("FeatherSnap/history", isDirectory: true)
+        guard fm.fileExists(atPath: legacy.path) else { return }
+        let target = dir
+        guard target.standardizedFileURL != legacy.standardizedFileURL else { return }
+        do {
+            try fm.createDirectory(at: target, withIntermediateDirectories: true)
+        } catch {
+            NSLog("⚠️ 截图历史迁移中止：目标目录创建失败 \(error)")
+            return
+        }
+
+        var merged = loadAll()
+        let knownFiles = Set(merged.map(\.file))
+        var movedCount = 0
+        if let data = try? Data(contentsOf: legacy.appendingPathComponent("index.json")),
+           let legacyEntries = try? JSONDecoder().decode([HistoryEntry].self, from: data) {
+            for entry in legacyEntries where !knownFiles.contains(entry.file) {
+                let source = legacy.appendingPathComponent(entry.file)
+                guard fm.fileExists(atPath: source.path) else { continue }
+                do {
+                    try fm.moveItem(at: source, to: target.appendingPathComponent(entry.file))
+                    merged.append(entry)   // 旧记录时间更早，追加到尾部维持新在前
+                    movedCount += 1
+                } catch {
+                    NSLog("⚠️ 截图历史迁移跳过 \(entry.file): \(error)")
+                }
+            }
+        }
+        writeIndex(merged)
+
+        // 清空旧目录：逐文件删除后再移除空目录（不做递归删除，防误删未知内容）
+        if let files = try? fm.contentsOfDirectory(atPath: legacy.path) {
+            for f in files { try? fm.removeItem(at: legacy.appendingPathComponent(f)) }
+        }
+        try? fm.removeItem(at: legacy)
+
+        // 父目录 FeatherSnap 仅在确认为空时移除
+        let parent = base.appendingPathComponent("FeatherSnap", isDirectory: true)
+        if (try? fm.contentsOfDirectory(atPath: parent.path))?.isEmpty == true {
+            try? fm.removeItem(at: parent)
+        }
+        // Kit 纯净纪律：不引用宿主 Logger，用系统 NSLog（宿主日志管道会转发捕获）
+        NSLog("✅ 截图历史库已从 FeatherSnap/history 迁移至 %@（%d 条）", target.path, movedCount)
     }
 
     private static var indexURL: URL { dir.appendingPathComponent("index.json") }
