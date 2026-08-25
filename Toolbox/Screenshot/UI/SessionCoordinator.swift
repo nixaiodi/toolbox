@@ -440,6 +440,10 @@ final class SessionCoordinator {
     // MARK: - 会话收尾（幂等）
 
     func teardown() {
+        // P0-9：随会话收尾拆除本地/全局事件监视器（installEventMonitor 注释承诺的行为）。
+        // 此前 removeEventMonitor 为零调用死代码，首次截图后 mouseMoved/keyDown
+        // 监听伴随进程终身——违反能耗红线①，见《能耗审计报告》问题 #1。
+        removeEventMonitor()
         for panel in auxPanels { panel.close() }      // 先关子窗口（工具栏/编辑器）
         auxPanels.removeAll()
         for panel in panels { panel.orderOut(nil)
