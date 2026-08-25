@@ -83,10 +83,14 @@ public enum HistoryStore {
         }
         try? fm.removeItem(at: legacy)
 
-        // 父目录 FeatherSnap 仅在确认为空时移除
+        // 父目录 FeatherSnap 仅在「除 .DS_Store 外为空」时移除（Finder 元数据不算内容）
         let parent = base.appendingPathComponent("FeatherSnap", isDirectory: true)
-        if (try? fm.contentsOfDirectory(atPath: parent.path))?.isEmpty == true {
-            try? fm.removeItem(at: parent)
+        if let leftovers = try? fm.contentsOfDirectory(atPath: parent.path) {
+            let meaningful = leftovers.filter { $0 != ".DS_Store" }
+            if meaningful.isEmpty {
+                for f in leftovers { try? fm.removeItem(at: parent.appendingPathComponent(f)) }
+                try? fm.removeItem(at: parent)
+            }
         }
         // Kit 纯净纪律：不引用宿主 Logger，用系统 NSLog（宿主日志管道会转发捕获）
         NSLog("✅ 截图历史库已从 FeatherSnap/history 迁移至 %@（%d 条）", target.path, movedCount)
