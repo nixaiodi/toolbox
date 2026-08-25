@@ -3,7 +3,7 @@
 // ScreenshotSettingsView.swift
 // 工具箱面板「截图」设置 tab（F3，原独立应用「轻截图」设置并入）
 //
-// 内容：功能开关 / 快捷截图入口 / 热键行内录制 / 历史保留档位 / 数据目录。
+// 内容：功能开关 / 快捷截图入口 / 热键一排四项（点格即录，F4-2 紧凑布局）/ 历史保留档位 / 数据目录。
 // 录制采用剪切板页同款模式：本地事件监视器仅录制期间存在（空闲零开销），
 // 替代独立版的自绘 NSWindow 设置窗（2026-08-24 该窗栈存在闪退面且风格不统一，已整体移除）。
 
@@ -71,67 +71,59 @@ struct ScreenshotSettingsView: View {
     }
   }
 
-  // MARK: - 热键卡片（行内录制）
+  // MARK: - 热键卡片（一排四项，点格即录——F4-2 紧凑布局，李工 2026-08-24）
+  // 原为 4 行纵向列表（约 190pt），压缩为单行等宽单元格（约 80pt）；
+  // 点击单元格进入该动作录制态，复用既有行内录制监视器（空闲零开销不变）。
 
   private var hotkeyCard: some View {
     glassCard("快捷键") {
-      VStack(spacing: 0) {
-        ForEach(HotkeyAction.allCases, id: \.self) { action in
-          hotkeyRow(action)
-
-          if action != HotkeyAction.allCases.last {
-            Divider().background(Color.white.opacity(0.07))
+      VStack(spacing: 8) {
+        HStack(spacing: 6) {
+          ForEach(HotkeyAction.allCases, id: \.self) { action in
+            hotkeyCell(action)
           }
         }
+        if recordingAction != nil {
+          Text(recordHint ?? "正在录制「\(recordingAction?.displayName ?? "")」…新组合键需含 ⌘ / ⌥ / ⌃，Esc 取消")
+            .font(.system(size: 10))
+            .foregroundColor(recordHint != nil ? Color.orange.opacity(0.9) : .white.opacity(0.55))
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
       }
-      .padding(.bottom, 4)
+      .padding(.horizontal, 12)
+      .padding(.top, 2)
+      .padding(.bottom, 10)
     }
   }
 
-  @ViewBuilder
-  private func hotkeyRow(_ action: HotkeyAction) -> some View {
+  /// 单个热键单元格：上=动作名，下=当前组合键；点击进入录制态
+  private func hotkeyCell(_ action: HotkeyAction) -> some View {
     let isRecording = recordingAction == action
-    HStack {
-      VStack(alignment: .leading, spacing: 2) {
-        Text(isRecording ? "请按下新的组合键…" : action.displayName)
-          .font(.system(size: 13))
-          .foregroundColor(.white)
-        Text(rowHint(for: action))
+    return Button(action: { toggleRecording(action) }) {
+      VStack(spacing: 3) {
+        Text(isRecording ? "请按键…" : action.displayName)
           .font(.system(size: 10))
-          .foregroundColor(recordHintColor(for: action))
-      }
-      Spacer()
-      Button(action: { toggleRecording(action) }) {
-        Text(buttonTitle(for: action))
-          .font(.system(size: 11, weight: .medium))
+          .lineLimit(1)
+          .minimumScaleFactor(0.8)
+          .foregroundColor(.white.opacity(isRecording ? 1 : 0.7))
+        Text(isRecording ? "Esc 取消" : comboText(for: action))
+          .font(.system(size: 12, weight: .semibold))
+          .lineLimit(1)
+          .minimumScaleFactor(0.7)
           .foregroundColor(isRecording ? Color.red.opacity(0.95) : .white)
-          .padding(.horizontal, 12)
-          .padding(.vertical, 5)
-          .background(
-            Capsule().fill(
-              isRecording ? Color.red.opacity(0.55) : Color.white.opacity(0.12)
-            )
-          )
       }
-      .buttonStyle(.plain)
+      .frame(maxWidth: .infinity)
+      .padding(.vertical, 8)
+      .background(
+        RoundedRectangle(cornerRadius: 9)
+          .fill(isRecording ? Color.red.opacity(0.18) : Color.white.opacity(0.08))
+          .overlay(
+            RoundedRectangle(cornerRadius: 9)
+              .stroke(Color.white.opacity(isRecording ? 0.28 : 0.1), lineWidth: 0.5)
+          )
+      )
     }
-    .padding(.horizontal, 16)
-    .padding(.vertical, 9)
-  }
-
-  private func rowHint(for action: HotkeyAction) -> String {
-    if let hint = recordHint, recordingAction == action { return hint }
-    if recordingAction == action { return "Esc 取消；需包含 ⌘ / ⌥ / ⌃" }
-    return comboText(for: action)
-  }
-
-  private func recordHintColor(for action: HotkeyAction) -> Color {
-    (recordingAction == action && recordHint != nil)
-      ? Color.orange.opacity(0.9) : .white.opacity(0.55)
-  }
-
-  private func buttonTitle(for action: HotkeyAction) -> String {
-    recordingAction == action ? "取消" : "修改"
+    .buttonStyle(.plain)
   }
 
   private func comboText(for action: HotkeyAction) -> String {
