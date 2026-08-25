@@ -5,6 +5,16 @@
 
 ---
 
+## 2026-08-25 · 紧急修复 P0-10：分屏撤销功能复活（savedStates 键 ObjectIdentifier→windowID）
+
+- **改动**：`WindowArrangementExecutor.arrangeWindow` 撤销键改用稳定的 `CGWindowID`；
+  此前 `ObjectIdentifier(axElement).hashValue` 因 AXUIElement 实例每次拖拽手势都重建而永不命中，
+  恢复分支自交付起不可达——INTERACTIONS §4「120s 内再次 Snap 即还原」承诺落空（UX 评测报告裁决项）。
+- **证据**：Manager.identifyWindow 每次经 `AXUIElementCreateApplication(pid)` 新建实例（Manager:427）；
+  修复后同 windowID 二次 Snap 命中 `savedStates` 走恢复分支；无 windowID 时跳过保存并记 warning。
+- **验证**：./build.sh 成功（双门禁全绿）；§4 其余链路（三段布局/0.6s 校验/Finder 排除）零改动。
+- **能耗自评**：无新增常驻资源；仅字典键类型变化。
+
 ## 2026-08-25 · 紧急修复 P0-9：截图会话事件监视器泄漏（能耗红线违例 #1）
 
 - **改动**：`SessionCoordinator.teardown()` 补调 `removeEventMonitor()`——此前该方法为零调用死代码，

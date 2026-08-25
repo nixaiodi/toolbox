@@ -37,9 +37,13 @@ class WindowArrangementExecutor {
       return
     }
 
-    let key = ObjectIdentifier(axElement).hashValue
+    // P0-10：撤销键改用窗口生命周期内稳定的 CGWindowID。
+    // 此前用 ObjectIdentifier(axElement).hashValue，但 AXUIElement 实例在每次拖拽手势中
+    // 都经 AXUIElementCreateApplication 重建（Manager.identifyWindow），键值必然不同
+    // → 恢复分支自交付起不可达，INTERACTIONS §4 承诺的「120s 内再次 Snap 即还原」从未生效。
+    let undoKey: Int? = windowID.map { Int($0) }
 
-    if let saved = savedStates[key] {
+    if let key = undoKey, let saved = savedStates[key] {
       setAXPosition(axElement, position: saved.position)
       setAXSize(axElement, size: saved.size)
       savedStates.removeValue(forKey: key)
@@ -49,8 +53,12 @@ class WindowArrangementExecutor {
 
     let currentPos = getAXPosition(axElement) ?? .zero
     let currentSize = getAXSize(axElement) ?? .zero
-    pruneExpiredSavedStates()
-    savedStates[key] = SavedState(position: currentPos, size: currentSize, timestamp: Date())
+    if let key = undoKey {
+      pruneExpiredSavedStates()
+      savedStates[key] = SavedState(position: currentPos, size: currentSize, timestamp: Date())
+    } else {
+      Logger.warning("Arrangement: no windowID, undo state not saved", module: "Arrangement")
+    }
 
     let isPrimary = (screen == NSScreen.screens.first)
     let axPos: CGPoint
