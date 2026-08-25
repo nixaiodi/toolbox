@@ -5,6 +5,16 @@
 
 ---
 
+## 2026-08-25 · 紧急修复 P0-11：剪切板闲置降频死路径激活（空闲唤醒 -75%）
+
+- **改动**：`ClipboardMonitor.poll()` 未变化分支补闲置判定——面板关闭且持续无变化超过 600s 时
+  重建 Timer 至 `idleInterval=2.0s`；任一次复制经既有恢复逻辑立即回到 0.5s。
+  此前「闲置放宽」策略从未生效（scheduleTimer 仅在 poll 到变化时被调用），空闲恒为 2 wakeups/s。
+- **证据**：能耗审计报告·白捡清单 #2；代码走查：落到 idleInterval 后条件不再满足、无重复重建；
+  tolerance（间隔×0.5）行为不变；捕获/去重/回贴与 INTERACTIONS §11 无差异。
+- **验证**：./build.sh 成功（双门禁全绿）。
+- **能耗自评**：空闲 10 分钟后唤醒 2/s→0.5/s（**-75%**），叠加 P0-9 后「极低能耗」宣称实质兑现。
+
 ## 2026-08-25 · 紧急修复 P0-10：分屏撤销功能复活（savedStates 键 ObjectIdentifier→windowID）
 
 - **改动**：`WindowArrangementExecutor.arrangeWindow` 撤销键改用稳定的 `CGWindowID`；

@@ -132,6 +132,14 @@ final class ClipboardMonitor {
     let count = pasteboard.changeCount
     guard count != lastChangeCount else {
       runHousekeepingIfNeeded()
+      // P0-11：闲置降频激活。此前降频判定只存在于 scheduleTimer，而它仅在 poll 到变化时
+      // 被调用——持续无变化恰好提前 return，「闲置 10 分钟放宽至 2s」策略从未生效
+      // （能耗审计报告·白捡清单 #2）。条件满足时重建一次，落到最宽档后不再重复重建。
+      if !isPanelVisible,
+         Date().timeIntervalSince(lastChangeAt) > Self.idleThreshold,
+         timer?.timeInterval != Self.idleInterval {
+        scheduleTimer()
+      }
       return
     }
     lastChangeCount = count
