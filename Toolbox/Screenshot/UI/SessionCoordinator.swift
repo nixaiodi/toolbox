@@ -15,8 +15,8 @@ final class SessionCoordinator {
     private var eventMonitor: Any?
     private var globalMouseMonitor: Any?
 
-    /// 会话期本地事件监视器：把「鼠标移动→悬停高亮」「Esc→取消」直接路由到覆盖层，
-    /// 不依赖 key 窗口归属（M3 实测部分环境下覆盖层拿不到 key，导致二者失效）。
+    /// 会话期本地事件监视器：把「鼠标移动→悬停高亮」「Esc→取消」「⌘Z/⇧⌘Z→撤销/重做」
+    /// 直接路由到覆盖层，不依赖 key 窗口归属（M3 实测部分环境下覆盖层拿不到 key，导致失效）。
     /// 监视器随会话创建、随 teardown 移除——纯事件驱动，无轮询（铁律①）。
     private func installEventMonitor() {
         guard eventMonitor == nil else { return }
@@ -32,6 +32,16 @@ final class SessionCoordinator {
                 return event
             case .keyDown where event.keyCode == 53:
                 self.activeView?.escRequest()
+                return nil                                   // 已消费
+            case .keyDown where event.modifierFlags.contains(.command)
+                && (event.charactersIgnoringModifiers == "z"
+                    || event.charactersIgnoringModifiers == "Z"):
+                // ⌘Z/⇧⌘Z 与 Esc 同纪律：不依赖 key 窗口归属直接路由
+                // （M3 实测部分环境下覆盖层拿不到 key）。文字编辑中让位给
+                // 输入框自身的文本撤销；选区阶段无标注可撤，不拦截。
+                guard let view = self.activeView, view.phase == .annotating,
+                      !view.isTextEditing else { return event }
+                if event.modifierFlags.contains(.shift) { view.redo() } else { view.undo() }
                 return nil                                   // 已消费
             default:
                 return event

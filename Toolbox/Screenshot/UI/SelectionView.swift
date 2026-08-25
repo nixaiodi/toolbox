@@ -263,6 +263,14 @@ final class SelectionView: NSView, NSTextFieldDelegate {
             }
 
         case .annotating:
+            // ⌘Z/⇧⌘Z 必须抢先判定：Z 键 keyCode=6，若先进入下方备用位静默分支，
+            // 撤销快捷键会被整体吞掉（2026-08-25 用户报告 ⌘Z 无法撤销的根因）。
+            // ⚠ 按住 ⇧ 时 charactersIgnoringModifiers 为大写 "Z"，须同时接纳，
+            // 否则 ⇧⌘Z 重做同样失效（同批修复）。
+            if event.modifierFlags.contains(.command), chars == "z" || chars == "Z" {
+                if event.modifierFlags.contains(.shift) { redo() } else { undo() }
+                break
+            }
             switch event.keyCode {
             case 53:
                 if cancelSelectionGeometryGesture() {             // Esc 先退出几何手势（还原）
@@ -283,12 +291,10 @@ final class SelectionView: NSView, NSTextFieldDelegate {
                     HUD.show("已删除最后一个标注（可先点击选中目标）")
                     changed()
                 }
-            case 6, 7, 8, 9, 11:                                  // y u i o p → 1..5 备用位
+            case 6, 7, 8, 9, 11:                                  // Z X C V B 静默备用位（防系统提示音；⌘Z 已在上方抢先拦截）
                 break
             default:
-                if event.modifierFlags.contains(.command), chars == "z" {
-                    if event.modifierFlags.contains(.shift) { redo() } else { undo() }
-                } else if let digit = chars.first, digit.isNumber,
+                if let digit = chars.first, digit.isNumber,
                           let idx = digit.wholeNumberValue, (1...6).contains(idx),
                           let kind = ToolKind.allCases[safe: idx - 1] {
                     _ = applyToolSelection((tool == kind) ? nil : kind)
