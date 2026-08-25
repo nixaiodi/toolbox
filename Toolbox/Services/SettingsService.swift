@@ -124,10 +124,10 @@ class SettingsService: ObservableObject {
     }
   }
 
-  /// 剪切板存储目录（空字符串 = 默认路径）
-  @Published var clipboardStoragePath: String {
+  /// 工具箱统一数据根目录（空字符串 = 默认路径；剪切板/截图数据目录均由此派生，F4-3）
+  @Published var toolboxStorageRoot: String {
     didSet {
-      UserDefaults.standard.set(clipboardStoragePath, forKey: AppSettings.clipboardStoragePath)
+      UserDefaults.standard.set(toolboxStorageRoot, forKey: AppSettings.toolboxStorageRoot)
     }
   }
 
@@ -143,6 +143,9 @@ class SettingsService: ObservableObject {
   // MARK: - Initialization
 
   init() {
+    // 旧存储设置键一次性升级（F4-3：clipboardStoragePath → toolboxStorageRoot），
+    // 必须先于任何键读取执行，保证后续读到的是换算后的数据根目录
+    ToolboxStorage.migrateLegacyClipboardKeyIfNeeded()
     self.enableCmdQ = UserDefaults.standard.object(forKey: AppSettings.enableCmdQ) as? Bool ?? true
     self.enableCmdW = UserDefaults.standard.object(forKey: AppSettings.enableCmdW) as? Bool ?? true
     self.autoLaunch = UserDefaults.standard.object(forKey: AppSettings.autoLaunch) as? Bool ?? false
@@ -157,7 +160,7 @@ class SettingsService: ObservableObject {
     self.clipboardHotkeyModifiers = UserDefaults.standard.object(forKey: AppSettings.clipboardHotkeyModifiers) as? Int ?? 2048
     self.clipboardRetentionDays = UserDefaults.standard.object(forKey: AppSettings.clipboardRetentionDays) as? Int ?? 30
     self.clipboardMaxItems = UserDefaults.standard.object(forKey: AppSettings.clipboardMaxItems) as? Int ?? 200
-    self.clipboardStoragePath = UserDefaults.standard.string(forKey: AppSettings.clipboardStoragePath) ?? ""
+    self.toolboxStorageRoot = UserDefaults.standard.string(forKey: AppSettings.toolboxStorageRoot) ?? ""
     self.enableScreenshot = UserDefaults.standard.object(forKey: AppSettings.enableScreenshot) as? Bool ?? true
   }
 }

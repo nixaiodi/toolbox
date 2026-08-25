@@ -241,7 +241,7 @@ final class PinView: NSView {
         let menu = NSMenu()
         let copyItem = NSMenuItem(title: "复制图像", action: #selector(copyAction), keyEquivalent: "")
         copyItem.target = self; menu.addItem(copyItem)
-        let saveItem = NSMenuItem(title: "保存到 Pictures/轻截图", action: #selector(saveAction), keyEquivalent: "")
+        let saveItem = NSMenuItem(title: "保存到截图目录", action: #selector(saveAction), keyEquivalent: "")
         saveItem.target = self; menu.addItem(saveItem)
         menu.addItem(.separator())
         let closeAll = NSMenuItem(title: "关闭全部贴图", action: #selector(closeAllAction), keyEquivalent: "")
@@ -258,10 +258,10 @@ final class PinView: NSView {
 
     @objc private func saveAction() {
         guard let png = ScreenCaptor.pngData(renderCurrent()),
-              let name = SessionCoordinator.saveToPictures(png) else {
+              let name = SessionCoordinator.saveToFile(png) else {
             HUD.show("保存失败"); return
         }
-        HUD.show("✓ 已保存：~/Pictures/轻截图/\(name)", duration: 3.0)
+        HUD.show("✓ 已保存：\(SaveFolder.displayPath)/\(name)", duration: 3.0)
     }
 
     @objc private func closeSelfAction() { performClose() }

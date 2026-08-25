@@ -215,7 +215,7 @@ final class ToolbarView: NSView {
         stack.addArrangedSubview(pinBtn)
 
         let save = pillButton(symbol: "square.and.arrow.down", fallbackTitle: "存",
-                              tip: "保存到 Pictures/轻截图 · 双击空白 = 复制到剪贴板", size: 30)
+                              tip: "保存到截图目录 · 双击空白 = 复制到剪贴板", size: 30)
         save.alwaysPill = true                                   // 光谱签名：保存键常驻渐变
         save.action = #selector(saveTapped)
         stack.addArrangedSubview(save)

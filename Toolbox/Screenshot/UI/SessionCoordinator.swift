@@ -294,8 +294,8 @@ final class SessionCoordinator {
                     }
                     HUD.show("✓ 已复制到剪贴板\(note)", duration: 2.5)
                 case .file:
-                    if let png, let name = Self.saveToPictures(png) {
-                        HUD.show("✓ 已保存：~/Pictures/轻截图/\(name)\(note)", duration: 4.0)
+                    if let png, let name = Self.saveToFile(png) {
+                        HUD.show("✓ 已保存：\(SaveFolder.displayPath)/\(name)\(note)", duration: 4.0)
                     } else {
                         HUD.show("保存失败", duration: 2.5)
                     }
@@ -366,10 +366,9 @@ final class SessionCoordinator {
     var pinCount: Int { pinController?.count ?? 0 }
     func closeAllPins() { pinController?.closeAll() }
 
-    /// 自动保存到 ~/Pictures/轻截图/，返回文件名
-    static func saveToPictures(_ png: Data) -> String? {
-        let dir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Pictures/轻截图", isDirectory: true)
+    /// 自动保存到统一截图目录（F4-3：<数据根>/Screenshots），返回文件名
+    static func saveToFile(_ png: Data) -> String? {
+        let dir = SaveFolder.url
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyyMMdd-HHmmss"

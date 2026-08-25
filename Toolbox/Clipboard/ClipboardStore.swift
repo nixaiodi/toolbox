@@ -40,12 +40,9 @@ final class ClipboardStore {
   }
   private var _isOpen = false
 
-  /// 默认存储目录
+  /// 默认存储目录（F4-3：统一由工具箱数据根目录派生 <root>/Clipboard）
   static func defaultDatabaseDirectory() -> URL {
-    let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-      .appendingPathComponent("Toolbox/Clipboard", isDirectory: true)
-    return base ?? URL(fileURLWithPath: NSHomeDirectory())
-      .appendingPathComponent("Library/Application Support/Toolbox/Clipboard", isDirectory: true)
+    ToolboxStorage.clipboardDirectory
   }
 
   /// 当前生效的存储目录（线程安全读取）

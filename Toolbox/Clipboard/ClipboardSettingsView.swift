@@ -224,17 +224,16 @@ struct ClipboardSettingsView: View {
   }
 
   private var currentDisplayPath: String {
-    ClipboardCoordinator.shared?.storageDirectoryPath
-      ?? ClipboardStore.defaultDatabaseDirectory().path
+    ToolboxStorage.root.path
   }
 
   private var isCustomPathActive: Bool {
-    !settingsService.clipboardStoragePath.isEmpty
+    !settingsService.toolboxStorageRoot.isEmpty
   }
 
   private var storageStatusText: String {
     if let message = migrationMessage, migrationFailed { return message }
-    return isCustomPathActive ? "自定义目录" : "默认目录（历史与图片存放于此）"
+    return isCustomPathActive ? "自定义数据目录" : "默认数据目录（剪切板与截图数据存放于此）"
   }
 
   private var storageStatusColor: Color {
@@ -249,7 +248,7 @@ struct ClipboardSettingsView: View {
     panel.canCreateDirectories = true
     panel.allowsMultipleSelection = false
     panel.prompt = "选择"
-    panel.message = "选择剪切板历史与图片的存放文件夹（将自动迁移现有数据）"
+    panel.message = "选择工具箱数据目录：剪切板历史、图片与截图文件将统一存放于此（自动迁移现有数据）"
     panel.directoryURL = URL(fileURLWithPath: currentDisplayPath)
     panel.begin { response in
       guard response == .OK, let url = panel.url else { return }
@@ -258,7 +257,7 @@ struct ClipboardSettingsView: View {
   }
 
   private func resetStorageToDefault() {
-    runMigration(to: ClipboardStore.defaultDatabaseDirectory())
+    runMigration(to: ToolboxStorage.defaultRoot)
   }
 
   private func runMigration(to url: URL) {
@@ -273,9 +272,9 @@ struct ClipboardSettingsView: View {
         migrationFailed = true
         migrationMessage = "迁移失败：\(error)"
       } else {
-        migrationMessage = "已迁移至新位置，历史与图片完好"
+        migrationMessage = "已迁移至新位置，剪切板与截图数据完好"
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-          if migrationMessage == "已迁移至新位置，历史与图片完好" {
+          if migrationMessage == "已迁移至新位置，剪切板与截图数据完好" {
             migrationMessage = nil
           }
         }

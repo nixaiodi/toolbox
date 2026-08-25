@@ -111,13 +111,10 @@ final class HUDView: NSView {
     }
 }
 
-// MARK: - 截图保存目录（~/Pictures/轻截图）
+// MARK: - 截图保存目录（F4-3：统一数据根目录 <root>/Screenshots，跟随剪切板存储位置）
 
 enum SaveFolder {
-    static var url: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Pictures/轻截图", isDirectory: true)
-    }
+    static var url: URL { ToolboxStorage.screenshotSaveDirectory }
 
     static func ensureExists() {
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -128,6 +125,9 @@ enum SaveFolder {
         ensureExists()
         NSWorkspace.shared.open(url)
     }
+
+    /// HUD/菜单展示用路径（家目录缩写为 ~，超长中段截断）
+    static var displayPath: String { ToolboxStorage.displayPath(url) }
 }
 
 // MARK: - 上次区域（归一化存储，跨分辨率/跨屏幕复用）

@@ -40,9 +40,8 @@ final class ClipboardCoordinator {
   func start() {
     guard !isActive else { return }
     isActive = true
-    // 按设置打开存储：自定义目录优先，空值用默认目录
-    let customPath = settingsService.clipboardStoragePath
-    store.open(at: customPath.isEmpty ? nil : URL(fileURLWithPath: customPath))
+    // F4-3：统一由数据根目录派生剪切板目录（默认根 = ~/Library/Application Support/Toolbox）
+    store.open(at: ToolboxStorage.clipboardDirectory)
     applyHotkey()
     monitor.start()
     Logger.info("剪切板功能已启用", module: "Clipboard")
@@ -98,47 +97,49 @@ final class ClipboardCoordinator {
 
   // MARK: - 存储位置
 
-  /// 当前生效的存储目录展示路径（设置值为空 = 默认目录）
+  /// 当前生效的数据根目录展示路径（F4-3：设置值为空 = 默认根目录）
   var storageDirectoryPath: String {
-    let custom = settingsService.clipboardStoragePath
-    return custom.isEmpty ? ClipboardStore.defaultDatabaseDirectory().path : custom
+    ToolboxStorage.root.path
   }
 
-  /// 更换存储目录并迁移数据。completion 主队列回调；参数为错误信息，nil 表示成功。
+  /// 更换工具箱数据根目录并迁移全部模块数据。completion 主队列回调；参数为错误信息，nil 表示成功。
   ///
   /// 完整性保障：迁移期间暂停捕获与热键；面板释放（重开后下次呼出重建）；
-  /// 失败自动按原设置回滚重开并恢复运行。
-  func changeStorageDirectory(to newDir: URL, completion: @escaping (String?) -> Void) {
+  /// 失败自动按原设置回滚重开并恢复运行。剪切板库固定落在 <新根>/Clipboard；
+  /// 截图保存/历史目录由 ToolboxStorage 实时派生，随设置生效自动跟随。
+  func changeStorageDirectory(to newRoot: URL, completion: @escaping (String?) -> Void) {
     let wasActive = isActive
     if wasActive {
       hotkeyManager.uninstall()
       panelController?.hide()
       panelController = nil
       monitor.stop()
-      Logger.info("剪切板存储迁移开始，捕获已暂停", module: "Clipboard")
+      Logger.info("数据目录迁移开始，捕获已暂停", module: "Clipboard")
     }
 
-    let previousCustomPath = settingsService.clipboardStoragePath
+    let previousRoot = settingsService.toolboxStorageRoot
 
-    store.migrate(to: newDir) { [weak self] error in
+    store.migrate(to: ToolboxStorage.clipboardDirectory(inRoot: newRoot)) { [weak self] error in
       guard let self else { return }
       if let error {
         // 回滚到原位置并恢复运行
         if wasActive {
-          self.store.open(at: previousCustomPath.isEmpty ? nil : URL(fileURLWithPath: previousCustomPath))
+          self.store.open(at: previousRoot.isEmpty
+            ? ToolboxStorage.defaultRoot
+            : URL(fileURLWithPath: previousRoot, isDirectory: true))
           self.applyHotkey()
           self.monitor.start()
         }
-        Logger.error("剪切板存储迁移失败已回滚: \(error)", module: "Clipboard")
+        Logger.error("存储迁移失败已回滚: \(error)", module: "Clipboard")
         completion(error)
         return
       }
 
-      self.settingsService.clipboardStoragePath = newDir.path
+      self.settingsService.toolboxStorageRoot = newRoot.path
       if wasActive {
         self.applyHotkey()
         self.monitor.start()
-        Logger.info("剪切板存储迁移完成，捕获已恢复", module: "Clipboard")
+        Logger.info("存储迁移完成，捕获已恢复", module: "Clipboard")
       }
       completion(nil)
     }
