@@ -97,6 +97,7 @@
 - 权限未齐 → 权限引导页（辅助功能+屏幕录制状态灯、跳转按钮、屏幕录制手动「+」指引、5s 自动检测）
 - 权限已齐 → 五个等宽分段 tab（顺序按李工 2026-08-24 指定）：「截图」「剪切板」「调度中心」（⌘Q/⌘W 拦截开关）、「窗口排列」「清理模式」+ 底部卡片（暂停/自启/翻转滚轮 + 关于/退出）
   - ⚠ 分段必须 `frame(maxWidth:.infinity)` 等宽均分：若按文字自然宽度排布，五段总宽超出面板会触发 SwiftUI 不均匀压缩，胶囊被挤成近圆形（2026-08-24 实测踩坑，勿回退）
+  - tab 切换无动画（F4-1，李工 2026-08-25 要求剔除）：点击即内容即时交换，无过渡插值；各控件自身反馈动画不受影响
 
 **右键**：暂停功能（图标变灰）· 清理模式 · 截图三项（区域/全屏/上次区域，功能开启时显示，见 §13.1）· 开机自动启动 · 恢复所有吸附窗口（N个，仅有吸附时显示）· 关于 · 退出。
 
@@ -198,7 +199,7 @@
 - 定时清理：不清理/保留 1 天/7 天/30 天（默认 30 天）；
 - 条数上限：100/200/500（默认 200）；
 - 「清空」按钮：删除全部历史与图片文件，面板若打开同步刷新。
-- 存储位置：显示当前目录（默认 `~/Library/Application Support/Toolbox/Clipboard`，设置值为空即默认），「选择…」换目录并自动迁移数据，「恢复默认」回迁。迁移流程：暂停捕获→关库→搬 history.db 与 Images→新位置重开→**改写库内图片绝对路径记录**→恢复运行；失败自动按原位置回滚重开。目标已有 history.db 时保留目标数据（原数据原地不动）。
+- 存储位置（F4-3 起 = 工具箱唯一数据目录设置）：显示当前**数据根目录**（默认 `~/Library/Application Support/Toolbox`，设置键 `toolboxStorageRoot`，空即默认；旧键 clipboardStoragePath 启动时一次性换算为本键后删除），「选择…」换根目录并自动迁移剪切板数据，「恢复默认」回迁默认根。派生目录三件套：`<root>/Clipboard`（剪切板库）、`<root>/Screenshots`（截图保存，F4-3）、`<root>/ScreenshotHistory`（截图历史，F4-4）。迁移流程：暂停捕获→关库→搬 history.db 与 Images 至 `<新根>/Clipboard`→新位置重开→**改写库内图片绝对路径记录**→恢复运行；失败自动按原位置回滚重开。目标已有 history.db 时保留目标数据（原数据原地不动）。
 
 ### 11.4 剪切板关键常量
 
@@ -212,7 +213,7 @@
 | 内容入库上限 | 无（2026-08-24 剔除，F1-R1） | — |
 | 预览长度 | 300 字符 | ClipboardConstants `previewLimit` |
 | 清理节拍 | ~60s 一次 | ClipboardMonitor.swift `runHousekeepingIfNeeded` |
-| 存储路径（默认） | ~/Library/Application Support/Toolbox/Clipboard/（可改，设置键 clipboardStoragePath，迁移含图片路径记录改写） | ClipboardStore.swift |
+| 存储路径（默认） | 数据根 ~/Library/Application Support/Toolbox（可改，设置键 toolboxStorageRoot；F4-3 起剪切板=根/Clipboard、截图保存=根/Screenshots、截图历史=根/ScreenshotHistory） | ToolboxStorage.swift |
 
 ### 11.5 剪切板回归清单（新增）
 
@@ -319,7 +320,7 @@ Esc 取消，组合须含 ⌘/⌥/⌃ 至少一个；展示一律用实际键名
 - 标注工具：矩形/椭圆/箭头/画笔/文字/数字/马赛克/橡皮擦；再次点击同工具=取消；
   马赛克与橡皮擦为三段式（方框默认→画笔→取消）；数字序号删除后回收复用；
 - 橡皮擦=像素抠洞（destinationOut），按数组时序交错渲染，「擦除即事实」不可选中；
-- 撤销/重做全程可用，收笔落栈；双击空白=复制到剪贴板；Enter=复制；💾=存 ~/Pictures/轻截图；
+- 撤销/重做全程可用，收笔落栈；双击空白=复制到剪贴板；Enter=复制；💾=存 `<数据根>/Screenshots`（F4-3 起，随剪切板存储位置打通）；
 - 贴图：悬浮窗拖拽/滚轮缩放（光标锚点）/四角等比缩放；双击或 ⌘W 关闭（canBecomeKey=false 红线）。
 
 #### 13.3 与宿主模块的互斥关系
@@ -338,8 +339,8 @@ Esc 取消，组合须含 ⌘/⌥/⌃ 至少一个；展示一律用实际键名
 |---|---|---|
 | 默认热键 | ⌥A/⌥F/⌥D/⌥T（keyCode 0x00/0x03/0x02/0x11） | HotkeyCombo.swift `defaultCombo` |
 | 历史保留条数 | 默认 50，可调 10–100（截图页 Picker） | HistoryStore.swift `maxKeep` |
-| 历史库路径 | ~/Library/Application Support/FeatherSnap/history | HistoryStore.swift `dir`（刻意不迁移） |
-| 输出目录 | ~/Pictures/轻截图 | Support.swift `SaveFolder.url` |
+| 历史库路径 | `<数据根>/ScreenshotHistory`（F4-4 迁入，首次启动自动从 FeatherSnap/history 合并迁移） | HistoryStore.swift `dir`（宿主经 `relocate` 注入） |
+| 输出目录 | `<数据根>/Screenshots`（F4-3 起） | Support.swift `SaveFolder.url` |
 
 #### 13.5 截图回归清单（新增）
 
@@ -349,4 +350,4 @@ Esc 取消，组合须含 ⌘/⌥/⌃ 至少一个；展示一律用实际键名
 24. 清理模式锁定期间按 ⌥A 无反应；解锁后恢复
 25. 「暂停功能」后 ⌥A 不动作；恢复暂停后正常
 26. 截图页行内改 ⌥A 为其他组合（如 ⌥F1）→ 显示实际键名、即刻生效且重启保持（fs.hotkeys.v1）
-27. 历史记录菜单/数据目录可见旧截图记录（含并入前的记录）
+27. 旧历史记录（含并入前的记录）迁移后仍可复制/贴图；首次启动日志出现「截图历史库已从 FeatherSnap/history 迁移至…」，旧目录被清空移除；截图页不再显示「历史数据目录」行（F4-4）

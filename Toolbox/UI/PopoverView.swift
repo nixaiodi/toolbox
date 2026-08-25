@@ -97,7 +97,7 @@ struct PopoverView: View {
 
   private func pillTab(_ tab: PopoverTab) -> some View {
     Button(action: {
-      // F4-1（李工 2026-08-24）：剔除 tab 切换动画——内容即时交换，
+      // F4-1（李工 2026-08-25）：剔除 tab 切换动画——内容即时交换，
       // 消除每次切换的一次 0.18s 插值动画开销；控件自身反馈动画不受影响。
       selectedTab = tab
     }) {
