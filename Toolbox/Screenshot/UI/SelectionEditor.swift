@@ -61,7 +61,7 @@ extension SelectionView {
     /// 画笔马赛克同理不可选（涂抹优先）。
     private func isSelectable(_ ann: Annotation) -> Bool {
         switch ann.kind {
-        case .arrow, .rectangle, .text, .counter:
+        case .arrow, .rectangle, .text, .counter, .callout:
             return true
         case .mosaic:
             return ann.mosaicRect      // 框选马赛克可调，画笔不可
@@ -84,6 +84,11 @@ extension SelectionView {
                 if textHitBox(ann).contains(p) { return idx }
             case .counter:
                 if counterHitCircle(ann).contains(p) { return idx }
+            case .callout:
+                // F4-9：框体或锚点色点命中均可（拖动整体移动，原地点击进编辑）
+                if calloutBoxViewRect(ann).contains(p) { return idx }
+                if let anchor = ann.points.first,
+                   calloutAnchorDotViewRect(anchor).contains(p) { return idx }
             default:
                 if SelectionView.hitTest(item: ann, point: n, rx: rx, ry: ry) { return idx }
             }
@@ -123,7 +128,7 @@ extension SelectionView {
             guard isRectFamily, ann.points.count >= 2 else { return [] }
             return [.corner(0), .corner(1), .corner(2), .corner(3),
                     .edgeMid(0), .edgeMid(1), .edgeMid(2), .edgeMid(3)]
-        case .eraser, .text, .counter:
+        case .eraser, .text, .counter, .callout:
             return []
         }
     }
@@ -264,6 +269,21 @@ extension SelectionView {
             accent.setStroke()
             dash.lineWidth = 1
             dash.stroke()
+        }
+
+        // 注释（F4-9）：框体虚线框 + 锚点圈（无把手，整体拖动）
+        if ann.kind == .callout, ann.points.count >= 2 {
+            let r = calloutBoxViewRect(ann).insetBy(dx: -3, dy: -3)
+            let dash = NSBezierPath(roundedRect: r, xRadius: 5, yRadius: 5)
+            dash.setLineDash([4, 4], count: 2, phase: 0)
+            accent.setStroke()
+            dash.lineWidth = 1
+            dash.stroke()
+            let c = viewPoint(fromNormalized: ann.points[0])
+            let ring = NSBezierPath(ovalIn: NSRect(x: c.x - 8, y: c.y - 8, width: 16, height: 16))
+            accent.setStroke()
+            ring.lineWidth = 1
+            ring.stroke()
         }
 
         // 把手

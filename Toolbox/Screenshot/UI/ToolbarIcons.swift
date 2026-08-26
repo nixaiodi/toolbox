@@ -26,6 +26,8 @@ enum ToolbarIcons {
                 drawEraser(rect)
             case .counter:
                 drawCounter(rect)
+            case .callout:
+                drawCallout(rect)
             }
             return true
         }
@@ -72,6 +74,28 @@ enum ToolbarIcons {
         let size = str.size()
         str.draw(at: NSPoint(x: rect.midX - size.width / 2,
                              y: rect.midY - size.height / 2))
+    }
+
+    /// 注释气泡（F4-9）：圆角框 + 左侧尾巴 + 框内两条文字线（与画布气泡同语言）
+    private static func drawCallout(_ rect: NSRect) {
+        let box = NSRect(x: rect.minX + 5, y: rect.minY + 4, width: 10, height: 8.5)
+        let path = NSBezierPath(roundedRect: box, xRadius: 2, yRadius: 2)
+        // 尾巴：左边缘中部伸向左下（锚点方位）
+        path.move(to: NSPoint(x: box.minX + 0.5, y: rect.midY + 1.4))
+        path.line(to: NSPoint(x: rect.minX + 1.5, y: rect.minY + 2.5))
+        path.line(to: NSPoint(x: box.minX + 0.5, y: rect.midY - 1.6))
+        path.close()
+        path.lineWidth = 1.6
+        path.stroke()
+        // 框内两条文字线
+        let line = NSBezierPath()
+        line.move(to: NSPoint(x: box.minX + 2, y: box.maxY - 2.6))
+        line.line(to: NSPoint(x: box.maxX - 2, y: box.maxY - 2.6))
+        line.move(to: NSPoint(x: box.minX + 2, y: box.minY + 2.6))
+        line.line(to: NSPoint(x: box.maxX - 4.5, y: box.minY + 2.6))
+        line.lineWidth = 1.3
+        line.lineCapStyle = .round
+        line.stroke()
     }
 
     /// 马赛克：3×3 圆角小方块阵

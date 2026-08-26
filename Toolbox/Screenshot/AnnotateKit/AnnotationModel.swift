@@ -5,7 +5,7 @@ import CoreGraphics
 /// 坐标约定：points 为相对选区的归一化坐标（0...1，y 向下与视图一致），换分辨率/缩放不变形。
 
 public enum ToolKind: String, CaseIterable, Sendable {
-    case arrow, rectangle, text, mosaic, eraser, counter
+    case arrow, rectangle, text, mosaic, eraser, counter, callout
 
     /// 工具栏显示名（本地化在 App 层处理，Kit 保持纯值）
     public var displayName: String {
@@ -16,6 +16,7 @@ public enum ToolKind: String, CaseIterable, Sendable {
         case .mosaic: return "马赛克"
         case .eraser: return "橡皮擦"
         case .counter: return "数字"
+        case .callout: return "注释"
         }
     }
 }
@@ -55,7 +56,7 @@ public struct Annotation: Identifiable, Equatable, Sendable {
     public var id = UUID()
     public var kind: ToolKind
     /// 归一化点集：箭头[起,止] / 矩形[角1,角2] / 文字[位置] / 马赛克[折线...] /
-    /// 数字[圆心] / 橡皮擦[折线...] 或框选[角1,角2]
+    /// 数字[圆心] / 橡皮擦[折线...] 或框选[角1,角2] / 注释[锚点, 框左上角]
     public var points: [CGPoint]
     public var colorIndex: Int
     public var width: CGFloat

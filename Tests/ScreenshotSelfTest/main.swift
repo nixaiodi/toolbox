@@ -257,6 +257,91 @@ do {
     }
 }
 
+print("== 注释气泡渲染（F4-9：框/尾/锚点/文字四位一体）==")
+do {
+    final class CProbe {
+        let rep: NSBitmapImageRep
+        init(_ image: CGImage) { rep = NSBitmapImageRep(cgImage: image) }
+        func isDark(x: Int, y: Int) -> Bool {
+            guard let c = rep.colorAt(x: x, y: y) else { return false }
+            return c.redComponent * 255 < 70 && c.alphaComponent > 0.8
+        }
+        func isRedDot(x: Int, y: Int) -> Bool {
+            guard let c = rep.colorAt(x: x, y: y) else { return false }
+            return c.redComponent * 255 > 150 && c.greenComponent * 255 < 120
+        }
+        func isWhiteish(x: Int, y: Int) -> Bool {
+            guard let c = rep.colorAt(x: x, y: y) else { return false }
+            return c.redComponent * 255 > 200 && c.greenComponent * 255 > 200
+        }
+        func isRedText(x: Int, y: Int) -> Bool {
+            guard let c = rep.colorAt(x: x, y: y) else { return false }
+            return c.redComponent * 255 > 150 && c.greenComponent * 255 < 120
+                && c.blueComponent * 255 < 120
+        }
+    }
+
+    // 与应用同路径：CalloutLayout 定位 → 归一化 → 渲染（scale=1，字号 18px）
+    let W = 300, H = 200
+    let fs = CalloutLayout.fontSize(strokeWidth: 5)
+    let maxW = CalloutLayout.maxWidth(selectionWidth: CGFloat(W))
+    let boxSize = CalloutLayout.boxSize(text: "AB", fontSize: fs, maxWidth: maxW)
+
+    func renderCallout(anchorRaw: CGPoint, flipped: Bool) -> (CProbe, CGRect, CGPoint)? {
+        let origin = CalloutLayout.boxOrigin(anchorView: anchorRaw, boxSize: boxSize,
+                                             flipped: flipped,
+                                             selectionBounds: CGRect(x: 0, y: 0, width: W, height: H))
+        let anchorN = CGPoint(x: anchorRaw.x / CGFloat(W), y: anchorRaw.y / CGFloat(H))
+        let originN = CGPoint(x: origin.x / CGFloat(W), y: origin.y / CGFloat(H))
+        guard let ov = AnnotationRenderer.overlay(
+            annotations: [Annotation(kind: .callout, points: [anchorN, originN],
+                                     colorIndex: 0, width: 5, text: "AB")],
+            size: CGSize(width: W, height: H), selectionPointWidth: CGFloat(W), mosaicImage: nil)
+        else { return nil }
+        return (CProbe(ov), CGRect(origin: origin, size: boxSize), anchorRaw)
+    }
+
+    // 默认：尾朝左，框在锚点右侧
+    if let (p, box, anchor) = renderCallout(anchorRaw: CGPoint(x: 60, y: 100), flipped: false) {
+        let mid = CGPoint(x: box.midX, y: box.midY)
+        check(box.minX > anchor.x && p.isDark(x: Int(mid.x), y: Int(mid.y)), "默认框在锚点右侧且框体深色")
+        var red = 0
+        for y in Int(box.minY)..<Int(box.maxY) { for x in Int(box.minX)..<Int(box.maxX) where p.isRedText(x: x, y: y) { red += 1 } }
+        check(red > 8, "框内色板色文字像素 \(red) > 8（F4-9 反馈②：文字跟色板）")
+        let tailMidX = (anchor.x + box.minX) / 2
+        check(p.isDark(x: Int(tailMidX), y: 100), "尾巴连接框与锚点（中点深色）")
+        check(p.isRedDot(x: Int(anchor.x), y: Int(anchor.y)), "锚点为色板色圆点")
+    } else { check(false, "注释渲染（默认）生成失败") }
+
+    // 翻转：尾朝右，框在锚点左侧（采样点取尾巴粗段——尖端与色点留有呼吸间隙）
+    if let (p, box, anchor) = renderCallout(anchorRaw: CGPoint(x: 240, y: 100), flipped: true) {
+        check(box.maxX < anchor.x && p.isDark(x: Int(box.midX), y: Int(box.midY)), "翻转框在锚点左侧")
+        let thick = box.maxX + (anchor.x - box.maxX) * 0.35
+        check(p.isDark(x: Int(thick), y: 100), "翻转尾巴在框右侧（粗段深色）")
+        check(p.isRedDot(x: Int(anchor.x), y: Int(anchor.y)), "翻转形态锚点色点完好")
+    } else { check(false, "注释渲染（翻转）生成失败") }
+
+    // 钳位：锚点贴近选区右下角，框被钳进选区后位于锚点右上 → 尾巴从框左边缘出
+    if let (p, box, anchor) = renderCallout(anchorRaw: CGPoint(x: 150, y: 190), flipped: false) {
+        check(box.minX > anchor.x, "钳位形态：框被钳进选区且仍在锚点右侧")
+        let thick = box.minX - (box.minX - anchor.x) * 0.35
+        check(p.isDark(x: Int(thick), y: Int(anchor.y)), "钳位形态：尾巴从框最近边指向锚点")
+    } else { check(false, "注释渲染（钳位）生成失败") }
+
+    // 垂直分支（纯几何）：锚点在框正下方 → 附着点应落在框底边（y 向下空间语义）
+    if let tail = CalloutLayout.tailCurve(anchorView: CGPoint(x: 125, y: 160),
+                                          boxRect: CGRect(x: 100, y: 100, width: 50, height: 30),
+                                          fontSize: 18, dotRadius: 5) {
+        check(abs(tail.p0.y - 130) < 0.01 && abs(tail.p3.y - 130) < 0.01 && tail.p2.y > 130,
+              "垂直分支：尾巴附着框底边、尖端指向下方锚点")
+    } else { check(false, "垂直分支：应产出尾巴曲线") }
+    // 锚点在框内 → 无尾巴
+    check(CalloutLayout.tailCurve(anchorView: CGPoint(x: 125, y: 115),
+                                  boxRect: CGRect(x: 100, y: 100, width: 50, height: 30),
+                                  fontSize: 18, dotRadius: 5) == nil,
+          "锚点在框内不产出尾巴")
+}
+
 print("== HistoryStore 存取 ==")
 do {
     // 构造 1×1 红 PNG

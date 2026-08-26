@@ -252,6 +252,68 @@ public enum AnnotationRenderer {
                 let b = CTLineGetBoundsWithOptions(line, .useOpticalBounds)
                 ctx.textPosition = CGPoint(x: center.x - b.midX, y: center.y - b.midY)
                 CTLineDraw(line, ctx)
+
+            case .callout:
+                // 注释气泡（F4-9）：深色圆角框 + 色板色文字 + 帆形曲尾 + 锚点色点。
+                // 框+尾合成一条路径单次填充——阴影只描一次外轮廓，接缝无痕。
+                guard let text = item.text?.isEmpty == false ? item.text : nil,
+                      item.points.count >= 2 else { break }
+                let anchorRaw = px(item.points[0])
+                let originRaw = px(item.points[1])            // 框视觉左上角（y-up 同名点）
+                let fs = CalloutLayout.fontSize(strokeWidth: item.width) * scale
+                let maxW = CalloutLayout.maxWidth(selectionWidth: canvasRect.width) * scale
+                let size = CalloutLayout.boxSize(text: text, fontSize: fs, maxWidth: maxW)
+                let box = CGRect(x: originRaw.x, y: originRaw.y - size.height,
+                                 width: size.width, height: size.height)
+                let dark = Palette.cgColor(5).copy(alpha: 0.96) ?? Palette.cgColor(5)
+
+                // 尾巴几何在 y 向下空间计算（CalloutLayout 契约），再翻回 y 向上建路径
+                func toYDown(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x, y: canvasRect.maxY - p.y) }
+                func toYUp(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x, y: canvasRect.maxY - p.y) }
+                let anchorD = toYDown(anchorRaw)
+                let boxD = CGRect(origin: toYDown(CGPoint(x: box.minX, y: box.maxY)),
+                                  size: box.size)
+                let path = CGMutablePath()
+                path.addRoundedRect(in: box,
+                                    cornerWidth: CalloutLayout.cornerRadius(fontSize: fs),
+                                    cornerHeight: CalloutLayout.cornerRadius(fontSize: fs))
+                if let tail = CalloutLayout.tailCurve(anchorView: anchorD, boxRect: boxD,
+                                                      fontSize: fs,
+                                                      dotRadius: CalloutLayout.dotRadius * scale) {
+                    path.move(to: toYUp(tail.p0))
+                    path.addCurve(to: toYUp(tail.p2),
+                                  control1: toYUp(tail.c1), control2: toYUp(tail.c1))
+                    path.addCurve(to: toYUp(tail.p3),
+                                  control1: toYUp(tail.c3), control2: toYUp(tail.c3))
+                    path.closeSubpath()
+                }
+                ctx.setFillColor(dark)
+                ctx.addPath(path)
+                ctx.fillPath()
+
+                // 多行文字（色板色，F4-9 反馈②；黑回落白）：CTFramesetter 从内框顶部向下排版
+                let font = NSFont.systemFont(ofSize: fs, weight: .semibold)
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: font, .foregroundColor: CalloutLayout.textColor(paletteIndex: item.colorIndex)]
+                let setter = CTFramesetterCreateWithAttributedString(
+                    NSAttributedString(string: text, attributes: attrs))
+                let inner = box.insetBy(dx: CalloutLayout.hPadding(fontSize: fs),
+                                        dy: CalloutLayout.vPadding(fontSize: fs))
+                let framePath = CGPath(rect: inner, transform: nil)
+                let frame = CTFramesetterCreateFrame(
+                    setter, CFRange(location: 0, length: (text as NSString).length),
+                    framePath, nil)
+                CTFrameDraw(frame, ctx)
+
+                // 锚点色点（色板色 + 白描边，语言与序号圆点一致），最后画=压在尾巴上方
+                let dotR = CalloutLayout.dotRadius * scale
+                ctx.setFillColor(color)
+                ctx.fillEllipse(in: CGRect(x: anchorRaw.x - dotR, y: anchorRaw.y - dotR,
+                                           width: dotR * 2, height: dotR * 2))
+                ctx.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.95))
+                ctx.setLineWidth(max(1.5, lw * 0.28))
+                ctx.strokeEllipse(in: CGRect(x: anchorRaw.x - dotR, y: anchorRaw.y - dotR,
+                                             width: dotR * 2, height: dotR * 2))
             }
     }
 

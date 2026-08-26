@@ -182,6 +182,7 @@ final class ToolbarView: NSView {
             .mosaic: "马赛克：再次点击切换画笔／方框",
             .eraser: "橡皮擦：再次点击切换画笔／方框",
             .counter: "序号：点击放置自动递增的数字",
+            .callout: "注释：点击放置气泡标注，Enter 提交 · 空文本时点框体翻转尾巴",
         ]
         for (i, kind) in ToolKind.allCases.enumerated() {
             let b = pillButton(image: ToolbarIcons.icon(for: kind),
