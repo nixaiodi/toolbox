@@ -31,8 +31,14 @@ final class SessionCoordinator {
                 view?.externalHoverUpdate(globalPoint: global)
                 return event
             case .keyDown where event.keyCode == 53:
-                self.activeView?.escRequest()
-                return nil                                   // 已消费
+                // F4-8：颜色弹层开着时 Esc 先收弹层，会话保留；再按才走取消链
+                if let bar = self.auxPanels.compactMap({ $0.contentView as? ToolbarView }).first,
+                   bar.isColorPopoverShown {
+                    bar.closeColorPopover()
+                } else {
+                    self.activeView?.escRequest()
+                }
+                return nil                                  // 已消费
             case .keyDown where event.modifierFlags.contains(.command)
                 && (event.charactersIgnoringModifiers == "z"
                     || event.charactersIgnoringModifiers == "Z"):
@@ -454,6 +460,8 @@ final class SessionCoordinator {
         // 此前 removeEventMonitor 为零调用死代码，首次截图后 mouseMoved/keyDown
         // 监听伴随进程终身——违反能耗红线①，见《能耗审计报告》问题 #1。
         removeEventMonitor()
+        // F4-8：先收颜色弹层再关子窗口，避免弹层锚定的视图随窗口销毁（幂等：未弹出时空操作）
+        for panel in auxPanels { (panel.contentView as? ToolbarView)?.closeColorPopover() }
         for panel in auxPanels { panel.close() }      // 先关子窗口（工具栏/编辑器）
         auxPanels.removeAll()
         for panel in panels { panel.orderOut(nil)

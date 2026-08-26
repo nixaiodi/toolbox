@@ -123,17 +123,33 @@ final class ToolbarView: NSView {
     var handlers = Handlers()
 
     private var toolButtons: [GradientPillButton] = []
-    private var colorDots: [NSButton] = []
+    private var colorMasterButton: NSButton!
+    /// 当前色圆点与展开指示（图层引用，refresh 时改填充即可，与尺寸无关）
+    private var colorDotLayer: CAShapeLayer?
+    private var chevronLayer: CAShapeLayer?
+    private var colorPopoverContent: ColorPopoverContentView!
+    private lazy var colorPopover: NSPopover = {
+        let p = NSPopover()
+        p.behavior = .transient            // 点外部自动关闭：系统行为，零事件监视器（能耗红线①友好）
+        p.appearance = NSAppearance(named: .darkAqua)   // 与工具栏深空玻璃同调
+        let content = ColorPopoverContentView()
+        content.selectColor = { [weak self] index in
+            self?.handlers.selectColor(index)
+            self?.colorPopover.performClose(nil)        // 选中即收起
+        }
+        colorPopoverContent = content
+        let vc = NSViewController()
+        vc.view = content
+        p.contentViewController = vc
+        p.contentSize = content.fittingSize
+        return p
+    }()
     private var undoButton: NSButton!
     private var redoButton: NSButton!
 
     // —— 光谱主题资产 ——
-    private enum HoverRole { case normal, cancel, dot }
+    private enum HoverRole { case normal, cancel }
     private var hoverRoles: [ObjectIdentifier: HoverRole] = [:]
-    /// 色点选中指示（2026-08-24 用户反馈「切换不明显」）：
-    /// 深色分隔环 + 外圈白环的「悬浮双环」——白点选白圈不再融为一体，任意色可辨。
-    private var dotDecor: [ObjectIdentifier: (gap: CAShapeLayer, ring: CAShapeLayer)] = [:]
-    private var lastColorIndex = 0
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -191,27 +207,39 @@ final class ToolbarView: NSView {
 
         stack.addArrangedSubview(divider())
 
-        // —— 色点：直接排列，点谁选谁；选中态=白色描边加粗（回归经典样式）——
-        for (i, entry) in Palette.colors.enumerated() {
-            let b = NSButton(title: "", target: self, action: #selector(colorTapped(_:)))
-            b.tag = i                                            // ⚠ 必须设置：action 靠 tag 区分色索引
-            b.isBordered = false
-            b.wantsLayer = true
-            b.layer?.cornerRadius = 10
-            b.layer?.masksToBounds = false                       // 允许选中双环外扩
-            let rgb = entry.rgb
-            b.layer?.backgroundColor = NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1).cgColor
-            b.layer?.borderWidth = 1
-            b.layer?.borderColor = NSColor.white.withAlphaComponent(0.25).cgColor
-            b.toolTip = "颜色：\(entry.name)"
-            colorDots.append(b)
-            registerHover(b, role: .dot)
-            stack.addArrangedSubview(b)
-            NSLayoutConstraint.activate([
-                b.widthAnchor.constraint(equalToConstant: 20),
-                b.heightAnchor.constraint(equalToConstant: 20),
-            ])
-        }
+        // —— 颜色：收起为单钮（F4-8，2026-08-26 用户裁定）：显示当前色 + 展开指示，
+        //    点击弹出二级色板。六色全展占 ~155pt，收起后色区仅 ~41pt ——
+        colorMasterButton = NSButton(title: "", target: self, action: #selector(colorMasterTapped))
+        colorMasterButton.isBordered = false
+        colorMasterButton.wantsLayer = true
+        colorMasterButton.layer?.masksToBounds = false
+        colorMasterButton.setButtonType(.momentaryChange)
+        registerHover(colorMasterButton, role: .normal)
+        colorMasterButton.toolTip = "颜色：点击展开色板"
+        stack.addArrangedSubview(colorMasterButton)
+        NSLayoutConstraint.activate([
+            colorMasterButton.widthAnchor.constraint(equalToConstant: 34),
+            colorMasterButton.heightAnchor.constraint(equalToConstant: 30),
+        ])
+        // 当前色圆点（左）+ 下展开指示（右），图层坐标原点在左下
+        let dot = CAShapeLayer()
+        dot.fillColor = NSColor.white.cgColor               // 初值，refresh 按当前色回刷
+        dot.path = CGPath(ellipseIn: CGRect(x: 5, y: 7, width: 16, height: 16), transform: nil)
+        colorMasterButton.layer?.addSublayer(dot)
+        colorDotLayer = dot
+        let chevron = CAShapeLayer()
+        let chev = CGMutablePath()
+        chev.move(to: CGPoint(x: 24, y: 17))
+        chev.addLine(to: CGPoint(x: 27, y: 14))
+        chev.addLine(to: CGPoint(x: 30, y: 17))
+        chevron.path = chev
+        chevron.fillColor = nil
+        chevron.strokeColor = NSColor.white.withAlphaComponent(0.85).cgColor
+        chevron.lineWidth = 1.6
+        chevron.lineCap = .round
+        chevron.lineJoin = .round
+        colorMasterButton.layer?.addSublayer(chevron)
+        chevronLayer = chevron
 
         stack.addArrangedSubview(divider())
 
@@ -284,40 +312,27 @@ final class ToolbarView: NSView {
         // 控件栈随后 addSubview，自然位于光带之上
     }
 
-    /// 选中色点双环：内圈深色分隔（与点体拉开层次）+ 外圈白色高亮环。
-    /// 几何按 20pt 点径设计，外扩 5pt；相邻色点间距 7pt，恰好不互压。
-    private func syncDotDecor(_ d: NSButton, selected: Bool) {
-        guard d.bounds.width > 0, let l = d.layer else { return }
-        let key = ObjectIdentifier(d)
-        var pair = dotDecor[key]
-        if pair == nil {
-            let gap = CAShapeLayer()
-            gap.fillColor = nil
-            let ring = CAShapeLayer()
-            ring.fillColor = nil
-            l.addSublayer(gap)
-            l.addSublayer(ring)
-            pair = (gap, ring)
-            dotDecor[key] = pair
-        }
-        let b = d.bounds
-        pair!.gap.path = CGPath(ellipseIn: b.insetBy(dx: -3, dy: -3), transform: nil)
-        pair!.gap.lineWidth = 1.4
-        pair!.gap.strokeColor = NSColor.black.withAlphaComponent(0.55).cgColor
-        pair!.ring.path = CGPath(ellipseIn: b.insetBy(dx: -5, dy: -5), transform: nil)
-        pair!.ring.lineWidth = 1.8
-        pair!.ring.strokeColor = NSColor.white.withAlphaComponent(0.95).cgColor
-        pair!.gap.isHidden = !selected
-        pair!.ring.isHidden = !selected
+    // MARK: 颜色二级弹层（F4-8）
+
+    var isColorPopoverShown: Bool { colorPopover.isShown }
+
+    /// 锚定当前色钮弹出；工具栏通常在选区下方，向下展开不遮挡选区，空间不足系统自动翻转
+    private func showColorPopover() {
+        guard !colorPopover.isShown else { return }
+        colorPopover.show(relativeTo: colorMasterButton.bounds,
+                          of: colorMasterButton, preferredEdge: .minY)
+        // 工具栏在 .screenSaver+1，弹层默认窗口层级更低会被覆盖层盖住，抬到其上
+        colorPopover.contentViewController?.view.window?.level = .screenSaver + 2
+        colorPopoverContent.setSelected(refreshColorIndex)
     }
 
-    override public func layout() {
-        super.layout()
-        // 首轮 refresh 常发生在约束布局前（bounds 为零），布局完成后补建选中指示
-        if colorDots.indices.contains(lastColorIndex) {
-            syncDotDecor(colorDots[lastColorIndex], selected: true)
-        }
+    func closeColorPopover() {
+        if colorPopover.isShown { colorPopover.performClose(nil) }
     }
+
+
+    /// refresh 回刷的最新色索引（弹层展开瞬间同步选中高亮用）
+    private var refreshColorIndex = 0
 
     // MARK: 控件工厂
 
@@ -397,12 +412,6 @@ final class ToolbarView: NSView {
                 : nil
             button.contentTintColor = entered
                 ? NSColor(srgbRed: 1.00, green: 0.50, blue: 0.47, alpha: 1) : .white
-        case .dot:
-            // 悬停提亮；退出时按「当前是否选中」还原（选中 0.95 / 未选中 0.25）
-            let on = colorDots.firstIndex(where: { $0 === button }) == lastColorIndex
-            button.layer?.borderColor = entered
-                ? NSColor.white.withAlphaComponent(0.65).cgColor
-                : NSColor.white.withAlphaComponent(on ? 0.95 : 0.25).cgColor
         default:
             // 选中药丸自身已有强背景，悬停不加底色避免脏色
             if let pill = button as? GradientPillButton, pill.pillVisible { return }
@@ -435,13 +444,9 @@ final class ToolbarView: NSView {
                 b.image = toolIcon(k, rect: rect)       // 四态图标随模式切换
             }
         }
-        lastColorIndex = colorIndex
-        for (i, d) in colorDots.enumerated() {
-            let selDot = (i == colorIndex)
-            d.layer?.borderWidth = selDot ? 2 : 1
-            d.layer?.borderColor = NSColor.white.withAlphaComponent(selDot ? 0.95 : 0.25).cgColor
-            syncDotDecor(d, selected: selDot)           // 悬浮双环：任意色可辨（含白色）
-        }
+        refreshColorIndex = colorIndex
+        colorDotLayer?.fillColor = Palette.cgColor(colorIndex)   // 单钮显示当前色
+        if colorPopover.isShown { colorPopoverContent.setSelected(colorIndex) }
         undoButton.isEnabled = canUndo
         redoButton.isEnabled = canRedo
         undoButton.alphaValue = canUndo ? 1 : 0.35      // 禁用态视觉降噪
@@ -457,13 +462,72 @@ final class ToolbarView: NSView {
     @objc private func toolTapped(_ sender: NSButton) {
         if let kind = ToolKind.allCases[safe: sender.tag] { handlers.selectTool(kind) }
     }
-    @objc private func colorTapped(_ sender: NSButton) { handlers.selectColor(sender.tag) }
+    @objc private func colorMasterTapped() {
+        isColorPopoverShown ? closeColorPopover() : showColorPopover()
+    }
     @objc private func undoTapped()   { handlers.undo() }
     @objc private func redoTapped()   { handlers.redo() }
     @objc private func pinTapped()    { handlers.pin() }
     @objc private func saveTapped()   { handlers.save() }
     @objc private func copyTapped()   { handlers.copy() }
     @objc private func cancelTapped() { handlers.cancel() }
+}
+
+/// 颜色二级弹层内容（F4-8）：六色横排。选中=白色描边加粗（与旧主栏「回归经典样式」一致）。
+/// 宿主 NSPopover 用 .transient 行为：点外部自动关闭由系统完成，零事件监视器。
+final class ColorPopoverContentView: NSView {
+
+    var selectColor: (Int) -> Void = { _ in }
+
+    private var dots: [NSButton] = []
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        let stack = NSStackView()
+        stack.orientation = .horizontal
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        for (i, entry) in Palette.colors.enumerated() {
+            let b = NSButton(title: "", target: self, action: #selector(dotTapped(_:)))
+            b.tag = i                                           // ⚠ action 靠 tag 区分色索引
+            b.isBordered = false
+            b.wantsLayer = true
+            b.layer?.cornerRadius = 10
+            b.layer?.masksToBounds = false
+            let rgb = entry.rgb
+            b.layer?.backgroundColor = NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1).cgColor
+            b.layer?.borderWidth = 1
+            b.layer?.borderColor = NSColor.white.withAlphaComponent(0.25).cgColor
+            b.toolTip = "颜色：\(entry.name)"
+            dots.append(b)
+            stack.addArrangedSubview(b)
+            NSLayoutConstraint.activate([
+                b.widthAnchor.constraint(equalToConstant: 20),
+                b.heightAnchor.constraint(equalToConstant: 20),
+            ])
+        }
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    /// 选中高亮：白描边加粗（展开瞬间与色值变化时由宿主回刷）
+    func setSelected(_ index: Int) {
+        for (i, d) in dots.enumerated() {
+            let on = (i == index)
+            d.layer?.borderWidth = on ? 2 : 1
+            d.layer?.borderColor = NSColor.white.withAlphaComponent(on ? 0.95 : 0.25).cgColor
+        }
+    }
+
+    @objc private func dotTapped(_ sender: NSButton) { selectColor(sender.tag) }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 }
 
 extension GradientPillButton {
