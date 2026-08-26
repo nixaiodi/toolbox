@@ -131,14 +131,16 @@ final class ToolbarView: NSView {
         layer?.shadowRadius = 16
         layer?.shadowOffset = .zero
 
-        // 玻璃底座：裁剪圆角 + 发丝描边（描边挂在裁剪层上）
+        // 玻璃底座：直角 + 发丝描边（描边挂在裁剪层上）。
+        // 直角是用户裁定（2026-08-25）：macOS 26 液态玻璃下 layer.cornerRadius 与
+        // maskImage 都无法完整裁剪材质 backdrop 与窗口阴影，圆角外侧总会露出直角残影；
+        // 内容与窗口同为直角后两者形状恒一致，残影在几何上不可能出现。
         let glass = NSVisualEffectView(frame: bounds)
         glass.material = .hudWindow
         glass.state = .active
         glass.isEmphasized = true
         glass.autoresizingMask = [.width, .height]
         glass.wantsLayer = true
-        glass.layer?.cornerRadius = 15
         glass.layer?.masksToBounds = true
         glass.layer?.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
         glass.layer?.borderWidth = 1
@@ -245,13 +247,13 @@ final class ToolbarView: NSView {
 
     // MARK: 光谱装饰层（静态，一次性布局）
 
-    /// 深空色调层：压暗 HUD 材质贴近评审稿 rgba(22,22,29,.45)
+    /// 深空色调层：压暗 HUD 材质贴近评审稿 rgba(22,22,29,.45)。
+    /// 直角（2026-08-25 用户裁定，理由见 init 内玻璃底座注释）。
     private func tintLayer(_ below: CALayer) {
         let tint = CALayer()
         tint.frame = bounds
         tint.backgroundColor = NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114,
                                        alpha: 0.45).cgColor
-        tint.cornerRadius = 15
         layer?.insertSublayer(tint, above: below)
     }
 

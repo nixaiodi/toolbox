@@ -5,6 +5,21 @@
 
 ---
 
+## 2026-08-26 · 修复 F4-6：截图工具栏圆角直角残影（裁定改直角）
+
+- **改动**：macOS 26 液态玻璃下 NSVisualEffectView 材质 backdrop 与窗口阴影均不服从
+  layer.cornerRadius 裁剪，官方 maskImage 通道也无法同时收敛（2026-08-25 三轮迭代实机证实），
+  「圆角内容 + 直角窗口」的形状差以圆角外侧直角残影形式稳定泄漏。按李工裁定放弃圆角：
+  删除玻璃层/色调层 cornerRadius=15 并拆除 maskImage/shadowPath 补救代码，
+  工具栏内容与边窗同为直角，形状恒一致后残影几何上不可能出现。
+- **证据**：实机会话截屏四角 4× 放大全部干净（`docs/decisions/assets/2026-08-26-toolbar-square/`）；
+  吸附位置、控件布局与改前一致。
+- **验证**：./build.sh 成功（小米兼容门禁 + 截图 SelfTest 门禁全绿）。
+- **踩坑归档**：`docs/decisions/2026-08-26-截图工具栏圆角残影改直角.md`
+  （通用规则：覆盖层 HUD 圆角须逐层核对内容 alpha 形状；macOS 26 下悬浮条一律直角或自绘底色）。
+
+---
+
 ## 2026-08-25 · 修复 F4-5：截图标注 ⌘Z 撤销失效（keyCode 静默分支吞键）
 
 - **改动**：`SelectionView.keyDown`（.annotating）中 Z 键 keyCode=6 先命中静默备用位分支
