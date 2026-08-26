@@ -26,25 +26,40 @@ final class ToolbarPanel: NSPanel {
     override var canBecomeKey: Bool { false }   // 键盘焦点始终留在覆盖层
     override var canBecomeMain: Bool { false }
 
-    /// 依据选区全局矩形与所在屏计算吸附位置。
-    /// 三级策略：① 下缘下方 → ② 越界翻转到上方 → ③ 上下都放不下（全屏/贴边选区）
-    /// 时放进选区内侧底部（与 Flameshot/CleanShot 的贴边行为一致）。
-    /// 两级吸附策略（2026-08-24 用户裁定）：① 恒在选区下方外部；
+    /// 依据选区全局矩形计算吸附位置。
+    /// 两级吸附策略（2026-08-24 用户裁定，冻结交互）：① 恒在选区下方外部；
     /// ② 下方放不下 → 选区内侧底部。不再翻转到上方——
     /// 「区域往下拖、工具栏往上跳」即旧三级策略的上翻分支所致。
+    /// F4-7（2026-08-26）：水平钳位改用约束解算后的真实尺寸——控件栈内容宽 ≈597
+    /// 大于设计常量 toolbarSize.width=513，按常量钳位贴右缘时整条溢出屏幕 84pt；
+    /// 所在屏改为按选区矩形反推（原 window.screen 传参为 nil 时退主屏，副屏选区会钳错屏）。
     func snapTo(selectionGlobalRect sel: CGRect, screenFrame: CGRect) {
+        // 先把窗口尺寸同步到内容视图的 fittingSize（约束系统的最小满足尺寸，
+        // 与布局收敛后的实际尺寸一致），再做几何计算——消除「吸附时尺寸未收敛」的时序差。
+        if let cv = contentView {
+            let fit = cv.fittingSize
+            if fit.width > 0, fit.height > 0, fit != frame.size {
+                setContentSize(fit)
+            }
+        }
+        let size = frame.size
+        // 所在屏：选区必然落在其覆盖层所在屏内，按矩形反推最可靠
+        let screen = NSScreen.screens.first { $0.frame.intersects(sel) }
+            ?? NSScreen.screens.first { $0.frame == screenFrame }
+            ?? NSScreen.main
+        let sf = screen?.frame ?? screenFrame
         let margin: CGFloat = 12
-        let originX = max(screenFrame.minX + 8,
-                          min(sel.midX - toolbarSize.width / 2, screenFrame.maxX - toolbarSize.width - 8))
-        var originY = sel.minY - margin - toolbarSize.height       // ① 下方外部
+        let originX = max(sf.minX + 8,
+                          min(sel.midX - size.width / 2, sf.maxX - size.width - 8))
+        var originY = sel.minY - margin - size.height               // ① 下方外部
         let branch: String
-        if originY < screenFrame.minY + 8 {                        // ② 选区内侧底部兜底
-            originY = max(screenFrame.minY + 8, sel.minY + margin)
+        if originY < sf.minY + 8 {                                  // ② 选区内侧底部兜底
+            originY = max(sf.minY + 8, sel.minY + margin)
             branch = "inside"
         } else {
             branch = "below"
         }
-        NSLog("[FSBAR] snapTo \(branch): sel=\(sel) -> y=\(originY)")
+        NSLog("[FSBAR] snapTo \(branch): sel=\(sel) size=\(size) screen=\(String(describing: sf)) -> x=\(originX) y=\(originY)")
         setFrameOrigin(NSPoint(x: originX, y: originY))
     }
 }
