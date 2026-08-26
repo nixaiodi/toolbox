@@ -11,8 +11,10 @@ enum ToolbarIcons {
     /// 生成 18pt 图标
     private static func draw(_ body: @escaping (NSRect) -> Void) -> NSImage {
         let img = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
-            NSColor.white.setFill()
-            NSColor.white.setStroke()
+            // F4-10b：图标色用标签色（浅色外观=黑，深色外观=白）——
+            // 玻璃底随系统外观明暗变化，写死白色在浅色底上不可见（2026-08-26 用户反馈）
+            NSColor.labelColor.setFill()
+            NSColor.labelColor.setStroke()
             body(rect.insetBy(dx: 3, dy: 3))
             return true
         }

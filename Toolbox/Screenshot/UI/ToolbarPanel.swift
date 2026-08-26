@@ -212,7 +212,7 @@ final class ToolbarView: NSView {
         ])
         // 当前色圆点（左）+ 下展开指示（右），图层坐标原点在左下
         let dot = CAShapeLayer()
-        dot.fillColor = NSColor.white.cgColor               // 初值，refresh 按当前色回刷
+        dot.fillColor = NSColor.labelColor.cgColor          // 初值，refresh 按当前色回刷（F4-10b 自适应）
         dot.path = CGPath(ellipseIn: CGRect(x: 5, y: 7, width: 16, height: 16), transform: nil)
         colorMasterButton.layer?.addSublayer(dot)
         colorDotLayer = dot
@@ -223,7 +223,7 @@ final class ToolbarView: NSView {
         chev.addLine(to: CGPoint(x: 30, y: 17))
         chevron.path = chev
         chevron.fillColor = nil
-        chevron.strokeColor = NSColor.white.withAlphaComponent(0.85).cgColor
+        chevron.strokeColor = NSColor.labelColor.withAlphaComponent(0.85).cgColor   // F4-10b：随外观自适应
         chevron.lineWidth = 1.6
         chevron.lineCap = .round
         chevron.lineJoin = .round
