@@ -57,6 +57,9 @@ final class SelectionView: NSView, NSTextFieldDelegate {
 
     /// 当前选中的已有标注（点击选中，滚轮调整其大小）
     var selectedIndex: Int?
+    /// 「画完即选中」标记（F4-11）：true = 该选中来自刚收笔/提交的标注，
+    /// 下一次空白处落笔直接开画下一笔（不被"点空白取消选中"吞掉）；手动点选恢复原语义。
+    var selectionAutoSelected = false
     var mosaicBase: CGImage? { didSet { overlayDirty = true } }
 
     // 行内文字编辑（嵌在视图内，随窗口同 firstResponder，杜绝焦点丢失）
@@ -170,7 +173,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
             // 标注钉在屏幕像素上绝不跟手（2026-08-24 用户裁定）。
             // 标注自身的选中/拖动微调只在工具激活态可用（④ 分支）。
             if tool == nil {
-                if selectedIndex != nil { selectedIndex = nil }   // 顺手取消选中，不拦截移动
+                if selectedIndex != nil { selectedIndex = nil; selectionAutoSelected = false }   // 顺手取消选中，不拦截移动
                 if selectionMoveMouseDown(at: p) { needsDisplay = true; return }
                 return
             }
@@ -180,13 +183,20 @@ final class SelectionView: NSView, NSTextFieldDelegate {
                 itemPressPoint = p                // F4-9：记录起手点，mouseUp 位移判别点击/拖动
                 needsDisplay = true; return
             }
-            if selectedIndex != nil { selectedIndex = nil; needsDisplay = true; return }
+            // F4-11「画完即选中」：自动选中的第一次落笔不吞——直接开画下一笔；
+            // 手动点选中的仍维持原语义（先点空白取消选中，再落笔）。
+            if selectedIndex != nil, !selectionAutoSelected {
+                selectedIndex = nil; needsDisplay = true; return
+            }
+            selectionAutoSelected = false
+            selectedIndex = nil   // 开新笔：旧选中让位，收笔后自动选中新标注
 
             switch tool! {
             case .counter:
                 engine.perform(AddAnnotationCommand(Annotation(
                     kind: .counter, points: [n], colorIndex: colorIndex,
                     width: strokeWidth, counterValue: engine.state.nextGapCounter)))
+                autoSelectJustDrawn()   // F4-11：数字放好即选中，滚轮调圈号立即可用
                 changed()
             case .text:
                 beginInlineTextEditor(at: n)
@@ -329,7 +339,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
                     needsDisplay = true
                 }
                 else if itemGesture != nil { cancelItemGesture() }
-                else if selectedIndex != nil { selectedIndex = nil; needsDisplay = true }
+                else if selectedIndex != nil { selectedIndex = nil; selectionAutoSelected = false; needsDisplay = true }
                 else if activeCalloutEditor != nil { finishCalloutEditor(committing: false) }
                 else if activeTextEditor != nil { finishTextEditor(committing: false) }
                 else { onCancel?() }                              // 编辑中 Esc 只关编辑器
@@ -338,6 +348,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
                 if let idx = selectedIndex, engine.items.indices.contains(idx) {
                     engine.perform(RemoveAnnotationCommand(engine.items[idx]))
                     selectedIndex = nil
+                    selectionAutoSelected = false
                     HUD.show("已删除该标注（⌘Z 可撤销）")
                     changed()
                 } else if engine.removeTop() != nil {
@@ -441,6 +452,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         engine.perform(AddAnnotationCommand(Annotation(
             kind: .text, points: [n], colorIndex: colorIndex,
             width: strokeWidth, text: text)))
+        autoSelectJustDrawn()   // F4-11：文字提交即选中，滚轮调字号无需再点
         changed()
     }
 
@@ -471,6 +483,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         pendingCalloutFlipped = boxCenterX < viewPoint(fromNormalized: ann.points[0]).x
         editingCalloutIndex = index
         selectedIndex = index
+        selectionAutoSelected = false   // F4-11：手动进入注释编辑，恢复原选中语义
         spawnCalloutEditor(anchor: ann.points[0], text: ann.text ?? "")
     }
 
@@ -532,9 +545,10 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         needsDisplay = true
     }
 
-    /// 结束注释编辑：committing=false 丢弃；提交非空文本入库（放置=Add，编辑=Replace）
+    /// 结束注释编辑：committing=false 丢弃；提交非空文本入库（放置=Add，编辑=Replace）。
+    /// announceSelection=false 供导出路径静默提交（成图瞬间不弹提示）。
     @discardableResult
-    private func finishCalloutEditor(committing: Bool) -> Bool {
+    private func finishCalloutEditor(committing: Bool, announceSelection: Bool = true) -> Bool {
         guard let ed = activeCalloutEditor else { return false }
         activeCalloutEditor = nil
         let text = ed.string.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -566,6 +580,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
             engine.perform(AddAnnotationCommand(Annotation(
                 kind: .callout, points: [anchor, originN], colorIndex: colorIndex,
                 width: strokeWidth, text: text)))
+            autoSelectJustDrawn(announce: announceSelection)   // F4-11：注释提交即选中
         }
         changed()
         return true
@@ -601,7 +616,8 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         let displayID: CGDirectDisplayID
     }
     func exportSnapshot() -> ExportSnapshot? {
-        finishCalloutEditor(committing: true)   // F4-9：未提交的注释随导出落库（工具栏保存不经过画布点击）
+        // F4-9：未提交的注释随导出落库（工具栏保存不经过画布点击）；F4-11：静默选中，不弹 HUD
+        finishCalloutEditor(committing: true, announceSelection: false)
         guard let sel = confirmedRect else { return nil }
         let pixel = CoordinateMapper.pixelRect(
             fromViewRect: sel, viewSize: bounds.size,
@@ -954,6 +970,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
             gestureAnchor = nil; gestureCurrent = nil
             mosaicStroke = []; eraserStroke = []
         }
+        let countBefore = engine.items.count   // F4-11：判定本笔是否真实落库（过小笔画不入库不选中）
         if tool == .eraser {
             if eraserMode != .rect, let c = gestureCurrent, !eraserStroke.isEmpty {
                 eraserStroke.append(c)      // 收笔补上最后一个采样点
@@ -980,7 +997,31 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         default:
             break
         }
+        // F4-11「画完即选中」：本笔确实落库才自动选中（画笔马赛克/橡皮擦不可选，helper 内部跳过）
+        if engine.items.count > countBefore { autoSelectJustDrawn() }
         changed()
+    }
+
+    // MARK: - 画完即选中（F4-11）
+
+    /// 收笔/提交后自动选中新标注：滚轮调粗细字号、拖动微调、⌫ 删除立即可用，
+    /// 省掉「画完必须再点一下才能调整」的断点。
+    /// 只选可选中类型（箭头/矩形/框选马赛克/文字/数字/注释）；
+    /// 画笔马赛克与橡皮擦「擦除即事实」不可选，维持原语义。
+    func autoSelectJustDrawn(announce: Bool = true) {
+        guard let last = engine.items.last, isSelectable(last) else { return }
+        selectedIndex = engine.items.count - 1
+        selectionAutoSelected = true
+        window?.makeFirstResponder(self)   // ⌫/Esc 快捷键立即路由到视图
+        if announce { HUD.show("已画好并选中：滚轮调大小 · 拖动移动 · ⌫删除") }
+    }
+
+    /// 撤销/重做后清理越界选中（被删项下标失效则清，防残留幽灵虚线框）
+    func clearSelectionIfInvalidated() {
+        if let i = selectedIndex, !engine.items.indices.contains(i) {
+            selectedIndex = nil
+            selectionAutoSelected = false
+        }
     }
 
     /// internal：SelectionEditor 扩展共用

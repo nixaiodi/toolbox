@@ -5,11 +5,13 @@ extension SelectionView {
 
     func undo() {
         guard engine.undo() else { HUD.show("没有可撤销的操作"); return }
+        clearSelectionIfInvalidated()   // F4-11：撤销删掉的若是选中项，清掉防幽灵虚线框
         changed()
         HUD.show("已撤销 ⌘Z")
     }
     func redo() {
         guard engine.redo() else { HUD.show("没有可重做的操作"); return }
+        clearSelectionIfInvalidated()   // F4-11：同上
         changed()
         HUD.show("已重做 ⇧⌘Z")
     }

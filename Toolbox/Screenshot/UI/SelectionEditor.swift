@@ -34,6 +34,7 @@ extension SelectionView {
         // 3) 点选最上层可选元素：命中即选中并立即起手整体拖动
         if let idx = topmostSelectableItem(atViewPoint: p, normalized: n, in: sel) {
             selectedIndex = idx
+            selectionAutoSelected = false   // F4-11：手动点选恢复原语义（先点空白取消再落笔）
             window?.makeFirstResponder(self)   // 确保删除键/快捷键路由到本视图
             HUD.show("已选中：拖动移动 · 把手调整 · 滚轮大小 · ⌫删除 · Esc取消")
             itemGesture = ItemGesture(index: idx, original: engine.items[idx],
@@ -59,7 +60,8 @@ extension SelectionView {
     /// 可选中判定（2026-08-24 用户裁定）：橡皮擦笔画「擦除即事实」，落笔后不可
     /// 再选中/调整——含框选模式。附带收益：隐形擦除区域不再拦截后续点击。
     /// 画笔马赛克同理不可选（涂抹优先）。
-    private func isSelectable(_ ann: Annotation) -> Bool {
+    /// internal：F4-11「画完即选中」的 autoSelectJustDrawn 复用同一判定。
+    func isSelectable(_ ann: Annotation) -> Bool {
         switch ann.kind {
         case .arrow, .rectangle, .text, .counter, .callout:
             return true
