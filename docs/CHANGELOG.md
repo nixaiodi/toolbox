@@ -5,6 +5,22 @@
 
 ---
 
+## 2026-08-26 · 修复 F4-8b：色板点击切换不生效（NSPopover transient 吞点击 → 改自建子面板）
+
+- **症状**：色板能弹出收起，但点击颜色不切换——弹层直接关闭、色值不变（李工实机反馈）。
+- **根因**：macOS 26 下 NSPopover 的 transient 关闭机制在「高层级覆盖层 + 子窗口」组合下，
+  把弹层内部 mouseDown 误判为外部点击——先收弹层再吞事件（合成点击探针 4/4 复现；
+  performClick 对照 100% 通，锁定事件路由层）；外部改层级后 `isShown` 还会粘滞。
+- **修复**：弃用 NSPopover，改与工具栏同源的无铬边框子面板（`ColorPalettePanel`，
+  addChildWindow 随工具栏拖动、层级 screenSaver+2、直角深空底色与工具栏统一）；
+  外部点击关闭用展开期限定的本地监视器（show 装 / close 拆 / teardown 兜底，非常驻）；
+  点主钮放行由主钮自身开合，避免关了又开。
+- **证据**：合成真实点击压测三轮全过（colorIndex 4→5→4，选中即收起）；李工物理点击实机抓栈
+  `dotTapped → sendAction → selectColor` 全链路命中。
+- **验证**：./build.sh 成功（小米兼容门禁 + 截图 SelfTest 门禁全绿）。
+- **踩坑归档**：`docs/decisions/2026-08-26-NSPopover-transient吞色板点击改子面板.md`
+  （通用规则：macOS 26 悬浮体系不用 NSPopover 承载可点击内容；双通道探针定位法）。
+
 ## 2026-08-26 · 功能 F4-8：标注颜色收起为二级色板（交互变更·已批准）
 
 - **改动**：工具栏六色点全展（~155pt）收缩为「当前色单钮 + 展开指示」（34pt），点击弹出

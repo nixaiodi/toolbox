@@ -127,23 +127,11 @@ final class ToolbarView: NSView {
     /// 当前色圆点与展开指示（图层引用，refresh 时改填充即可，与尺寸无关）
     private var colorDotLayer: CAShapeLayer?
     private var chevronLayer: CAShapeLayer?
-    private var colorPopoverContent: ColorPopoverContentView!
-    private lazy var colorPopover: NSPopover = {
-        let p = NSPopover()
-        p.behavior = .transient            // 点外部自动关闭：系统行为，零事件监视器（能耗红线①友好）
-        p.appearance = NSAppearance(named: .darkAqua)   // 与工具栏深空玻璃同调
-        let content = ColorPopoverContentView()
-        content.selectColor = { [weak self] index in
-            self?.handlers.selectColor(index)
-            self?.colorPopover.performClose(nil)        // 选中即收起
-        }
-        colorPopoverContent = content
-        let vc = NSViewController()
-        vc.view = content
-        p.contentViewController = vc
-        p.contentSize = content.fittingSize
-        return p
-    }()
+    /// 颜色二级色板子面板（F4-8）：挂在工具栏窗口下，随工具栏拖动
+    private var colorPalettePanel: ColorPalettePanel?
+    private var colorPaletteContent: ColorPopoverContentView?
+    /// 色板展开期的点击监视器（仅展开期存在：收起即拆，会话收尾兜底拆除——能耗红线①纪律）
+    private var paletteClickMonitor: Any?
     private var undoButton: NSButton!
     private var redoButton: NSButton!
 
@@ -312,26 +300,72 @@ final class ToolbarView: NSView {
         // 控件栈随后 addSubview，自然位于光带之上
     }
 
-    // MARK: 颜色二级弹层（F4-8）
+    // MARK: 颜色二级色板（F4-8）
+    // 不用 NSPopover：macOS 26 实测其 transient 关闭机制会吞掉弹层内部点击
+    //（合成真实点击探针 4/4 复现：弹层被当外部点击收起、色值不变），
+    // 且外部修改其窗口层级后关闭状态机粘滞。改用与工具栏同源的子面板模式（本项目已验证可靠）。
 
-    var isColorPopoverShown: Bool { colorPopover.isShown }
+    var isColorPopoverShown: Bool { colorPalettePanel != nil }
 
-    /// 锚定当前色钮弹出；工具栏通常在选区下方，向下展开不遮挡选区，空间不足系统自动翻转
+    /// 锚定当前色钮弹出：优先上方 6pt（不遮挡工具栏），贴屏顶翻转到下方；
+    /// 水平对齐色钮并钳进所在屏（F4-7 同纪律：全部用真实尺寸计算）
     private func showColorPopover() {
-        guard !colorPopover.isShown else { return }
-        colorPopover.show(relativeTo: colorMasterButton.bounds,
-                          of: colorMasterButton, preferredEdge: .minY)
-        // 工具栏在 .screenSaver+1，弹层默认窗口层级更低会被覆盖层盖住，抬到其上
-        colorPopover.contentViewController?.view.window?.level = .screenSaver + 2
-        colorPopoverContent.setSelected(refreshColorIndex)
+        guard colorPalettePanel == nil, let barWindow = colorMasterButton.window else { return }
+        let content = ColorPopoverContentView()
+        content.selectColor = { [weak self] index in
+            self?.handlers.selectColor(index)
+            self?.closeColorPopover()                   // 选中即收起
+        }
+        colorPaletteContent = content
+        let panel = ColorPalettePanel(contentView: content)
+        let btnFrame = barWindow.convertToScreen(
+            colorMasterButton.convert(colorMasterButton.bounds, to: nil))
+        let screen = NSScreen.screens.first { $0.frame.intersects(btnFrame) }
+            ?? barWindow.screen ?? NSScreen.main
+        let sf = screen?.frame ?? btnFrame
+        let size = panel.frame.size
+        var origin = NSPoint(x: btnFrame.midX - size.width / 2, y: btnFrame.maxY + 6)
+        if origin.y + size.height > sf.maxY - 8 {
+            origin.y = btnFrame.minY - 6 - size.height  // 上方放不下 → 色钮下方
+        }
+        origin.x = max(sf.minX + 8, min(origin.x, sf.maxX - size.width - 8))
+        panel.setFrameOrigin(origin)
+        barWindow.addChildWindow(panel, ordered: .above)
+        panel.orderFrontRegardless()
+        colorPalettePanel = panel
+        content.setSelected(refreshColorIndex)
+        installPaletteDismissMonitor()
     }
 
     func closeColorPopover() {
-        if colorPopover.isShown { colorPopover.performClose(nil) }
+        guard let panel = colorPalettePanel else { return }
+        colorPalettePanel = nil                         // 先摘状态：监视器/重入均据此短路
+        if let m = paletteClickMonitor { NSEvent.removeMonitor(m) }
+        paletteClickMonitor = nil
+        panel.parent?.removeChildWindow(panel)
+        panel.close()
     }
 
+    /// 展开期点击监视器：点在色板内放行给色点；点在主钮放行（由主钮自身开合，避免关了又开）；
+    /// 其余外部点击收起色板且事件继续投递（工具钮等照常响应）。
+    /// 生命周期严格有界：show 时装、close 时拆、teardown 兜底拆——非常驻（能耗红线①）。
+    private func installPaletteDismissMonitor() {
+        guard paletteClickMonitor == nil else { return }
+        paletteClickMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+            guard let self, self.colorPalettePanel != nil else { return event }
+            if event.window === self.colorPalettePanel { return event }
+            if event.window === self.colorMasterButton.window,
+               self.colorMasterButton.bounds.contains(
+                   self.colorMasterButton.convert(event.locationInWindow, from: nil)) {
+                return event
+            }
+            self.closeColorPopover()
+            return event
+        }
+    }
 
-    /// refresh 回刷的最新色索引（弹层展开瞬间同步选中高亮用）
+    /// refresh 回刷的最新色索引（色板展开瞬间同步选中高亮用）
     private var refreshColorIndex = 0
 
     // MARK: 控件工厂
@@ -446,7 +480,7 @@ final class ToolbarView: NSView {
         }
         refreshColorIndex = colorIndex
         colorDotLayer?.fillColor = Palette.cgColor(colorIndex)   // 单钮显示当前色
-        if colorPopover.isShown { colorPopoverContent.setSelected(colorIndex) }
+        if colorPalettePanel != nil { colorPaletteContent?.setSelected(colorIndex) }
         undoButton.isEnabled = canUndo
         redoButton.isEnabled = canRedo
         undoButton.alphaValue = canUndo ? 1 : 0.35      // 禁用态视觉降噪
@@ -473,8 +507,34 @@ final class ToolbarView: NSView {
     @objc private func cancelTapped() { handlers.cancel() }
 }
 
-/// 颜色二级弹层内容（F4-8）：六色横排。选中=白色描边加粗（与旧主栏「回归经典样式」一致）。
-/// 宿主 NSPopover 用 .transient 行为：点外部自动关闭由系统完成，零事件监视器。
+/// 颜色二级色板面板（F4-8）：与 ToolbarPanel 同源的无铬边框子面板模式。
+/// 层级 screenSaver+2（工具栏 +1 之上）；以 addChildWindow 挂工具栏窗口下，随工具栏拖动。
+final class ColorPalettePanel: NSPanel {
+
+    init(contentView: NSView) {
+        let fit = contentView.fittingSize
+        super.init(
+            contentRect: NSRect(origin: .zero,
+                                size: fit.width > 0 ? fit : NSSize(width: 192, height: 36)),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered, defer: false
+        )
+        self.level = .screenSaver + 2
+        self.backgroundColor = .clear
+        self.isOpaque = false
+        self.hasShadow = true
+        self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        self.worksWhenModal = true
+        self.contentView = contentView
+    }
+
+    override var canBecomeKey: Bool { false }   // 键盘焦点始终留在覆盖层（与工具栏同纪律）
+    override var canBecomeMain: Bool { false }
+}
+
+/// 颜色二级色板内容（F4-8）：六色横排。选中=白色描边加粗（与旧主栏「回归经典样式」一致）。
+/// 自带深空底色 + 发丝描边（宿主是无铬边框面板，不再依赖 NSPopover 的系统外观）；
+/// 直角与工具栏一致（2026-08-25 用户裁定）。
 final class ColorPopoverContentView: NSView {
 
     var selectColor: (Int) -> Void = { _ in }
@@ -483,6 +543,11 @@ final class ColorPopoverContentView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114,
+                                         alpha: 0.92).cgColor   // 深空色调（与工具栏 tint 同源）
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
+        layer?.borderWidth = 1
         let stack = NSStackView()
         stack.orientation = .horizontal
         stack.spacing = 8
@@ -526,6 +591,7 @@ final class ColorPopoverContentView: NSView {
     }
 
     @objc private func dotTapped(_ sender: NSButton) { selectColor(sender.tag) }
+
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 }
