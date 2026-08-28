@@ -268,18 +268,28 @@ public enum AnnotationRenderer {
                 CTLineDraw(line, ctx)
 
             case .callout:
-                // 注释气泡（F4-9）：深色圆角框 + 色板色文字 + 帆形曲尾 + 锚点色点。
-                // 框+尾合成一条路径单次填充——阴影只描一次外轮廓，接缝无痕。
+                // 注释气泡（F4-9；方案②视觉 2026-08-28）：深色圆角框（固定圆角 10）+ 色板色文字
+                // + 短直三角尾 + 缩小锚点色点，整体无投影。框+尾单次填充。
                 guard let text = item.text?.isEmpty == false ? item.text : nil,
                       item.points.count >= 2 else { break }
                 let anchorRaw = px(item.points[0])
                 let originRaw = px(item.points[1])            // 框视觉左上角（y-up 同名点）
                 let fs = CalloutLayout.fontSize(strokeWidth: item.width) * scale
-                let maxW = CalloutLayout.maxWidth(selectionWidth: canvasRect.width) * scale
-                let size = CalloutLayout.boxSize(text: text, fontSize: fs, maxWidth: maxW)
+                let size: CGSize
+                if let stored = item.calloutBoxSize {
+                    // 方案 A：提交后沿用编辑期实际框尺寸，避免“提交后按全局宽度重排”引发的二次偏移
+                    size = CGSize(width: stored.width * scale, height: stored.height * scale)
+                } else {
+                    let maxW = CalloutLayout.maxWidth(selectionWidth: canvasRect.width) * scale
+                    size = CalloutLayout.boxSize(text: text, fontSize: fs, maxWidth: maxW)
+                }
                 let box = CGRect(x: originRaw.x, y: originRaw.y - size.height,
                                  width: size.width, height: size.height)
                 let dark = Palette.cgColor(5).copy(alpha: 0.96) ?? Palette.cgColor(5)
+
+                // 方案②：气泡整体去投影（gstate 包裹，不污染后续标注的共享阴影）
+                ctx.saveGState()
+                ctx.setShadow(offset: .zero, blur: 0, color: nil)
 
                 // 尾巴几何在 y 向下空间计算（CalloutLayout 契约），再翻回 y 向上建路径
                 func toYDown(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x, y: canvasRect.maxY - p.y) }
@@ -291,14 +301,12 @@ public enum AnnotationRenderer {
                 path.addRoundedRect(in: box,
                                     cornerWidth: CalloutLayout.cornerRadius(fontSize: fs),
                                     cornerHeight: CalloutLayout.cornerRadius(fontSize: fs))
-                if let tail = CalloutLayout.tailCurve(anchorView: anchorD, boxRect: boxD,
-                                                      fontSize: fs,
-                                                      dotRadius: CalloutLayout.dotRadius * scale) {
-                    path.move(to: toYUp(tail.p0))
-                    path.addCurve(to: toYUp(tail.p2),
-                                  control1: toYUp(tail.c1), control2: toYUp(tail.c1))
-                    path.addCurve(to: toYUp(tail.p3),
-                                  control1: toYUp(tail.c3), control2: toYUp(tail.c3))
+                if let tail = CalloutLayout.tailTriangle(anchorView: anchorD, boxRect: boxD,
+                                                         dotRadius: CalloutLayout.dotRadius * scale,
+                                                         baseHalf: 4.0 * scale) {
+                    path.move(to: toYUp(tail.base1))
+                    path.addLine(to: toYUp(tail.apex))
+                    path.addLine(to: toYUp(tail.base2))
                     path.closeSubpath()
                 }
                 ctx.setFillColor(dark)
@@ -328,6 +336,7 @@ public enum AnnotationRenderer {
                 ctx.setLineWidth(max(1.5, lw * 0.28))
                 ctx.strokeEllipse(in: CGRect(x: anchorRaw.x - dotR, y: anchorRaw.y - dotR,
                                              width: dotR * 2, height: dotR * 2))
+                ctx.restoreGState()   // 方案②：恢复共享阴影（gstate 配对）
             }
     }
 

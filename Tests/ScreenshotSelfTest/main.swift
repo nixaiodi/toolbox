@@ -324,21 +324,27 @@ do {
     // 钳位：锚点贴近选区右下角，框被钳进选区后位于锚点右上 → 尾巴从框左边缘出
     if let (p, box, anchor) = renderCallout(anchorRaw: CGPoint(x: 150, y: 190), flipped: false) {
         check(box.minX > anchor.x, "钳位形态：框被钳进选区且仍在锚点右侧")
-        let thick = box.minX - (box.minX - anchor.x) * 0.35
-        check(p.isDark(x: Int(thick), y: Int(anchor.y)), "钳位形态：尾巴从框最近边指向锚点")
+        // 尾巴中心线采样：附着点（按圆角钳制）与锚点连线中点 5×5 邻域命中深色即可
+        let attachY = min(max(anchor.y, box.minY + CalloutLayout.boxCornerRadius),
+                          box.maxY - CalloutLayout.boxCornerRadius)
+        let midX = (box.minX + anchor.x) / 2
+        let midY = (attachY + anchor.y) / 2
+        var dark = 0
+        for dy in -2...2 { for dx in -2...2 where p.isDark(x: Int(midX) + dx, y: Int(midY) + dy) { dark += 1 } }
+        check(dark > 0, "钳位形态：尾巴从框最近边指向锚点")
     } else { check(false, "注释渲染（钳位）生成失败") }
 
     // 垂直分支（纯几何）：锚点在框正下方 → 附着点应落在框底边（y 向下空间语义）
-    if let tail = CalloutLayout.tailCurve(anchorView: CGPoint(x: 125, y: 160),
-                                          boxRect: CGRect(x: 100, y: 100, width: 50, height: 30),
-                                          fontSize: 18, dotRadius: 5) {
-        check(abs(tail.p0.y - 130) < 0.01 && abs(tail.p3.y - 130) < 0.01 && tail.p2.y > 130,
+    if let tail = CalloutLayout.tailTriangle(anchorView: CGPoint(x: 125, y: 160),
+                                             boxRect: CGRect(x: 100, y: 100, width: 50, height: 30),
+                                             dotRadius: 5, baseHalf: 4) {
+        check(abs(tail.base1.y - 130) < 0.01 && abs(tail.base2.y - 130) < 0.01 && tail.apex.y > 130,
               "垂直分支：尾巴附着框底边、尖端指向下方锚点")
-    } else { check(false, "垂直分支：应产出尾巴曲线") }
+    } else { check(false, "垂直分支：应产出尾巴三角") }
     // 锚点在框内 → 无尾巴
-    check(CalloutLayout.tailCurve(anchorView: CGPoint(x: 125, y: 115),
-                                  boxRect: CGRect(x: 100, y: 100, width: 50, height: 30),
-                                  fontSize: 18, dotRadius: 5) == nil,
+    check(CalloutLayout.tailTriangle(anchorView: CGPoint(x: 125, y: 115),
+                                     boxRect: CGRect(x: 100, y: 100, width: 50, height: 30),
+                                     dotRadius: 5, baseHalf: 4) == nil,
           "锚点在框内不产出尾巴")
 }
 

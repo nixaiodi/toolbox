@@ -186,7 +186,7 @@ final class ToolbarView: NSView {
             .mosaic: "马赛克：点击激活并展开面板（方框遮盖/画笔涂抹）",
             .eraser: "橡皮擦：点击激活并展开面板（框选擦除/画笔擦除）",
             .counter: "序号：点击放置自动递增的数字（面板可调颜色/大小）",
-            .callout: "注释：点击放置气泡标注，Enter 提交 · 空文本时点框体翻转尾巴",
+            .callout: "注释：点击放置气泡标注 · 回车=换行(上下拉伸) · ⌘回车或点其他处=提交 · 空文本点框体=翻转方位",
         ]
         for (i, kind) in ToolKind.allCases.enumerated() {
             let b = pillButton(image: ToolbarIcons.icon(for: kind),

@@ -90,7 +90,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     // 注释气泡行内编辑（F4-9）：多行 NSTextView，自带深色圆角底=框体所见即所得
     private var activeCalloutEditor: CalloutEditorView?
     private var pendingCalloutAnchor: CGPoint?      // 放置中：归一化锚点
-    private var pendingCalloutFlipped = false       // false=尾朝左（框在锚点右侧，默认）
+    private var pendingCalloutSide: CalloutLayout.Side = .right   // 方案A：放置瞬间选边一次定死
     private var editingCalloutIndex: Int?           // 编辑已有注释时记录（提交走 Replace 命令）
     private var itemPressPoint: NSPoint?            // 选中起手点：位移判别「点击=编辑 / 拖动=移动」
 
@@ -482,18 +482,26 @@ final class SelectionView: NSView, NSTextFieldDelegate {
 
     // MARK: 注释气泡行内编辑（F4-9）
 
-    /// 放置模式：在归一化锚点处弹注释编辑器（默认尾朝左，空文本点框体可翻转）
+    /// 放置模式：点击锚点 → 方案A 智能选边（右优先，不够翻左/上/下）一次定死；
+    /// 之后输入只增高/换行，绝不横向跑位。空文本点框体仍可翻转（right⇄left / top⇄bottom）。
     private func beginCalloutPlacement(at n: CGPoint) {
         finishCalloutEditor(committing: true)   // 已有编辑器先提交
         finishTextEditor(committing: true)
-        guard confirmedRect != nil else { return }
+        guard let sel = confirmedRect else { return }
         pendingCalloutAnchor = n
-        pendingCalloutFlipped = false
+        // 用占位框估算选边：既有字号的默认宽度，保证常见文字长度有足够空间
+        let fontSize = CalloutLayout.fontSize(strokeWidth: strokeWidth)
+        let probe = CalloutLayout.boxSize(text: "批注内容示例",
+                                          fontSize: fontSize,
+                                          maxWidth: CalloutLayout.maxWidth(selectionWidth: sel.width))
+        pendingCalloutSide = CalloutLayout.smartSide(anchorView: viewPoint(fromNormalized: n),
+                                                     boxSize: probe, selectionBounds: sel)
         editingCalloutIndex = nil
         spawnCalloutEditor(anchor: n, text: "")
     }
 
-    /// 编辑模式：回填已有注释文字，Enter 覆盖（Replace 命令，撤销完整往返）
+    /// 编辑模式：回填已有注释文字，Enter 覆盖（Replace 命令，撤销完整往返）。
+    /// 方位从存量框位推导，不重新智能选边（保持用户已摆好的位置）。
     private func beginCalloutEdit(index: Int) {
         finishCalloutEditor(committing: true)
         finishTextEditor(committing: true)
@@ -501,10 +509,14 @@ final class SelectionView: NSView, NSTextFieldDelegate {
               engine.items[index].points.count >= 2 else { return }
         let ann = engine.items[index]
         pendingCalloutAnchor = ann.points[0]
-        // 翻转态从存量框位推导：框中心在锚点左侧 = 尾朝右
-        let boxSize = calloutBoxSize(ann)
-        let boxCenterX = viewPoint(fromNormalized: ann.points[1]).x + boxSize.width / 2
-        pendingCalloutFlipped = boxCenterX < viewPoint(fromNormalized: ann.points[0]).x
+        // 方位从存量框位推导：比较框中心与锚点在视图坐标的相对位置
+        let boxRect = calloutBoxViewRect(ann)
+        let boxCenter = CGPoint(x: boxRect.midX, y: boxRect.midY)
+        let anchorV = viewPoint(fromNormalized: ann.points[0])
+        let dx = boxCenter.x - anchorV.x, dy = boxCenter.y - anchorV.y
+        pendingCalloutSide = abs(dx) >= abs(dy)
+            ? (dx > 0 ? .right : .left)
+            : (dy > 0 ? .bottom : .top)
         editingCalloutIndex = index
         selectedIndex = index
         selectionAutoSelected = false   // F4-11：手动进入注释编辑，恢复原选中语义
@@ -515,13 +527,10 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     private func spawnCalloutEditor(anchor: CGPoint, text: String) {
         guard let sel = confirmedRect else { return }
         let fontSize = CalloutLayout.fontSize(strokeWidth: strokeWidth)
-        let maxW = CalloutLayout.maxWidth(selectionWidth: sel.width)
-        let boxSize = CalloutLayout.boxSize(text: text.isEmpty ? " " : text,
-                                            fontSize: fontSize, maxWidth: maxW)
-        let origin = CalloutLayout.boxOrigin(anchorView: viewPoint(fromNormalized: anchor),
-                                             boxSize: boxSize, flipped: pendingCalloutFlipped,
-                                             selectionBounds: sel)
-        let ed = CalloutEditorView(frame: NSRect(origin: origin, size: boxSize))
+        let anchorV = viewPoint(fromNormalized: anchor)
+        let geo = calloutEditorBox(anchorView: anchorV, text: text, side: pendingCalloutSide,
+                                   isMultiline: false, lockedWidth: nil, sel: sel)
+        let ed = CalloutEditorView(frame: NSRect(origin: geo.origin, size: geo.size))
         ed.font = .systemFont(ofSize: fontSize, weight: .semibold)
         // F4-9 反馈①②：编辑器只承载文字（透明底），框/尾/锚点由视图层实时预览绘制，
         // 文字颜色跟色板打通（黑回落白）
@@ -545,27 +554,53 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         needsDisplay = true
     }
 
-    /// 翻转待放置/编辑中注释的尾巴方向（框平移到锚点另一侧，输入与焦点不动）
-    private func flipPendingCallout() {
-        guard activeCalloutEditor != nil else { return }
-        pendingCalloutFlipped.toggle()
-        relayoutCalloutEditor()
-        HUD.show(pendingCalloutFlipped ? "尾巴朝右" : "尾巴朝左")
+    /// 方案②：注释编辑期框几何统一入口。
+    /// 单行模式=随内容横向拉伸（到达侧向可用宽度后换行）；回车后=锁定宽度纵向生长。
+    private func calloutEditorBox(anchorView: CGPoint, text: String, side: CalloutLayout.Side,
+                                  isMultiline: Bool, lockedWidth: CGFloat?, sel: NSRect)
+        -> (origin: CGPoint, size: CGSize) {
+        let fontSize = CalloutLayout.fontSize(strokeWidth: strokeWidth)
+        let sideMaxW = CalloutLayout.availableWidth(for: side, anchorView: anchorView, selectionBounds: sel)
+        let maxW = isMultiline ? min(lockedWidth ?? sideMaxW, sideMaxW) : sideMaxW
+        var size = CalloutLayout.boxSize(text: text.isEmpty ? " " : text,
+                                         fontSize: fontSize, maxWidth: maxW)
+        // 测量毛刺钳制：换行排版下框宽不应突破上限（CTFramesetter 建议宽可能多出 1~2 字符）
+        size.width = min(size.width, sideMaxW)
+        if isMultiline, let lw = lockedWidth { size.width = min(size.width, lw) }
+        let origin = CalloutLayout.boxOrigin(side: side, anchorView: anchorView,
+                                             boxSize: size, selectionBounds: sel)
+        return (origin, size)
     }
 
-    /// 文字变化 → 框高自适应（锚点固定，框向放置侧生长）
+    /// 翻转待放置/编辑中注释的方位（框移到锚点另一侧，输入与焦点不动）。
+    /// 水平侧 right⇄left，垂直侧 top⇄bottom。
+    private func flipPendingCallout() {
+        guard activeCalloutEditor != nil else { return }
+        switch pendingCalloutSide {
+        case .right:    pendingCalloutSide = .left
+        case .left:     pendingCalloutSide = .right
+        case .top:      pendingCalloutSide = .bottom
+        case .bottom:   pendingCalloutSide = .top
+        }
+        relayoutCalloutEditor()
+        switch pendingCalloutSide {
+        case .right:  HUD.show("尾巴朝左")
+        case .left:   HUD.show("尾巴朝右")
+        case .top:    HUD.show("气泡在上方")
+        case .bottom: HUD.show("气泡在下方")
+        }
+    }
+
+    /// 文字变化 → 方案②双模式：单行=横向拉伸（达侧向可用宽度后换行）；
+    /// 回车后=锁定宽度纵向生长。生长轴不钳位，锚点固定，框向放置侧生长。
     private func relayoutCalloutEditor() {        guard let ed = activeCalloutEditor, let anchor = pendingCalloutAnchor,
               let sel = confirmedRect else { return }
-        let fontSize = CalloutLayout.fontSize(strokeWidth: strokeWidth)
-        let maxW = CalloutLayout.maxWidth(selectionWidth: sel.width)
-        let boxSize = CalloutLayout.boxSize(text: ed.string.isEmpty ? " " : ed.string,
-                                            fontSize: fontSize, maxWidth: maxW)
-        let origin = CalloutLayout.boxOrigin(anchorView: viewPoint(fromNormalized: anchor),
-                                             boxSize: boxSize, flipped: pendingCalloutFlipped,
-                                             selectionBounds: sel)
-        ed.frame = NSRect(origin: origin, size: boxSize)
-        ed.minSize = boxSize
-        ed.maxSize = boxSize
+        let anchorV = viewPoint(fromNormalized: anchor)
+        let geo = calloutEditorBox(anchorView: anchorV, text: ed.string, side: pendingCalloutSide,
+                                   isMultiline: ed.isMultiline, lockedWidth: ed.lockedWidth, sel: sel)
+        ed.frame = NSRect(origin: geo.origin, size: geo.size)
+        ed.minSize = geo.size
+        ed.maxSize = geo.size
         needsDisplay = true
     }
 
@@ -578,33 +613,29 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         activeCalloutEditor = nil
         let text = ed.string.trimmingCharacters(in: .whitespacesAndNewlines)
         let anchor = pendingCalloutAnchor
-        let flipped = pendingCalloutFlipped
         let editIdx = editingCalloutIndex
         pendingCalloutAnchor = nil
-        pendingCalloutFlipped = false
+        pendingCalloutSide = .right
         editingCalloutIndex = nil
         ed.removeFromSuperview()
         if window?.firstResponder === ed { window?.makeFirstResponder(self) }
-        guard committing, !text.isEmpty, let anchor, let sel = confirmedRect else { return true }
-        let fontSize = CalloutLayout.fontSize(strokeWidth: strokeWidth)
-        let maxW = CalloutLayout.maxWidth(selectionWidth: sel.width)
-        let boxSize = CalloutLayout.boxSize(text: text, fontSize: fontSize, maxWidth: maxW)
-        let origin = CalloutLayout.boxOrigin(anchorView: viewPoint(fromNormalized: anchor),
-                                             boxSize: boxSize, flipped: flipped,
-                                             selectionBounds: sel)
-        let originN = normalized(origin)
+        guard committing, !text.isEmpty, let anchor else { return true }
+        // 方案②：WYSIWYG——提交时直接采用编辑器当前 frame（所见即所得，杜绝提交后二次重排）
+        let boxSize = ed.frame.size
+        let originN = normalized(ed.frame.origin)
         if let idx = editIdx, engine.items.indices.contains(idx) {
             var newAnn = engine.items[idx]
             newAnn.points = [anchor, originN]
             newAnn.text = text
             newAnn.colorIndex = colorIndex
             newAnn.width = strokeWidth
+            newAnn.calloutBoxSize = boxSize          // 方案 A：冻结编辑期实际框尺寸
             engine.perform(ReplaceAnnotationCommand(old: engine.items[idx], new: newAnn))
             HUD.show("注释已更新")
         } else {
             engine.perform(AddAnnotationCommand(Annotation(
                 kind: .callout, points: [anchor, originN], colorIndex: colorIndex,
-                width: strokeWidth, text: text)))
+                width: strokeWidth, calloutBoxSize: boxSize, text: text)))   // 方案 A：冻结实际框尺寸
             autoSelectJustDrawn(announce: announceSelection)   // F4-11：注释提交即选中
         }
         changed()
@@ -618,12 +649,17 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         return NSRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
     }
 
-    /// 注释框视图矩形（internal：SelectionEditor 命中测试共用）
+    /// 注释框视图矩形（internal：SelectionEditor 命中测试共用；方案 A 优先沿用编辑期存储尺寸）
     func calloutBoxViewRect(_ ann: Annotation) -> NSRect {
         guard ann.points.count >= 2 else { return .zero }
-        let fontSize = CalloutLayout.fontSize(strokeWidth: ann.width)
-        let maxW = CalloutLayout.maxWidth(selectionWidth: confirmedRect?.width ?? bounds.width)
-        let size = CalloutLayout.boxSize(text: ann.text ?? " ", fontSize: fontSize, maxWidth: maxW)
+        let size: CGSize
+        if let stored = ann.calloutBoxSize {
+            size = stored
+        } else {
+            let fontSize = CalloutLayout.fontSize(strokeWidth: ann.width)
+            let maxW = CalloutLayout.maxWidth(selectionWidth: confirmedRect?.width ?? bounds.width)
+            size = CalloutLayout.boxSize(text: ann.text ?? " ", fontSize: fontSize, maxWidth: maxW)
+        }
         return NSRect(origin: viewPoint(fromNormalized: ann.points[1]), size: size)
     }
 
@@ -691,17 +727,16 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         }
     }
 
-    /// 注释编辑中的实时预览（F4-9 反馈①）：框 + 帆形尾 + 锚点色点，
+    /// 注释编辑中的实时预览（F4-9 反馈①；方案②三角尾）：框 + 短直尾 + 锚点色点，
     /// 几何与渲染器共用 CalloutLayout（提交前后视觉一致）。编辑器只承载文字浮在其上。
     private func drawCalloutEditingPreview(_ sel: NSRect) {
         guard let ed = activeCalloutEditor, let anchorN = pendingCalloutAnchor else { return }
         let fontSize = CalloutLayout.fontSize(strokeWidth: strokeWidth)
-        let maxW = CalloutLayout.maxWidth(selectionWidth: sel.width)
-        let boxSize = CalloutLayout.boxSize(text: ed.string.isEmpty ? " " : ed.string,
-                                            fontSize: fontSize, maxWidth: maxW)
-        let origin = CalloutLayout.boxOrigin(anchorView: viewPoint(fromNormalized: anchorN),
-                                             boxSize: boxSize, flipped: pendingCalloutFlipped,
-                                             selectionBounds: sel)
+        let anchorV = viewPoint(fromNormalized: anchorN)
+        let geo = calloutEditorBox(anchorView: anchorV, text: ed.string, side: pendingCalloutSide,
+                                   isMultiline: ed.isMultiline, lockedWidth: ed.lockedWidth, sel: sel)
+        let boxSize = geo.size
+        let origin = geo.origin
         // 尾巴几何在「选区局部 y 向下」空间计算（CalloutLayout 契约），再翻回视图 y 向上绘制
         func toLocalYDown(_ p: NSPoint) -> CGPoint {
             CGPoint(x: p.x - sel.minX, y: sel.height - (p.y - sel.minY))
@@ -715,13 +750,13 @@ final class SelectionView: NSView, NSTextFieldDelegate {
                               size: boxSize)
         let dark = NSColor(cgColor: Palette.cgColor(5).copy(alpha: 0.96)!) ?? .darkGray
         let path = NSBezierPath(roundedRect: NSRect(origin: origin, size: boxSize),
-                                xRadius: CalloutLayout.cornerRadius(fontSize: fontSize),
-                                yRadius: CalloutLayout.cornerRadius(fontSize: fontSize))
-        if let tail = CalloutLayout.tailCurve(anchorView: anchorLocal, boxRect: boxLocal,
-                                              fontSize: fontSize, dotRadius: CalloutLayout.dotRadius) {
-            path.move(to: toView(tail.p0))
-            path.curve(to: toView(tail.p2), controlPoint1: toView(tail.c1), controlPoint2: toView(tail.c1))
-            path.curve(to: toView(tail.p3), controlPoint1: toView(tail.c3), controlPoint2: toView(tail.c3))
+                                xRadius: CalloutLayout.cornerRadius(fontSize: 0),
+                                yRadius: CalloutLayout.cornerRadius(fontSize: 0))
+        if let tail = CalloutLayout.tailTriangle(anchorView: anchorLocal, boxRect: boxLocal,
+                                                 dotRadius: CalloutLayout.dotRadius, baseHalf: 4.0) {
+            path.move(to: toView(tail.base1))
+            path.line(to: toView(tail.apex))
+            path.line(to: toView(tail.base2))
             path.close()
         }
         path.lineWidth = 1
@@ -782,7 +817,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     private static func identitySignature(_ items: [Annotation]) -> String {
         items.map { item -> String in
             let tail = item.points.last.map { "\(Int($0.x * 1000)),\(Int($0.y * 1000))" } ?? "-"
-            return "\(item.id.uuidString.prefix(8))|\(item.kind)|\(item.colorIndex)|\(item.width)|\(item.points.count)|\(tail)|\(item.eraserRect ? "R" : "B")|\(item.text ?? "")|\(item.counterValue ?? -1)|\(item.arrowAsLine ? "L" : "A")|\(item.rectAsEllipse ? "E" : "R")"
+            return "\(item.id.uuidString.prefix(8))|\(item.kind)|\(item.colorIndex)|\(item.width)|\(item.points.count)|\(tail)|\(item.eraserRect ? "R" : "B")|\(item.text ?? "")|\(item.counterValue ?? -1)|\(item.arrowAsLine ? "L" : "A")|\(item.rectAsEllipse ? "E" : "R")|\(item.calloutBoxSize.map { "\(Int($0.width))x\(Int($0.height))" } ?? "-")"
         }.joined(separator: ";")
     }
 
@@ -1219,11 +1254,22 @@ final class CalloutEditorView: NSTextView {
     var onCancel: (() -> Void)?
     var onTextChange: (() -> Void)?
     var onEmptyBoxClick: (() -> Void)?
+    /// 方案②：回车后进入多行（上下拉伸）模式，宽度锁定为回车瞬间的框宽
+    var isMultiline = false
+    var lockedWidth: CGFloat?
 
     override func keyDown(with event: NSEvent) {
         if hasMarkedText() { super.keyDown(with: event); return }   // IME 组字中不劫持
+        let hasCmd = event.modifierFlags.contains(.command)
         switch event.keyCode {
-        case 36, 76: onCommit?()      // Return / 小键盘 Enter
+        case 36, 76:
+            if hasCmd {
+                onCommit?()                                   // ⌘回车 = 提交
+            } else {                                          // 回车 = 换行 → 上下拉伸
+                isMultiline = true
+                if lockedWidth == nil { lockedWidth = max(frame.width, 120) }
+                insertNewlineIgnoringFieldEditor(nil)
+            }
         case 53: onCancel?()          // Esc
         default: super.keyDown(with: event)
         }

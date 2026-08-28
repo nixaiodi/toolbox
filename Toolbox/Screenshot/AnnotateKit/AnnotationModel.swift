@@ -67,6 +67,9 @@ public struct Annotation: Identifiable, Equatable, Sendable {
     public var arrowAsLine: Bool = false
     /// 矩形族专用（F4-12）：true = 内切椭圆，points 仍为对角两点（几何不变，仅绘制/命中分叉）
     public var rectAsEllipse: Bool = false
+    /// 注释气泡的编辑期实际框尺寸（视图点，方案 A 提交后固定复用）：
+    /// 解决「编辑时按可用宽度换行、提交后选中/导出却按全局宽度重排」导致的二次偏移。
+    public var calloutBoxSize: CGSize?
     public var text: String?
     public var counterValue: Int?
 
@@ -78,6 +81,7 @@ public struct Annotation: Identifiable, Equatable, Sendable {
                 eraserRect: Bool = false,
                 arrowAsLine: Bool = false,
                 rectAsEllipse: Bool = false,
+                calloutBoxSize: CGSize? = nil,
                 text: String? = nil,
                 counterValue: Int? = nil) {
         self.kind = kind
@@ -88,6 +92,7 @@ public struct Annotation: Identifiable, Equatable, Sendable {
         self.eraserRect = eraserRect
         self.arrowAsLine = arrowAsLine
         self.rectAsEllipse = rectAsEllipse
+        self.calloutBoxSize = calloutBoxSize
         self.text = text
         self.counterValue = counterValue
     }

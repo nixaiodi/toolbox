@@ -130,8 +130,11 @@ extension SelectionView {
             guard isRectFamily, ann.points.count >= 2 else { return [] }
             return [.corner(0), .corner(1), .corner(2), .corner(3),
                     .edgeMid(0), .edgeMid(1), .edgeMid(2), .edgeMid(3)]
-        case .eraser, .text, .counter, .callout:
+        case .eraser, .text, .counter:
             return []
+        case .callout:
+            // 方案 A：锚点色点可单独拖拽改指向；框体拖动=整体移动（沿用 itemGesture nil）
+            return [.endpoint(0)]
         }
     }
 

@@ -121,7 +121,96 @@ MainActor.assumeIsolated {
     check(view.engine.items.count == countBeforeCommit + 1, "切工具时注释编辑器自动提交落库")
     check(view.engine.items.last?.kind == .callout, "落库元素为注释")
 
+    print("== 方案A：引用标注智能选边与输入锁位 ==")
+    // ① 右侧方位（(150,400)：右侧空间充足）→ 左边缘(local origin.x)应锁定，输入增长左右不跑
+    clearSelection()
+    _ = view.applyToolSelection(.callout)
+    view.mouseDown(with: mouse(.leftMouseDown, NSPoint(x: 150, y: 400)))
+    view.mouseUp(with: mouse(.leftMouseUp, NSPoint(x: 150, y: 400)))
+    guard let ed1 = view.subviews.compactMap({ $0 as? CalloutEditorView }).first else {
+        check(false, "右侧方位编辑器出现（前置）"); exit(1)
+    }
+    let initialX1 = ed1.frame.origin.x
+    ed1.string = "这是一段比较长的注释文字用于验证输入时气泡是否还会横向跑位"
+    ed1.onTextChange?()
+    check(abs(ed1.frame.origin.x - initialX1) < 0.01, "右侧方位：输入增长后 origin.x 不变（贴锚边锁定）")
+    ed1.string = "右侧提交的最终文案"
+    ed1.onTextChange?()                                     // 提交前 relayout 到最终文案
+    let committedFrameSize1 = ed1.frame.size
+    _ = view.applyToolSelection(.arrow)                     // 自动提交（新增）
+    check(view.engine.items.last?.kind == .callout, "右侧方位提交为注释")
+    let committedBox1 = view.calloutBoxViewRect(view.engine.items.last!)
+    check(abs(committedBox1.size.width - committedFrameSize1.width) < 0.01 &&
+          abs(committedBox1.size.height - committedFrameSize1.height) < 0.01,
+          "右侧方位：提交后选中框尺寸与编辑期一致（不二次偏移）")
+
+    // ② 左侧方位（(500,200)：右侧空间不足→智能选左）→ 右边缘应锁定，origin.x 左移但 box 仍在锚点左侧
+    clearSelection()
+    _ = view.applyToolSelection(.callout)
+    view.mouseDown(with: mouse(.leftMouseDown, NSPoint(x: 500, y: 200)))
+    view.mouseUp(with: mouse(.leftMouseUp, NSPoint(x: 500, y: 200)))
+    guard let ed2 = view.subviews.compactMap({ $0 as? CalloutEditorView }).first else {
+        check(false, "左侧方位编辑器出现（前置）"); exit(1)
+    }
+    let initialMaxX2 = ed2.frame.maxX
+    ed2.string = "这是一段比较长的注释文字，验证左侧方位输入时框是否会越过锚点或反向跑动"
+    ed2.onTextChange?()
+    check(ed2.frame.maxX <= (500 - CalloutLayout.anchorGap + 0.5), "左侧方位：右边缘仍贴锚点间隙（不越过锚点）")
+    check(ed2.frame.maxX < 500, "左侧方位：气泡整体仍在锚点左侧")
+    check(!(abs(ed2.frame.maxX - initialMaxX2) > CalloutLayout.anchorGap), "左侧方位：右边缘基本锁定（无大距离横跳）")
+    ed2.string = "左侧提交"
+    _ = view.applyToolSelection(.arrow)                     // 自动提交
+    check(view.engine.items.last?.kind == .callout, "左侧方位提交为注释")
+
+    // ③ 右边缘锚点 → 智能选边应为左侧
+    clearSelection()
+    _ = view.applyToolSelection(.callout)
+    view.mouseDown(with: mouse(.leftMouseDown, NSPoint(x: 570, y: 250)))
+    view.mouseUp(with: mouse(.leftMouseUp, NSPoint(x: 570, y: 250)))
+    guard let ed3 = view.subviews.compactMap({ $0 as? CalloutEditorView }).first else {
+        check(false, "右边缘编辑器出现（前置）"); exit(1)
+    }
+    check(ed3.frame.origin.x < 570, "右边缘：气泡选在锚点左侧（origin.x=\(Int(ed3.frame.origin.x)) < 570）")
+    ed3.string = "边缘提交"
+    _ = view.applyToolSelection(.arrow)                     // 自动提交
+    check(view.engine.items.last?.kind == .callout, "右边缘提交为注释")
+
+    print("== 方案②：气泡样式与双模式拉伸 ==")
+    check(CalloutLayout.cornerRadius(fontSize: 40) == 10, "圆角固定 10（不随字号跳动）")
+    // 缩小字号避免拥挤选区内与其他标注重叠，选无遮挡测试点 (150,470)
+    clearSelection()
+    _ = view.applyToolSelection(.callout)
+    view.panelSetWidth(4, live: false)
+    view.mouseDown(with: mouse(.leftMouseDown, NSPoint(x: 150, y: 470)))
+    view.mouseUp(with: mouse(.leftMouseUp, NSPoint(x: 150, y: 470)))
+    guard let edA = view.subviews.compactMap({ $0 as? CalloutEditorView }).first else {
+        check(false, "单行模式编辑器出现（前置）"); exit(1)
+    }
+    // 单行模式：宽度随内容横向拉伸
+    edA.string = "短"; edA.onTextChange?()
+    let w1 = edA.frame.width
+    edA.string = "短文字变长了一些"; edA.onTextChange?()
+    let w2 = edA.frame.width
+    let hSingle = edA.frame.height
+    check(w2 > w1, "单行模式：宽度随内容横向拉伸（\(Int(w1))→\(Int(w2))）")
+    // 回车 → 上下拉伸：宽度锁定，高度随行数增长
+    let enterKey = NSEvent.keyEvent(with: .keyDown, location: NSPoint(x: 0, y: 0),
+                                    modifierFlags: [], timestamp: 0,
+                                    windowNumber: win.windowNumber, context: nil,
+                                    characters: "\r", charactersIgnoringModifiers: "\r",
+                                    isARepeat: false, keyCode: 36)!
+    edA.keyDown(with: enterKey)
+    check(edA.isMultiline, "回车进入上下拉伸模式")
+    edA.string = "第一行\n第二行内容继续加长一些文字"; edA.onTextChange?()
+    check(edA.frame.width <= (edA.lockedWidth ?? 0) + 2, "多行模式：宽度锁定不再横向增长")
+    check(edA.frame.height > hSingle + 8, "多行模式：高度随行数增长（\(Int(hSingle))→\(Int(edA.frame.height))）")
+    edA.string = "方案②提交"
+    edA.onTextChange?()
+    _ = view.applyToolSelection(.arrow)
+    check(view.engine.items.last?.calloutBoxSize != nil, "提交冻结实际框尺寸")
+
     print("== F4-12：直线/椭圆形态落库与命中 ==")
+    clearSelection()
     view.panelSetArrowLine(true)
     _ = view.applyToolSelection(nil)
     _ = view.applyToolSelection(.arrow)
