@@ -49,8 +49,14 @@ final class ClipboardPanelViewModel: ObservableObject {
       reload()
     }
   }
-  /// 键盘/悬停选中的条目哈希（nil = 未选中）
+  /// 键盘选中的条目哈希（nil = 未选中）；变化驱动列表滚动定位
   @Published private(set) var selectedHash: String?
+  /// 悬停高亮的条目哈希；仅影响视觉与回车粘贴目标，
+  /// 不进入 selectedHash，因此鼠标移动不会触发 scrollTo 滑动列表
+  @Published private(set) var hoveredHash: String?
+
+  /// 当前行：悬停优先于键盘选中（行高亮与回车粘贴的共同依据）
+  var activeHash: String? { hoveredHash ?? selectedHash }
 
   private let store: ClipboardStore
   private let settingsService: SettingsService
@@ -66,6 +72,8 @@ final class ClipboardPanelViewModel: ObservableObject {
     store.fetch(category: filter.category, limit: settingsService.clipboardMaxItems) { [weak self] results in
       guard let self else { return }
       self.items = results
+      // 换了数据集，旧的悬停行可能已不在列表，清空避免错位高亮
+      self.hoveredHash = nil
       // 默认选中最新一条；结果变化时若原选中项仍在列表则保持
       if let current = self.selectedHash, results.contains(where: { $0.contentHash == current }) {
         // 保持原选中
@@ -90,18 +98,22 @@ final class ClipboardPanelViewModel: ObservableObject {
     selectedHash = existing.contentHash
   }
 
-  var selectedItem: ClipboardItem? {
-    items.first { $0.contentHash == selectedHash }
+  /// 回车粘贴目标：悬停行优先，其次键盘选中行
+  var activeItem: ClipboardItem? {
+    let hash = activeHash
+    return items.first { $0.contentHash == hash }
   }
 
-  /// 直接选中某个条目（悬停高亮用）；等值时静默返回，避免无效重渲染
-  func select(hash: String) {
-    guard selectedHash != hash else { return }
-    selectedHash = hash
+  /// 悬停高亮（仅视觉，不滚动）；等值时静默返回，避免无效重渲染
+  func setHovered(hash: String) {
+    guard hoveredHash != hash else { return }
+    hoveredHash = hash
   }
 
   func moveSelection(forward: Bool) {
     guard !items.isEmpty else { return }
+    // 键盘导航接管：清除悬停态，让选中行（及其滚动定位）可见
+    hoveredHash = nil
     let currentIndex = items.firstIndex { $0.contentHash == selectedHash } ?? 0
     let next = forward ? min(currentIndex + 1, items.count - 1) : max(currentIndex - 1, 0)
     selectedHash = items[next].contentHash

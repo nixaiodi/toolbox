@@ -121,12 +121,14 @@ struct ClipboardPanelView: View {
 
   @ViewBuilder
   private func itemRow(item: ClipboardItem) -> some View {
-    let selected = viewModel.selectedHash == item.contentHash
-    ClipboardItemRow(item: item, isSelected: selected)
+    // 高亮跟随 activeHash（悬停优先）；悬停不改动 selectedHash，
+    // 因此鼠标划过不会触发 scrollTo，列表只随滚轮/触控板滚动
+    let isActive = viewModel.activeHash == item.contentHash
+    ClipboardItemRow(item: item, isSelected: isActive)
       .contentShape(Rectangle())
       .onHover { hovering in
         guard hovering else { return }
-        viewModel.select(hash: item.contentHash)
+        viewModel.setHovered(hash: item.contentHash)
       }
       .onTapGesture {
         onPick(item)

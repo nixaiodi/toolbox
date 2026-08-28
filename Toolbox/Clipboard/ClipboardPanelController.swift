@@ -164,7 +164,7 @@ final class ClipboardPanelController {
         self.viewModel.moveSelection(forward: false)
         return nil
       case 36: // ↩
-        if let item = self.viewModel.selectedItem {
+        if let item = self.viewModel.activeItem {
           self.pasteAndClose(item: item)
           return nil
         }
