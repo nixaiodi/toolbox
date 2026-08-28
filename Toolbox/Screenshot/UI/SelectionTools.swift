@@ -22,6 +22,10 @@ extension SelectionView {
     /// - 马赛克/橡皮的矩形⇄画笔改由面板点选（决策#5：三段式循环废除）
     @discardableResult
     func applyToolSelection(_ kind: ToolKind?) -> String? {
+        // F4-12 优化#2：切工具前提交打开中的注释/文字编辑器（输入不丢、直接落库）。
+        // 否则编辑器开着时气泡预览盖在视图层——橡皮擦"擦不掉"的假象与首笔被吞的根源。
+        finishCalloutEditor(committing: true, announceSelection: false)
+        finishTextEditor(committing: true)
         guard let k = kind else {
             guard tool != nil else { return nil }
             tool = nil

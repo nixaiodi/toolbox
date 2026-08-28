@@ -41,8 +41,8 @@ final class SelectionView: NSView, NSTextFieldDelegate {
             notifyChanged()
         }
     }
-    /// 默认粗细 12（F4-12 决策#9：滑条区间 8–36 的舒适中位，A3 常量）
-    var strokeWidth: CGFloat = 12 { didSet { notifyChanged() } }
+    /// 默认粗细 8（2026-08-28 李工修订：滑条区间 2–24，默认 8）
+    var strokeWidth: CGFloat = 8 { didSet { notifyChanged() } }
 
     enum MosaicMode { case brush, rect }
     var mosaicMode: MosaicMode = .rect      // 默认方框（用户偏好 2026-08-24）
@@ -54,7 +54,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     /// 每工具独立默认参数（决策#6/#8：会话内记忆、互不串味，不跨会话持久化）
     struct ToolDefaults {
         var colorIndex: Int = 0
-        var width: CGFloat = 12
+        var width: CGFloat = 8
     }
     var toolDefaults: [ToolKind: ToolDefaults] = [:]
 
@@ -377,16 +377,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
                 else { onCancel?() }                              // 编辑中 Esc 只关编辑器
             case 36, 76: onRequestFinish?()                       // Enter 导出
             case 51, 117:                                         // ⌫ / ForwardDelete：优先删选中项
-                if let idx = selectedIndex, engine.items.indices.contains(idx) {
-                    engine.perform(RemoveAnnotationCommand(engine.items[idx]))
-                    selectedIndex = nil
-                    selectionAutoSelected = false
-                    HUD.show("已删除该标注（⌘Z 可撤销）")
-                    changed()
-                } else if engine.removeTop() != nil {
-                    HUD.show("已删除最后一个标注（可先点击选中目标）")
-                    changed()
-                }
+                deleteSelectedOrTop()   // F4-12 优化#3：与监视器路由共用同一逻辑
             case 6, 7, 8, 9, 11:                                  // Z X C V B 静默备用位（防系统提示音；⌘Z 已在上方抢先拦截）
                 break
             default:
@@ -448,7 +439,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         let width = min(280, bounds.width - vp.x - 10)
         guard width > 60 else { return }
         let tf = NSTextField(string: "")
-        tf.font = .systemFont(ofSize: max(12, strokeWidth * 3.4), weight: .semibold)
+        tf.font = .systemFont(ofSize: max(9, strokeWidth * 3.6), weight: .semibold)   // 与渲染公式同源（优化#1 字体统一）
         tf.textColor = NSColor(cgColor: Palette.cgColor(colorIndex)) ?? .white
         tf.drawsBackground = false          // 无底框：所见即所得，字号缩放无框体违和
         tf.isBordered = false
@@ -467,7 +458,8 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     @objc private func textEditorCommit() { finishTextEditor(committing: true) }
 
     /// 结束行内编辑：committing=false 丢弃；提交非空文本生成文字标注
-    private func finishTextEditor(committing: Bool) {
+    /// （internal：F4-12 优化#2 切工具自动提交，SelectionTools 扩展跨文件调用）
+    func finishTextEditor(committing: Bool) {
         guard let tf = activeTextEditor else { return }
         activeTextEditor = nil
         let text = committing ? tf.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) : ""
@@ -579,8 +571,9 @@ final class SelectionView: NSView, NSTextFieldDelegate {
 
     /// 结束注释编辑：committing=false 丢弃；提交非空文本入库（放置=Add，编辑=Replace）。
     /// announceSelection=false 供导出路径静默提交（成图瞬间不弹提示）。
+    /// （internal：F4-12 优化#2 切工具自动提交，SelectionTools 扩展跨文件调用）
     @discardableResult
-    private func finishCalloutEditor(committing: Bool, announceSelection: Bool = true) -> Bool {
+    func finishCalloutEditor(committing: Bool, announceSelection: Bool = true) -> Bool {
         guard let ed = activeCalloutEditor else { return false }
         activeCalloutEditor = nil
         let text = ed.string.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -800,7 +793,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         if let idx = selectedIndex, engine.items.indices.contains(idx) {
             let d = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.4 : 1.5)
             let cur = engine.items[idx].width
-            let nv = min(36, max(8, cur - d))
+            let nv = min(24, max(2, cur - d))
             guard abs(nv - cur) > 0.01 else { return }
             engine.mutateItem(at: idx) { $0.width = nv }
             needsDisplay = true
@@ -813,7 +806,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
             super.scrollWheel(with: event); return
         }
         let d = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.4 : 1.5)
-        let nv = min(36, max(8, strokeWidth - d))
+        let nv = min(24, max(2, strokeWidth - d))
         guard abs(nv - strokeWidth) > 0.01 else { return }
         strokeWidth = nv
         if let k = tool { toolDefaults[k] = ToolDefaults(colorIndex: colorIndex, width: nv) }
@@ -1052,6 +1045,25 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         if announce { HUD.show("已画好并选中：滚轮调大小 · 拖动移动 · ⌫删除") }
     }
 
+    /// 删除选中项；无选中则删除最顶层。keyDown 与协调器监视器双路复用（F4-12 优化#3）。
+    @discardableResult
+    func deleteSelectedOrTop() -> Bool {
+        if let idx = selectedIndex, engine.items.indices.contains(idx) {
+            engine.perform(RemoveAnnotationCommand(engine.items[idx]))
+            selectedIndex = nil
+            selectionAutoSelected = false
+            HUD.show("已删除该标注（⌘Z 可撤销）")
+            changed()
+            return true
+        }
+        if engine.removeTop() != nil {
+            HUD.show("已删除最后一个标注（可先点击选中目标）")
+            changed()
+            return true
+        }
+        return false
+    }
+
     /// 撤销/重做后清理越界选中（被删项下标失效则清，防残留幽灵虚线框）
     func clearSelectionIfInvalidated() {
         if let i = selectedIndex, !engine.items.indices.contains(i) {
@@ -1106,7 +1118,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     /// 大小滑条：live=拖动中实时应用；非 live（松手/键盘）= 应用并落栈。
     /// 无同类选中时只改工具默认（不进撤销栈）。
     func panelSetWidth(_ v: CGFloat, live: Bool) {
-        let nv = min(36, max(8, v))
+        let nv = min(24, max(2, v))
         guard let k = tool else { return }
         if let i = panelTarget(for: k).index {
             if widthEdit == nil { widthEdit = (i, engine.items[i]) }
@@ -1138,7 +1150,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     /// 工具默认粗细变化时，打开中的文字/注释编辑器实时跟字号（与滚轮同路径，防双份实现漂移）
     func applyStrokeWidthPreview(_ nv: CGFloat) {
         if tool == .text, let tf = activeTextEditor {
-            let nf = NSFont.systemFont(ofSize: max(12, nv * 3.4), weight: .semibold)
+            let nf = NSFont.systemFont(ofSize: max(9, nv * 3.6), weight: .semibold)   // 与渲染公式同源
             tf.font = nf
             // 框体随文字自适应（顶边锚定；视图坐标 y 向上，顶边=origin.y+height）
             let fitH = ceil(nf.boundingRectForFont.height) + 10

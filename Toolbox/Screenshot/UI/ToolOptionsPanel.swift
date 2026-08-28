@@ -8,7 +8,7 @@ import AppKit
 /// 面板状态快照（ToolbarView.refresh 从 SelectionView 取值后回刷同步）
 struct ToolPanelState {
     var colorIndex: Int = 0
-    var width: CGFloat = 12
+    var width: CGFloat = 8
     var arrowLine: Bool = false
     var rectEllipse: Bool = false
     var mosaicRect: Bool = true
@@ -276,13 +276,13 @@ final class ShapeSegmentRow: NSView {
     }
 }
 
-/// 大小滑条行：8–36 连续可调 + 数值标签（决策#9）
+/// 大小滑条行：2–24 连续可调 + 数值标签（2026-08-28 李工修订）
 final class SliderRow: NSView {
 
     var onLive: (CGFloat) -> Void = { _ in }
     var onCommit: () -> Void = {}
 
-    private let slider = NSSlider(value: 12, minValue: 8, maxValue: 36,
+    private let slider = NSSlider(value: 8, minValue: 2, maxValue: 24,
                                   target: nil, action: nil)
     private let valueLabel = NSTextField(labelWithString: "12")
     private var tracking = false
@@ -290,8 +290,8 @@ final class SliderRow: NSView {
     init(value: CGFloat) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        slider.minValue = 8
-        slider.maxValue = 36
+        slider.minValue = 2
+        slider.maxValue = 24
         slider.doubleValue = Double(value)
         slider.isContinuous = true
         slider.translatesAutoresizingMaskIntoConstraints = false
@@ -300,7 +300,7 @@ final class SliderRow: NSView {
         // 关键：把 action 派发扩展到 leftMouseUp——松手事件也要触发，
         // 借 NSApp.currentEvent.type 区分「拖动中(live)」与「松手(commit)」
         (slider.cell as? NSSliderCell)?.sendAction(on: [.leftMouseDragged, .leftMouseUp])
-        slider.toolTip = "大小：8–36 连续可调"
+        slider.toolTip = "大小：2–24 连续可调"
 
         valueLabel.translatesAutoresizingMaskIntoConstraints = false
         valueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)

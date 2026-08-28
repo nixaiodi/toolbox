@@ -42,6 +42,15 @@ final class SessionCoordinator {
                     self.activeView?.escRequest()
                 }
                 return nil                                  // 已消费
+            case .keyDown where (event.keyCode == 51 || event.keyCode == 117)
+                && event.modifierFlags.intersection([.command, .option, .control]).isEmpty:
+                // F4-12 优化#3：删除键与 Esc/⌘Z 同纪律路由——不依赖 key 窗口归属
+                //（部分环境覆盖层拿不到 key，走 responder 链的删除键会静默丢失）。
+                // 文字/注释编辑中不拦截：删除键归输入框删字符。
+                guard let view = self.activeView, view.phase == .annotating,
+                      !view.isTextEditing else { return event }
+                view.deleteSelectedOrTop()
+                return nil                                  // 已消费
             case .keyDown where event.modifierFlags.contains(.command)
                 && (event.charactersIgnoringModifiers == "z"
                     || event.charactersIgnoringModifiers == "Z"):

@@ -77,7 +77,7 @@ MainActor.assumeIsolated {
     view.panelSetWidth(20, live: false)                    // 无选中 → 写入箭头默认
     check(view.toolDefaults[.arrow]?.width == 20, "箭头默认宽度写入槽位(20)")
     _ = view.applyToolSelection(.text)
-    check(view.strokeWidth == 12, "切换文字载入自身默认(12)")
+    check(view.strokeWidth == 8, "切换文字载入自身默认(8)")
     _ = view.applyToolSelection(.arrow)
     check(view.strokeWidth == 20, "切回箭头恢复槽位(20)")
     view.panelSetColor(2)
@@ -91,13 +91,35 @@ MainActor.assumeIsolated {
         print("  ✗ 新箭头未自动选中（前置失败）"); failures += 1; exit(1)
     }
     let originW = view.engine.items[selIdx].width
-    view.panelSetWidth(30, live: true)                     // 拖动中
-    check(abs(view.engine.items[selIdx].width - 30) < 0.01, "拖动中实时调整选中标注")
-    view.panelSetWidth(30, live: false)                    // 松手：落撤销栈
+    view.panelSetWidth(22, live: true)                     // 拖动中（区间 2–24）
+    check(abs(view.engine.items[selIdx].width - 22) < 0.01, "拖动中实时调整选中标注")
+    view.panelSetWidth(22, live: false)                    // 松手：落撤销栈
     view.undo()
     let restored = view.engine.items.indices.contains(selIdx)
         && abs(view.engine.items[selIdx].width - originW) < 0.01
     check(restored, "滑条一次拖动 = 一步撤销")
+
+    print("== 优化#3：删除键删除选中标注 ==")
+    let countBeforeDelete = view.engine.items.count
+    let delKey = NSEvent.keyEvent(with: .keyDown, location: NSPoint(x: 0, y: 0),
+                                  modifierFlags: [], timestamp: 0,
+                                  windowNumber: win.windowNumber, context: nil,
+                                  characters: "", charactersIgnoringModifiers: "",
+                                  isARepeat: false, keyCode: 51)!
+    view.keyDown(with: delKey)
+    check(view.engine.items.count == countBeforeDelete - 1, "⌫ 删除选中标注（items 减一）")
+
+    print("== 优化#2：切工具自动提交未完成的注释编辑器 ==")
+    _ = view.applyToolSelection(.callout)
+    view.mouseDown(with: mouse(.leftMouseDown, NSPoint(x: 250, y: 300)))
+    view.mouseUp(with: mouse(.leftMouseUp, NSPoint(x: 250, y: 300)))
+    if let ed = view.subviews.compactMap({ $0 as? NSTextView }).first {
+        ed.string = "切换自动提交"                          // 模拟打字（未按 Enter）
+    }
+    let countBeforeCommit = view.engine.items.count
+    _ = view.applyToolSelection(.arrow)                     // 切工具 → 应自动提交注释
+    check(view.engine.items.count == countBeforeCommit + 1, "切工具时注释编辑器自动提交落库")
+    check(view.engine.items.last?.kind == .callout, "落库元素为注释")
 
     print("== F4-12：直线/椭圆形态落库与命中 ==")
     view.panelSetArrowLine(true)

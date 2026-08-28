@@ -94,20 +94,15 @@ enum ToolbarIcons {
         stroke(t)
     }
 
-    /// 马赛克 ▦：方框态=圆角描边 + 2×2 像素点；画笔态=3×3 像素点阵（涂抹语义）
+    /// 马赛克 ▦：方框态=圆角描边 + 2×2 像素点；画笔态=画笔形状（F4-12 优化#4：
+    /// 原 3×3 点阵易被误读为方块，用户指定改画笔形）
     private static func drawMosaic(_ r: NSRect, brush: Bool) {
         func dot(_ cx: CGFloat, _ cy: CGFloat, _ radius: CGFloat) {
             NSBezierPath(ovalIn: NSRect(x: cx - radius, y: cy - radius,
                                         width: radius * 2, height: radius * 2)).fill()
         }
         if brush {
-            let step = r.width / 3
-            for row in 0..<3 {
-                for col in 0..<3 {
-                    dot(r.minX + step * (CGFloat(col) + 0.5),
-                        r.minY + step * (CGFloat(row) + 0.5), 1.35)
-                }
-            }
+            drawBrush(r)
         } else {
             stroke(NSBezierPath(roundedRect: r, xRadius: 2.5, yRadius: 2.5))
             dot(r.midX - 2.7, r.midY - 2.7, 1.35)
@@ -117,7 +112,22 @@ enum ToolbarIcons {
         }
     }
 
-    /// 橡皮擦：画笔态=斜置圆角块描边 + 底部擦痕线；方框态=虚线圆角框（框选语义）
+    /// 画笔（涂抹语义，F4-12 优化#4）：斜笔杆描边 + 实心笔尖朝左下，
+    /// 与 1.7pt 描边语言统一；马赛克画笔/橡皮擦画笔共用。
+    private static func drawBrush(_ r: NSRect) {
+        let handle = NSBezierPath()
+        handle.move(to: NSPoint(x: r.maxX - 0.7, y: r.maxY - 0.7))
+        handle.line(to: NSPoint(x: r.midX + 0.9, y: r.midY + 0.9))
+        stroke(handle)
+        let tip = NSBezierPath()
+        tip.move(to: NSPoint(x: r.minX + 1.2, y: r.minY + 1.2))       // 笔尖（左下）
+        tip.line(to: NSPoint(x: r.midX + 1.7, y: r.midY + 0.2))       // 上肩
+        tip.line(to: NSPoint(x: r.midX + 0.2, y: r.midY + 1.7))       // 下肩
+        tip.close()
+        tip.fill()
+    }
+
+    /// 橡皮擦：画笔态=画笔形状（F4-12 优化#4，原斜置方块易误读）；方框态=虚线圆角框（框选语义）
     private static func drawEraser(_ r: NSRect, rectMode: Bool) {
         if rectMode {
             let dash = NSBezierPath(roundedRect: r, xRadius: 2.5, yRadius: 2.5)
@@ -127,18 +137,7 @@ enum ToolbarIcons {
             dash.stroke()
             return
         }
-        let block = NSRect(x: r.minX + 1.2, y: r.minY + 5.2, width: 9.6, height: 6)
-        let path = NSBezierPath(roundedRect: block, xRadius: 1.8, yRadius: 1.8)
-        let tf = NSAffineTransform()
-        tf.translateX(by: r.midX, yBy: r.midY + 1.5)
-        tf.rotate(byDegrees: -20)
-        tf.translateX(by: -r.midX, yBy: -(r.midY + 1.5))
-        path.transform(using: tf as AffineTransform)
-        stroke(path)
-        let line = NSBezierPath()
-        line.move(to: NSPoint(x: r.minX + 1.5, y: r.minY + 1))
-        line.line(to: NSPoint(x: r.maxX - 1.5, y: r.minY + 1))
-        stroke(line, width: 1.5)
+        drawBrush(r)   // F4-12 优化#4：画笔态改为画笔形状（原斜置方块易误读）
     }
 
     /// 序号 ◯¹：圆圈描边 + 笔画"1"（保持数字语义且不破坏描边语言）
