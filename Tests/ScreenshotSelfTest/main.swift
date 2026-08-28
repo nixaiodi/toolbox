@@ -621,6 +621,79 @@ do {
           && engine.items[0].id == snapshot[0].id, "重做应用新几何且身份不变")
 }
 
+// MARK: - F4-12 直线/椭圆形态渲染（Kit 层像素回归）
+
+do {
+    // 100×80 纯白底图
+    func solidWhite(w: Int, h: Int) -> CGImage {
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                            bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage()!
+    }
+    func pixels(_ img: CGImage?) -> [UInt8] {
+        guard let img else { return [] }
+        var data = [UInt8](repeating: 0, count: img.width * img.height * 4)
+        let ctx = CGContext(data: &data, width: img.width, height: img.height,
+                            bitsPerComponent: 8, bytesPerRow: img.width * 4,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        ctx?.interpolationQuality = .none
+        ctx?.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
+        return data
+    }
+    let base = solidWhite(w: 100, h: 80)
+    let pts = [CGPoint(x: 0.2, y: 0.5), CGPoint(x: 0.8, y: 0.5)]
+
+    let withHead = pixels(AnnotationRenderer.composite(
+        base: base, annotations: [Annotation(kind: .arrow, points: pts, colorIndex: 0, width: 6)],
+        selectionPointWidth: 100, mosaicImage: nil))
+    let asLine = pixels(AnnotationRenderer.composite(
+        base: base, annotations: [Annotation(kind: .arrow, points: pts, colorIndex: 0, width: 6,
+                                             arrowAsLine: true)],
+        selectionPointWidth: 100, mosaicImage: nil))
+    check(withHead != asLine, "直线与箭头渲染位级不同（三角头被去除）")
+
+    // 直线中段应有红色（颜色索引 0）
+    if asLine.count == 100 * 80 * 4 {
+        let mid = (40 * 100 + 50) * 4   // 归一化 y=0.5 → 位图 y=40（y 向上）
+        let isRedMid = asLine[mid] > 200 && asLine[mid + 1] < 90 && asLine[mid + 2] < 90
+        check(isRedMid, "直线中段着色正确")
+    } else {
+        check(false, "直线合成输出尺寸正确")
+    }
+
+    // 椭圆：环着色、中心留白
+    let ell = pixels(AnnotationRenderer.composite(
+        base: base,
+        annotations: [Annotation(kind: .rectangle,
+                                 points: [CGPoint(x: 0.2, y: 0.25), CGPoint(x: 0.8, y: 0.75)],
+                                 colorIndex: 0, width: 4, rectAsEllipse: true)],
+        selectionPointWidth: 100, mosaicImage: nil))
+    if ell.count == 100 * 80 * 4 {
+        func rgb(_ x: Int, _ y: Int) -> (UInt8, UInt8, UInt8) {
+            let i = (y * 100 + x) * 4
+            return (ell[i], ell[i + 1], ell[i + 2])
+        }
+        let center = rgb(50, 40)          // 椭圆中心（归一化 0.5,0.5）
+        check(center.0 > 230 && center.1 > 230 && center.2 > 230, "椭圆中心未填充（留白）")
+        let leftEdge = rgb(20, 40)        // 左顶点（归一化 x=0.2）
+        check(leftEdge.0 > 180 && leftEdge.1 < 120, "椭圆左缘描边着色")
+        // 对照组：同参数方框与椭圆位级不同（角点差异）
+        let rectImg = pixels(AnnotationRenderer.composite(
+            base: base,
+            annotations: [Annotation(kind: .rectangle,
+                                     points: [CGPoint(x: 0.2, y: 0.25), CGPoint(x: 0.8, y: 0.75)],
+                                     colorIndex: 0, width: 4)],
+            selectionPointWidth: 100, mosaicImage: nil))
+        check(rectImg != ell, "椭圆与方框渲染位级不同")
+    } else {
+        check(false, "椭圆合成输出尺寸正确")
+    }
+}
+
 print("\n结果: 通过 \(passed)，失败 \(failures.count)")
 if !failures.isEmpty {
     print("失败用例:")

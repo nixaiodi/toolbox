@@ -1,0 +1,355 @@
+import AppKit
+
+// MARK: - F4-12 二级选项面板（泛化自 F4-8 色板子面板模式）
+// 纪律红线（F4-8b 教训，docs/decisions/2026-08-26-NSPopover-transient吞色板点击改子面板.md）：
+// 禁用 NSPopover；一律自建无边框子面板（nonactivating + addChildWindow 随工具栏拖动）。
+// 展开期限定本地监视器：show 装 / close 拆 / teardown 兜底拆——非常驻（能耗红线①）。
+
+/// 面板状态快照（ToolbarView.refresh 从 SelectionView 取值后回刷同步）
+struct ToolPanelState {
+    var colorIndex: Int = 0
+    var width: CGFloat = 12
+    var arrowLine: Bool = false
+    var rectEllipse: Bool = false
+    var mosaicRect: Bool = true
+    var eraserRect: Bool = true
+}
+
+/// 无铬边框子面板：层级 screenSaver+2（工具栏 +1 之上），挂工具栏窗口下随拖动
+final class ToolOptionsPanel: NSPanel {
+
+    init(contentView: NSView) {
+        let fit = contentView.fittingSize
+        super.init(
+            contentRect: NSRect(origin: .zero,
+                                size: fit.width > 0 ? fit : NSSize(width: 208, height: 120)),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered, defer: false
+        )
+        self.level = .screenSaver + 2
+        self.backgroundColor = .clear
+        self.isOpaque = false
+        self.hasShadow = true
+        self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        self.worksWhenModal = true
+        self.contentView = contentView
+    }
+
+    override var canBecomeKey: Bool { false }
+}
+
+/// 面板内容：按工具装配行——形状段 / 颜色行 / 大小滑条行（方案 §4.2 逐工具矩阵）
+final class ToolOptionsContentView: NSView {
+
+    // 回调（ToolbarView 转发 Handlers → SelectionView）
+    var selectColor: (Int) -> Void = { _ in }
+    var widthLive: (CGFloat) -> Void = { _ in }
+    var widthCommit: () -> Void = {}
+    var setArrowLine: (Bool) -> Void = { _ in }
+    var setRectEllipse: (Bool) -> Void = { _ in }
+    var setMosaicRect: (Bool) -> Void = { _ in }
+    var setEraserRect: (Bool) -> Void = { _ in }
+
+    private let kind: ToolKind
+    private var colorRow: ColorDotsRow?
+    private var sliderRow: SliderRow?
+    private var shapeRow: ShapeSegmentRow?
+
+    init(kind: ToolKind, state: ToolPanelState) {
+        self.kind = kind
+        super.init(frame: .zero)
+        wantsLayer = true
+        appearance = NSAppearance(named: .darkAqua)   // 固定深空底 → 图标 labelColor 恒为白（浅色外观不隐形）
+        layer?.backgroundColor = NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114,
+                                         alpha: 0.92).cgColor   // 深空色调（与 F4-8 色板同源）
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
+        layer?.borderWidth = 1
+
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        switch kind {
+        case .arrow:
+            let row = ShapeSegmentRow(
+                options: [(ToolbarIcons.arrowIcon(), "箭头：拖拽绘制指向箭头"),
+                          (ToolbarIcons.lineIcon(), "直线：拖拽绘制（⇧ 锁水平/垂直）")],
+                tips: nil)
+            row.setSelected(state.arrowLine ? 1 : 0)
+            row.onSelect = { [weak self] i in self?.setArrowLine(i == 1) }
+            shapeRow = row
+            stack.addArrangedSubview(row)
+            addColorAndSlider(to: stack, state: state)
+        case .rectangle:
+            let row = ShapeSegmentRow(
+                options: [(ToolbarIcons.rectIcon(), "方框：拖拽框选标注"),
+                          (ToolbarIcons.ellipseIcon(), "圆形：拖拽绘制（⇧ 正圆）")],
+                tips: nil)
+            row.setSelected(state.rectEllipse ? 1 : 0)
+            row.onSelect = { [weak self] i in self?.setRectEllipse(i == 1) }
+            shapeRow = row
+            stack.addArrangedSubview(row)
+            addColorAndSlider(to: stack, state: state)
+        case .text, .counter, .callout:
+            addColorAndSlider(to: stack, state: state)
+        case .mosaic:
+            let row = ShapeSegmentRow(
+                options: [(toolIcon(.mosaic, rect: true), "方框遮盖：拖拽框选打码区域"),
+                          (toolIcon(.mosaic, rect: false), "画笔涂抹：涂抹打码")],
+                tips: nil, optionSize: 34)
+            row.setSelected(state.mosaicRect ? 0 : 1)
+            row.onSelect = { [weak self] i in self?.setMosaicRect(i == 0) }
+            shapeRow = row
+            stack.addArrangedSubview(row)
+        case .eraser:
+            let row = ShapeSegmentRow(
+                options: [(toolIcon(.eraser, rect: true), "框选擦除：拖拽框选还原原图"),
+                          (toolIcon(.eraser, rect: false), "画笔擦除：涂抹还原原图")],
+                tips: nil, optionSize: 34)
+            row.setSelected(state.eraserRect ? 0 : 1)
+            row.onSelect = { [weak self] i in self?.setEraserRect(i == 0) }
+            shapeRow = row
+            stack.addArrangedSubview(row)
+        }
+
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    private func addColorAndSlider(to stack: NSStackView, state: ToolPanelState) {
+        let colors = ColorDotsRow()
+        colors.setSelected(state.colorIndex)
+        colors.selectColor = { [weak self] i in self?.selectColor(i) }
+        colorRow = colors
+        stack.addArrangedSubview(colors)
+
+        let slider = SliderRow(value: state.width)
+        slider.onLive = { [weak self] v in self?.widthLive(v) }
+        slider.onCommit = { [weak self] in self?.widthCommit() }
+        sliderRow = slider
+        stack.addArrangedSubview(slider)
+    }
+
+    /// refresh 回刷同步（滑条拖动中不回写数值，防打架）
+    func sync(state: ToolPanelState) {
+        colorRow?.setSelected(state.colorIndex)
+        sliderRow?.setValue(state.width)
+        switch kind {
+        case .arrow:     shapeRow?.setSelected(state.arrowLine ? 1 : 0)
+        case .rectangle: shapeRow?.setSelected(state.rectEllipse ? 1 : 0)
+        case .mosaic:    shapeRow?.setSelected(state.mosaicRect ? 0 : 1)
+        case .eraser:    shapeRow?.setSelected(state.eraserRect ? 0 : 1)
+        default: break
+        }
+    }
+}
+
+// MARK: - 行组件
+
+/// 六色行（样式与 F4-8 色板一致：20pt 圆点 + 选中白描边加粗）
+final class ColorDotsRow: NSView {
+
+    var selectColor: (Int) -> Void = { _ in }
+    private var dots: [NSButton] = []
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        let stack = NSStackView()
+        stack.orientation = .horizontal
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        for (i, entry) in Palette.colors.enumerated() {
+            let b = NSButton(title: "", target: self, action: #selector(dotTapped(_:)))
+            b.tag = i
+            b.isBordered = false
+            b.wantsLayer = true
+            b.layer?.cornerRadius = 10
+            b.layer?.masksToBounds = false
+            let rgb = entry.rgb
+            b.layer?.backgroundColor = NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1).cgColor
+            b.layer?.borderWidth = 1
+            b.layer?.borderColor = NSColor.white.withAlphaComponent(0.25).cgColor
+            b.toolTip = "颜色：\(entry.name)"
+            dots.append(b)
+            stack.addArrangedSubview(b)
+            NSLayoutConstraint.activate([
+                b.widthAnchor.constraint(equalToConstant: 20),
+                b.heightAnchor.constraint(equalToConstant: 20),
+            ])
+        }
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    func setSelected(_ index: Int) {
+        for (i, d) in dots.enumerated() {
+            let on = (i == index)
+            d.layer?.borderWidth = on ? 2 : 1
+            d.layer?.borderColor = NSColor.white.withAlphaComponent(on ? 0.95 : 0.25).cgColor
+        }
+    }
+
+    @objc private func dotTapped(_ sender: NSButton) { selectColor(sender.tag) }
+}
+
+/// 形状段行：2 个图标选项，选中 = 蓝底高亮（光谱蓝，与工具药丸同色系）
+final class ShapeSegmentRow: NSView {
+
+    var onSelect: (Int) -> Void = { _ in }
+    private var buttons: [NSButton] = []
+    private var selected = -1
+
+    init(options: [(icon: NSImage, tip: String)], tips: [String]?, optionSize: CGFloat = 30) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        let stack = NSStackView()
+        stack.orientation = .horizontal
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        for (i, entry) in options.enumerated() {
+            let b = NSButton(title: "", target: self, action: #selector(tap(_:)))
+            b.tag = i
+            b.image = entry.icon
+            b.imagePosition = .imageOnly
+            b.isBordered = false
+            b.wantsLayer = true
+            b.layer?.cornerRadius = 6
+            b.layer?.backgroundColor = NSColor.clear.cgColor
+            b.layer?.borderWidth = 1
+            b.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
+            b.toolTip = entry.tip
+            buttons.append(b)
+            stack.addArrangedSubview(b)
+            NSLayoutConstraint.activate([
+                b.widthAnchor.constraint(equalToConstant: optionSize),
+                b.heightAnchor.constraint(equalToConstant: optionSize),
+            ])
+        }
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        setSelected(0)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    func setSelected(_ i: Int) {
+        selected = i
+        applySelected()
+    }
+
+    private func applySelected() {
+        for (j, b) in buttons.enumerated() {
+            let on = (j == selected)
+            b.layer?.backgroundColor = on
+                ? NSColor(srgbRed: 0.04, green: 0.52, blue: 1.00, alpha: 0.85).cgColor   // Spectrum.blue
+                : NSColor.clear.cgColor
+            b.layer?.borderColor = NSColor.white.withAlphaComponent(on ? 0.9 : 0.12).cgColor
+        }
+    }
+
+    @objc private func tap(_ sender: NSButton) {
+        setSelected(sender.tag)
+        onSelect(sender.tag)
+    }
+}
+
+/// 大小滑条行：8–36 连续可调 + 数值标签（决策#9）
+final class SliderRow: NSView {
+
+    var onLive: (CGFloat) -> Void = { _ in }
+    var onCommit: () -> Void = {}
+
+    private let slider = NSSlider(value: 12, minValue: 8, maxValue: 36,
+                                  target: nil, action: nil)
+    private let valueLabel = NSTextField(labelWithString: "12")
+    private var tracking = false
+
+    init(value: CGFloat) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        slider.minValue = 8
+        slider.maxValue = 36
+        slider.doubleValue = Double(value)
+        slider.isContinuous = true
+        slider.translatesAutoresizingMaskIntoConstraints = false
+        slider.target = self
+        slider.action = #selector(sliderChanged)
+        // 关键：把 action 派发扩展到 leftMouseUp——松手事件也要触发，
+        // 借 NSApp.currentEvent.type 区分「拖动中(live)」与「松手(commit)」
+        (slider.cell as? NSSliderCell)?.sendAction(on: [.leftMouseDragged, .leftMouseUp])
+        slider.toolTip = "大小：8–36 连续可调"
+
+        valueLabel.translatesAutoresizingMaskIntoConstraints = false
+        valueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        valueLabel.textColor = NSColor.white.withAlphaComponent(0.85)
+
+        let cap = NSTextField(labelWithString: "大小")
+        cap.font = NSFont.systemFont(ofSize: 11)
+        cap.textColor = NSColor.white.withAlphaComponent(0.6)
+        cap.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(slider)
+        addSubview(valueLabel)
+        addSubview(cap)
+        NSLayoutConstraint.activate([
+            cap.leadingAnchor.constraint(equalTo: leadingAnchor),
+            cap.centerYAnchor.constraint(equalTo: centerYAnchor),
+            slider.leadingAnchor.constraint(equalTo: cap.trailingAnchor, constant: 8),
+            slider.centerYAnchor.constraint(equalTo: centerYAnchor),
+            valueLabel.leadingAnchor.constraint(equalTo: slider.trailingAnchor, constant: 8),
+            valueLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+            valueLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            valueLabel.widthAnchor.constraint(equalToConstant: 22),
+            heightAnchor.constraint(equalToConstant: 26),
+        ])
+        valueLabel.stringValue = "\(Int(value))"
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    func setValue(_ v: CGFloat) {
+        guard !tracking else { return }   // 拖动中不回写：用户手上的值优先于 refresh 同步
+        slider.doubleValue = Double(v)
+        valueLabel.stringValue = "\(Int(v))"
+    }
+
+    @objc private func sliderChanged() {
+        let v = CGFloat(slider.doubleValue)
+        valueLabel.stringValue = "\(Int(v))"
+        switch NSApp.currentEvent?.type {
+        case .leftMouseDragged:
+            tracking = true
+            onLive(v)                       // 拖动中：实时应用（首帧自动快照）
+        case .leftMouseUp:
+            tracking = false
+            onLive(v)                       // 终值应用
+            onCommit()                      // 松手：落一条 Replace（一次拖动一步撤销）
+        default:
+            onLive(v)                       // 键盘微调等：即时一步一提交
+            onCommit()
+        }
+    }
+}

@@ -111,11 +111,16 @@ final class ToolbarView: NSView {
     struct Handlers {
         var selectTool: (ToolKind) -> Void = { _ in }
         var selectColor: (Int) -> Void = { _ in }
-        var selectMosaicMode: (Int) -> Void = { _ in }   // 0=画笔 1=方框
+        var widthLive: (CGFloat) -> Void = { _ in }        // F4-12：滑条拖动中实时应用
+        var widthCommit: () -> Void = {}                   // F4-12：滑条松手落撤销栈
+        var setArrowLine: (Bool) -> Void = { _ in }        // F4-12：箭头⇄直线
+        var setRectEllipse: (Bool) -> Void = { _ in }      // F4-12：方框⇄圆形
+        var setMosaicRect: (Bool) -> Void = { _ in }       // F4-12：马赛克 方框⇄画笔
+        var setEraserRect: (Bool) -> Void = { _ in }       // F4-12：橡皮擦 方框⇄画笔
         var undo: () -> Void = {}
         var redo: () -> Void = {}
         var pin: () -> Void = {}
-        var save: () -> Void = {}
+        var download: () -> Void = {}                      // F4-12：原「存固定目录」升级为 NSSavePanel 自选位置
         var copy: () -> Void = {}
         var cancel: () -> Void = {}
     }
@@ -123,15 +128,14 @@ final class ToolbarView: NSView {
     var handlers = Handlers()
 
     private var toolButtons: [GradientPillButton] = []
-    private var colorMasterButton: NSButton!
-    /// 当前色圆点与展开指示（图层引用，refresh 时改填充即可，与尺寸无关）
-    private var colorDotLayer: CAShapeLayer?
-    private var chevronLayer: CAShapeLayer?
-    /// 颜色二级色板子面板（F4-8）：挂在工具栏窗口下，随工具栏拖动
-    private var colorPalettePanel: ColorPalettePanel?
-    private var colorPaletteContent: ColorPopoverContentView?
-    /// 色板展开期的点击监视器（仅展开期存在：收起即拆，会话收尾兜底拆除——能耗红线①纪律）
-    private var paletteClickMonitor: Any?
+    /// 二级选项子面板（F4-12）：挂在工具栏窗口下，随工具栏拖动；展开期限定监视器
+    private var optionsPanel: ToolOptionsPanel?
+    private var optionsContent: ToolOptionsContentView?
+    private var optionsDismissMonitor: Any?
+    private(set) var optionsTool: ToolKind?
+    var isOptionsPanelShown: Bool { optionsPanel != nil }
+    /// refresh 回刷的最新状态（面板展开瞬间与同步用）
+    private var refreshState = ToolPanelState()
     private var undoButton: NSButton!
     private var redoButton: NSButton!
 
@@ -174,14 +178,14 @@ final class ToolbarView: NSView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 
-        // —— 六个标注工具（四态图标随子模式切换）——
+        // —— 七个标注工具（单击 = 激活 + 展开二级选项面板，F4-12 决策#6）——
         let toolTips: [ToolKind: String] = [
-            .arrow: "箭头：拖拽绘制指向箭头",
-            .rectangle: "矩形：拖拽框选标注",
-            .text: "文字：点击选位置后直接打字，Enter 提交",
-            .mosaic: "马赛克：再次点击切换画笔／方框",
-            .eraser: "橡皮擦：再次点击切换画笔／方框",
-            .counter: "序号：点击放置自动递增的数字",
+            .arrow: "箭头：点击激活并展开面板（直线切换/颜色/大小）",
+            .rectangle: "方框：点击激活并展开面板（圆形切换/颜色/粗细）",
+            .text: "文字：点击选位置后直接打字，Enter 提交（面板可调颜色/字号）",
+            .mosaic: "马赛克：点击激活并展开面板（方框遮盖/画笔涂抹）",
+            .eraser: "橡皮擦：点击激活并展开面板（框选擦除/画笔擦除）",
+            .counter: "序号：点击放置自动递增的数字（面板可调颜色/大小）",
             .callout: "注释：点击放置气泡标注，Enter 提交 · 空文本时点框体翻转尾巴",
         ]
         for (i, kind) in ToolKind.allCases.enumerated() {
@@ -196,49 +200,16 @@ final class ToolbarView: NSView {
 
         stack.addArrangedSubview(divider())
 
-        // —— 颜色：收起为单钮（F4-8，2026-08-26 用户裁定）：显示当前色 + 展开指示，
-        //    点击弹出二级色板。六色全展占 ~155pt，收起后色区仅 ~41pt ——
-        colorMasterButton = NSButton(title: "", target: self, action: #selector(colorMasterTapped))
-        colorMasterButton.isBordered = false
-        colorMasterButton.wantsLayer = true
-        colorMasterButton.layer?.masksToBounds = false
-        colorMasterButton.setButtonType(.momentaryChange)
-        registerHover(colorMasterButton, role: .normal)
-        colorMasterButton.toolTip = "颜色：点击展开色板"
-        stack.addArrangedSubview(colorMasterButton)
-        NSLayoutConstraint.activate([
-            colorMasterButton.widthAnchor.constraint(equalToConstant: 34),
-            colorMasterButton.heightAnchor.constraint(equalToConstant: 30),
-        ])
-        // 当前色圆点（左）+ 下展开指示（右），图层坐标原点在左下
-        let dot = CAShapeLayer()
-        dot.fillColor = NSColor.labelColor.cgColor          // 初值，refresh 按当前色回刷（F4-10b 自适应）
-        dot.path = CGPath(ellipseIn: CGRect(x: 5, y: 7, width: 16, height: 16), transform: nil)
-        colorMasterButton.layer?.addSublayer(dot)
-        colorDotLayer = dot
-        let chevron = CAShapeLayer()
-        let chev = CGMutablePath()
-        chev.move(to: CGPoint(x: 24, y: 17))
-        chev.addLine(to: CGPoint(x: 27, y: 14))
-        chev.addLine(to: CGPoint(x: 30, y: 17))
-        chevron.path = chev
-        chevron.fillColor = nil
-        chevron.strokeColor = NSColor.labelColor.withAlphaComponent(0.85).cgColor   // F4-10b：随外观自适应
-        chevron.lineWidth = 1.6
-        chevron.lineCap = .round
-        chevron.lineJoin = .round
-        colorMasterButton.layer?.addSublayer(chevron)
-        chevronLayer = chevron
-
-        stack.addArrangedSubview(divider())
-
-        // —— 撤销 / 重做 ——
+        // —— 撤销 / 重做（F4-12 决策#2 重建：加底座保证任何状态肉眼可辨，
+        //     旧版禁用态 35% 透明度在深空玻璃上等于隐形——李工从未见过该按钮）——
         undoButton = iconButton(symbol: "arrow.uturn.backward", fallbackTitle: "↩",
                                 tip: "撤销 ⌘Z", size: 30)
         undoButton.action = #selector(undoTapped)
+        styleBacked(undoButton)
         redoButton = iconButton(symbol: "arrow.uturn.forward", fallbackTitle: "↪",
                                 tip: "重做 ⇧⌘Z", size: 30)
         redoButton.action = #selector(redoTapped)
+        styleBacked(redoButton)
 
         stack.addArrangedSubview(divider())
 
@@ -248,11 +219,11 @@ final class ToolbarView: NSView {
         pinBtn.action = #selector(pinTapped)
         stack.addArrangedSubview(pinBtn)
 
-        let save = pillButton(symbol: "square.and.arrow.down", fallbackTitle: "存",
-                              tip: "保存到截图目录 · 双击空白 = 复制到剪贴板", size: 30)
-        save.alwaysPill = true                                   // 光谱签名：保存键常驻渐变
-        save.action = #selector(saveTapped)
-        stack.addArrangedSubview(save)
+        let download = pillButton(symbol: "square.and.arrow.down", fallbackTitle: "存",
+                                  tip: "下载：选择位置保存 PNG", size: 30)
+        download.alwaysPill = true                               // 光谱签名：主行动作常驻渐变
+        download.action = #selector(downloadTapped)
+        stack.addArrangedSubview(download)
 
         let copy = iconButton(symbol: "doc.on.doc", fallbackTitle: "⧉",
                               tip: "复制到剪贴板 Enter", size: 30)
@@ -301,73 +272,7 @@ final class ToolbarView: NSView {
         // 控件栈随后 addSubview，自然位于光带之上
     }
 
-    // MARK: 颜色二级色板（F4-8）
-    // 不用 NSPopover：macOS 26 实测其 transient 关闭机制会吞掉弹层内部点击
-    //（合成真实点击探针 4/4 复现：弹层被当外部点击收起、色值不变），
-    // 且外部修改其窗口层级后关闭状态机粘滞。改用与工具栏同源的子面板模式（本项目已验证可靠）。
-
-    var isColorPopoverShown: Bool { colorPalettePanel != nil }
-
-    /// 锚定当前色钮弹出：优先上方 6pt（不遮挡工具栏），贴屏顶翻转到下方；
-    /// 水平对齐色钮并钳进所在屏（F4-7 同纪律：全部用真实尺寸计算）
-    private func showColorPopover() {
-        guard colorPalettePanel == nil, let barWindow = colorMasterButton.window else { return }
-        let content = ColorPopoverContentView()
-        content.selectColor = { [weak self] index in
-            self?.handlers.selectColor(index)
-            self?.closeColorPopover()                   // 选中即收起
-        }
-        colorPaletteContent = content
-        let panel = ColorPalettePanel(contentView: content)
-        let btnFrame = barWindow.convertToScreen(
-            colorMasterButton.convert(colorMasterButton.bounds, to: nil))
-        let screen = NSScreen.screens.first { $0.frame.intersects(btnFrame) }
-            ?? barWindow.screen ?? NSScreen.main
-        let sf = screen?.frame ?? btnFrame
-        let size = panel.frame.size
-        var origin = NSPoint(x: btnFrame.midX - size.width / 2, y: btnFrame.maxY + 6)
-        if origin.y + size.height > sf.maxY - 8 {
-            origin.y = btnFrame.minY - 6 - size.height  // 上方放不下 → 色钮下方
-        }
-        origin.x = max(sf.minX + 8, min(origin.x, sf.maxX - size.width - 8))
-        panel.setFrameOrigin(origin)
-        barWindow.addChildWindow(panel, ordered: .above)
-        panel.orderFrontRegardless()
-        colorPalettePanel = panel
-        content.setSelected(refreshColorIndex)
-        installPaletteDismissMonitor()
-    }
-
-    func closeColorPopover() {
-        guard let panel = colorPalettePanel else { return }
-        colorPalettePanel = nil                         // 先摘状态：监视器/重入均据此短路
-        if let m = paletteClickMonitor { NSEvent.removeMonitor(m) }
-        paletteClickMonitor = nil
-        panel.parent?.removeChildWindow(panel)
-        panel.close()
-    }
-
-    /// 展开期点击监视器：点在色板内放行给色点；点在主钮放行（由主钮自身开合，避免关了又开）；
-    /// 其余外部点击收起色板且事件继续投递（工具钮等照常响应）。
-    /// 生命周期严格有界：show 时装、close 时拆、teardown 兜底拆——非常驻（能耗红线①）。
-    private func installPaletteDismissMonitor() {
-        guard paletteClickMonitor == nil else { return }
-        paletteClickMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
-            guard let self, self.colorPalettePanel != nil else { return event }
-            if event.window === self.colorPalettePanel { return event }
-            if event.window === self.colorMasterButton.window,
-               self.colorMasterButton.bounds.contains(
-                   self.colorMasterButton.convert(event.locationInWindow, from: nil)) {
-                return event
-            }
-            self.closeColorPopover()
-            return event
-        }
-    }
-
-    /// refresh 回刷的最新色索引（色板展开瞬间同步选中高亮用）
-    private var refreshColorIndex = 0
+    // MARK: 颜色二级色板（F4-8）已由 F4-12 二级选项面板取代：见 showOptions/closeOptions。
 
     // MARK: 控件工厂
 
@@ -419,6 +324,14 @@ final class ToolbarView: NSView {
         ])
     }
 
+    /// F4-12：底座样式（撤销/重做专用）——半透明白底 + 发丝描边，
+    /// 禁用态仅图标置灰、底座常在，任何状态下肉眼可辨（决策#2）
+    private func styleBacked(_ b: NSButton) {
+        b.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
+        b.layer?.borderWidth = 1
+        b.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
+    }
+
     private func divider() -> NSView {
         let v = NSBox()
         v.boxType = .separator
@@ -450,8 +363,10 @@ final class ToolbarView: NSView {
         default:
             // 选中药丸自身已有强背景，悬停不加底色避免脏色
             if let pill = button as? GradientPillButton, pill.pillVisible { return }
+            let backed = (button === undoButton || button === redoButton)   // F4-12：底座常在
             button.layer?.backgroundColor = entered
-                ? NSColor.white.withAlphaComponent(0.10).cgColor : nil
+                ? NSColor.white.withAlphaComponent(0.18).cgColor
+                : (backed ? NSColor.white.withAlphaComponent(0.10).cgColor : nil)
         }
     }
 
@@ -469,6 +384,7 @@ final class ToolbarView: NSView {
 
     func refresh(tool: ToolKind?, colorIndex: Int, strokeWidth: CGFloat,
                  canUndo: Bool, canRedo: Bool,
+                 arrowLine: Bool = false, rectEllipse: Bool = false,
                  mosaicRect: Bool = false, eraserRect: Bool = false) {
         // 无工具态（tool=nil）时所有药丸熄灭：拖动选区移动、点元素编辑
         let idx = tool.flatMap { ToolKind.allCases.firstIndex(of: $0) }
@@ -479,13 +395,85 @@ final class ToolbarView: NSView {
                 b.image = toolIcon(k, rect: rect)       // 四态图标随模式切换
             }
         }
-        refreshColorIndex = colorIndex
-        colorDotLayer?.fillColor = Palette.cgColor(colorIndex)   // 单钮显示当前色
-        if colorPalettePanel != nil { colorPaletteContent?.setSelected(colorIndex) }
         undoButton.isEnabled = canUndo
         redoButton.isEnabled = canRedo
-        undoButton.alphaValue = canUndo ? 1 : 0.35      // 禁用态视觉降噪
-        redoButton.alphaValue = canRedo ? 1 : 0.35
+        undoButton.alphaValue = canUndo ? 1 : 0.5       // F4-12：底座常在，禁用态仍可辨
+        redoButton.alphaValue = canRedo ? 1 : 0.5
+
+        // F4-12：二级选项面板开着 → 同步当前状态（滑条拖动中内部自行短路防打架）
+        refreshState = ToolPanelState(colorIndex: colorIndex, width: strokeWidth,
+                                      arrowLine: arrowLine, rectEllipse: rectEllipse,
+                                      mosaicRect: mosaicRect, eraserRect: eraserRect)
+        if optionsPanel != nil { optionsContent?.sync(state: refreshState) }
+    }
+
+    // MARK: 二级选项面板（F4-12）
+
+    /// 在对应工具钮下方展开选项面板（放不下翻上方）；换工具 = 换内容重开
+    func showOptions(for kind: ToolKind, state: ToolPanelState) {
+        guard let barWindow = window else { return }
+        closeOptions()                                   // 幂等：换内容重开
+        optionsTool = kind
+        refreshState = state
+        let content = ToolOptionsContentView(kind: kind, state: state)
+        content.selectColor = { [weak self] i in self?.handlers.selectColor(i) }
+        content.widthLive = { [weak self] v in self?.handlers.widthLive(v) }
+        content.widthCommit = { [weak self] in self?.handlers.widthCommit() }
+        content.setArrowLine = { [weak self] b in self?.handlers.setArrowLine(b) }
+        content.setRectEllipse = { [weak self] b in self?.handlers.setRectEllipse(b) }
+        content.setMosaicRect = { [weak self] b in self?.handlers.setMosaicRect(b) }
+        content.setEraserRect = { [weak self] b in self?.handlers.setEraserRect(b) }
+        optionsContent = content
+
+        let panel = ToolOptionsPanel(contentView: content)
+        // 锚定对应工具钮（按钮序 = ToolKind.allCases 序，与 tag 映射一致）
+        guard let btn = toolButtons.first(where: { ToolKind.allCases[safe: $0.tag] == kind }) else {
+            optionsContent = nil
+            return
+        }
+        let btnFrame = barWindow.convertToScreen(btn.convert(btn.bounds, to: nil))
+        let screen = NSScreen.screens.first { $0.frame.intersects(btnFrame) }
+            ?? barWindow.screen ?? NSScreen.main
+        let sf = screen?.frame ?? btnFrame
+        let size = panel.frame.size
+        var origin = NSPoint(x: btnFrame.midX - size.width / 2,
+                             y: btnFrame.minY - 6 - size.height)        // 默认工具栏下方
+        if origin.y < sf.minY + 8 {
+            origin.y = btnFrame.maxY + 6                                // 下方放不下 → 上方
+        }
+        origin.x = max(sf.minX + 8, min(origin.x, sf.maxX - size.width - 8))
+        panel.setFrameOrigin(origin)
+        barWindow.addChildWindow(panel, ordered: .above)
+        panel.orderFrontRegardless()
+        optionsPanel = panel
+        installOptionsDismissMonitor()
+    }
+
+    /// 收起面板；拖动滑条中被收起时先落撤销栈（幂等）
+    func closeOptions() {
+        guard let panel = optionsPanel else { return }
+        optionsPanel = nil                        // 先摘状态：监视器/重入均据此短路
+        handlers.widthCommit()
+        optionsContent = nil
+        optionsTool = nil
+        if let m = optionsDismissMonitor { NSEvent.removeMonitor(m) }
+        optionsDismissMonitor = nil
+        panel.parent?.removeChildWindow(panel)
+        panel.close()
+    }
+
+    /// 展开期点击监视器：点在面板内放行；点工具栏任意处先收面板（钮动作照常，
+    /// 切换工具会经 onToolActivated 重开新面板——交互无缝）；其余外部点击收起且事件继续。
+    /// 生命周期严格有界：show 装 / close 拆 / teardown 兜底拆——非常驻（能耗红线①）。
+    private func installOptionsDismissMonitor() {
+        guard optionsDismissMonitor == nil else { return }
+        optionsDismissMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+            guard let self, self.optionsPanel != nil else { return event }
+            if event.window === self.optionsPanel { return event }
+            if event.window === self.window { self.closeOptions() }
+            return event
+        }
     }
 
     // MARK: 事件
@@ -497,105 +485,16 @@ final class ToolbarView: NSView {
     @objc private func toolTapped(_ sender: NSButton) {
         if let kind = ToolKind.allCases[safe: sender.tag] { handlers.selectTool(kind) }
     }
-    @objc private func colorMasterTapped() {
-        isColorPopoverShown ? closeColorPopover() : showColorPopover()
-    }
-    @objc private func undoTapped()   { handlers.undo() }
-    @objc private func redoTapped()   { handlers.redo() }
-    @objc private func pinTapped()    { handlers.pin() }
-    @objc private func saveTapped()   { handlers.save() }
-    @objc private func copyTapped()   { handlers.copy() }
-    @objc private func cancelTapped() { handlers.cancel() }
+    @objc private func undoTapped()      { handlers.undo() }
+    @objc private func redoTapped()      { handlers.redo() }
+    @objc private func pinTapped()       { handlers.pin() }
+    @objc private func downloadTapped()  { handlers.download() }
+    @objc private func copyTapped()      { handlers.copy() }
+    @objc private func cancelTapped()    { handlers.cancel() }
 }
 
-/// 颜色二级色板面板（F4-8）：与 ToolbarPanel 同源的无铬边框子面板模式。
-/// 层级 screenSaver+2（工具栏 +1 之上）；以 addChildWindow 挂工具栏窗口下，随工具栏拖动。
-final class ColorPalettePanel: NSPanel {
-
-    init(contentView: NSView) {
-        let fit = contentView.fittingSize
-        super.init(
-            contentRect: NSRect(origin: .zero,
-                                size: fit.width > 0 ? fit : NSSize(width: 192, height: 36)),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered, defer: false
-        )
-        self.level = .screenSaver + 2
-        self.backgroundColor = .clear
-        self.isOpaque = false
-        self.hasShadow = true
-        self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        self.worksWhenModal = true
-        self.contentView = contentView
-    }
-
-    override var canBecomeKey: Bool { false }   // 键盘焦点始终留在覆盖层（与工具栏同纪律）
-    override var canBecomeMain: Bool { false }
-}
-
-/// 颜色二级色板内容（F4-8）：六色横排。选中=白色描边加粗（与旧主栏「回归经典样式」一致）。
-/// 自带深空底色 + 发丝描边（宿主是无铬边框面板，不再依赖 NSPopover 的系统外观）；
-/// 直角与工具栏一致（2026-08-25 用户裁定）。
-final class ColorPopoverContentView: NSView {
-
-    var selectColor: (Int) -> Void = { _ in }
-
-    private var dots: [NSButton] = []
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.backgroundColor = NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114,
-                                         alpha: 0.92).cgColor   // 深空色调（与工具栏 tint 同源）
-        layer?.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
-        layer?.borderWidth = 1
-        let stack = NSStackView()
-        stack.orientation = .horizontal
-        stack.spacing = 8
-        stack.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        for (i, entry) in Palette.colors.enumerated() {
-            let b = NSButton(title: "", target: self, action: #selector(dotTapped(_:)))
-            b.tag = i                                           // ⚠ action 靠 tag 区分色索引
-            b.isBordered = false
-            b.wantsLayer = true
-            b.layer?.cornerRadius = 10
-            b.layer?.masksToBounds = false
-            let rgb = entry.rgb
-            b.layer?.backgroundColor = NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1).cgColor
-            b.layer?.borderWidth = 1
-            b.layer?.borderColor = NSColor.white.withAlphaComponent(0.25).cgColor
-            b.toolTip = "颜色：\(entry.name)"
-            dots.append(b)
-            stack.addArrangedSubview(b)
-            NSLayoutConstraint.activate([
-                b.widthAnchor.constraint(equalToConstant: 20),
-                b.heightAnchor.constraint(equalToConstant: 20),
-            ])
-        }
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
-    }
-
-    /// 选中高亮：白描边加粗（展开瞬间与色值变化时由宿主回刷）
-    func setSelected(_ index: Int) {
-        for (i, d) in dots.enumerated() {
-            let on = (i == index)
-            d.layer?.borderWidth = on ? 2 : 1
-            d.layer?.borderColor = NSColor.white.withAlphaComponent(on ? 0.95 : 0.25).cgColor
-        }
-    }
-
-    @objc private func dotTapped(_ sender: NSButton) { selectColor(sender.tag) }
-
-
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-}
+/// 颜色二级色板面板/内容（F4-8）已由 F4-12 ToolOptionsPanel（ToolOptionsPanel.swift）取代并删除：
+/// 颜色下沉到各工具的二级选项面板，全局色钮同步移除（2026-08-26 决策#4）。
 
 extension GradientPillButton {
     /// 供悬停逻辑判断当前是否处于药丸可见态

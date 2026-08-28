@@ -63,6 +63,10 @@ public struct Annotation: Identifiable, Equatable, Sendable {
     public var mosaicRect: Bool = false
     /// 橡皮擦子模式：false=画笔（points 为擦除轨迹折线），true=框选（points 为对角）
     public var eraserRect: Bool = false
+    /// 箭头专用（F4-12）：true = 直线（无三角头），points 仍为[起,止]
+    public var arrowAsLine: Bool = false
+    /// 矩形族专用（F4-12）：true = 内切椭圆，points 仍为对角两点（几何不变，仅绘制/命中分叉）
+    public var rectAsEllipse: Bool = false
     public var text: String?
     public var counterValue: Int?
 
@@ -72,6 +76,8 @@ public struct Annotation: Identifiable, Equatable, Sendable {
                 width: CGFloat = 5,
                 mosaicRect: Bool = false,
                 eraserRect: Bool = false,
+                arrowAsLine: Bool = false,
+                rectAsEllipse: Bool = false,
                 text: String? = nil,
                 counterValue: Int? = nil) {
         self.kind = kind
@@ -80,6 +86,8 @@ public struct Annotation: Identifiable, Equatable, Sendable {
         self.width = width
         self.mosaicRect = mosaicRect
         self.eraserRect = eraserRect
+        self.arrowAsLine = arrowAsLine
+        self.rectAsEllipse = rectAsEllipse
         self.text = text
         self.counterValue = counterValue
     }

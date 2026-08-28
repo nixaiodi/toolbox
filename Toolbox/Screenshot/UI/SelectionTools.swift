@@ -1,5 +1,5 @@
 
-/// 工具选择状态机 + 历史（撤销/重做）动作扩展（2026-08-24）。
+/// 工具选择状态机 + 历史（撤销/重做）动作扩展（2026-08-24，F4-12 重构）。
 /// 独立成文件：主视图保持 ≤800 行纪律；状态机语义见 AGENTS 决策日志。
 extension SelectionView {
 
@@ -16,46 +16,42 @@ extension SelectionView {
         HUD.show("已重做 ⇧⌘Z")
     }
 
-    /// 工具选择状态机（2026-08-24 用户裁定）：
-    /// - 普通工具：点击激活；再次点击同一工具 → 取消（回到无工具态）
-    /// - 马赛克/橡皮：首点选中方框默认 → 再点切换画笔/方框 → 第三点取消
+    /// 工具选择状态机（F4-12 定稿，docs/F4-12 方案 §4.1）：
+    /// - 单击工具 = 激活 + 载入该工具会话内默认参数（颜色/大小互不串味）+ 回调展开二级选项面板
+    /// - 再次点击同一工具 = 取消（面板一并收起）
+    /// - 马赛克/橡皮的矩形⇄画笔改由面板点选（决策#5：三段式循环废除）
     @discardableResult
     func applyToolSelection(_ kind: ToolKind?) -> String? {
         guard let k = kind else {
             guard tool != nil else { return nil }
             tool = nil
-            didCycleSubmode = false
             HUD.show("已取消工具 · 拖动选区可移动位置")
+            onToolActivated?(nil)
             return "deselected"
         }
         if tool == k {
-            if k == .mosaic || k == .eraser, !didCycleSubmode {
-                didCycleSubmode = true
-                if k == .mosaic {
-                    mosaicMode = mosaicMode == .brush ? .rect : .brush
-                    HUD.show(mosaicMode == .brush ? "马赛克·画笔涂抹" : "马赛克·方框遮盖")
-                } else {
-                    eraserMode = eraserMode == .brush ? .rect : .brush
-                    HUD.show(eraserMode == .brush ? "橡皮擦·画笔擦除" : "橡皮擦·框选擦除")
-                }
-                return "submode-toggled"
-            }
             tool = nil
-            didCycleSubmode = false
             HUD.show("已取消\(k.displayName) · 拖动选区可移动位置")
+            onToolActivated?(nil)
             return "deselected"
         }
         tool = k
-        didCycleSubmode = false
-        if k == .mosaic {
-            mosaicMode = .rect
-            HUD.show("马赛克·方框遮盖（再次点击切换画笔）")
-        } else if k == .eraser {
-            eraserMode = .rect
-            HUD.show("橡皮擦·框选擦除（再次点击切换画笔）")
-        } else {
+        let d = toolDefaults[k] ?? ToolDefaults()
+        colorIndex = d.colorIndex
+        strokeWidth = d.width
+        switch k {
+        case .mosaic:
+            HUD.show("已选 马赛克 · \(mosaicMode == .rect ? "方框遮盖" : "画笔涂抹")（面板可切换）")
+        case .eraser:
+            HUD.show("已选 橡皮擦 · \(eraserMode == .rect ? "框选擦除" : "画笔擦除")（面板可切换）")
+        case .arrow:
+            HUD.show(arrowAsLine ? "已选 直线（面板可切回箭头）" : "已选 箭头（面板可切直线）")
+        case .rectangle:
+            HUD.show(rectAsEllipse ? "已选 圆形（面板可切回方框）" : "已选 方框（面板可切圆形）")
+        default:
             HUD.show("已选 \(k.displayName)")
         }
+        onToolActivated?(k)
         return "selected"
     }
 }

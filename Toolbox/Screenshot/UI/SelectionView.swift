@@ -26,8 +26,6 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     /// 当前激活的标注工具。nil = 无工具态（默认）：拖空白移动选区、点元素选中编辑。
     /// （2026-08-24 用户裁定：默认不选任何工具；再次点击同一工具即取消）
     var tool: ToolKind? = nil { didSet { notifyChanged() } }
-    /// 马赛克/橡皮三段式状态：首点选中方框默认 → 再点切模式 → 三点取消
-    var didCycleSubmode = false
     var colorIndex = 0 {
         didSet {
             // F4-9 反馈②：注释编辑中的文字颜色跟色板实时联动
@@ -36,15 +34,39 @@ final class SelectionView: NSView, NSTextFieldDelegate {
                 ed.textColor = c
                 ed.insertionPointColor = c
             }
+            // F4-12：文字编辑器同样跟面板颜色实时联动
+            if let tf = activeTextEditor {
+                tf.textColor = NSColor(cgColor: Palette.cgColor(colorIndex)) ?? tf.textColor
+            }
             notifyChanged()
         }
     }
-    var strokeWidth: CGFloat = 5 { didSet { notifyChanged() } }
+    /// 默认粗细 12（F4-12 决策#9：滑条区间 8–36 的舒适中位，A3 常量）
+    var strokeWidth: CGFloat = 12 { didSet { notifyChanged() } }
 
     enum MosaicMode { case brush, rect }
     var mosaicMode: MosaicMode = .rect      // 默认方框（用户偏好 2026-08-24）
     enum EraseMode { case brush, rect }
     var eraserMode: EraseMode = .rect       // 默认方框（用户偏好 2026-08-24）
+
+    // MARK: - F4-12 每工具会话参数与二级选项面板（docs/F4-12 方案 §4）
+
+    /// 每工具独立默认参数（决策#6/#8：会话内记忆、互不串味，不跨会话持久化）
+    struct ToolDefaults {
+        var colorIndex: Int = 0
+        var width: CGFloat = 12
+    }
+    var toolDefaults: [ToolKind: ToolDefaults] = [:]
+
+    /// 工具形态开关（面板切换，只影响后续新画——方案 §4.4）
+    var arrowAsLine = false       // 箭头面板：true = 直线
+    var rectAsEllipse = false     // 方框面板：true = 圆形
+
+    /// 工具激活/取消回调（协调器据此展开/收起对应二级选项面板；快捷键与工具钮同路汇聚）
+    var onToolActivated: ((ToolKind?) -> Void)?
+
+    /// 滑条调整选中标注的进行中编辑（拖动开始快照 → 松手落一条 Replace = 一次拖动一步撤销）
+    var widthEdit: (index: Int, original: Annotation)?
 
     // MARK: 选区几何手势状态（逻辑在 SelectionGeometry.swift 扩展）
     enum SelHandle { case nw, n, ne, e, se, s, sw, w }
@@ -239,8 +261,18 @@ final class SelectionView: NSView, NSTextFieldDelegate {
             if activeTextEditor != nil { return }
             if activeCalloutEditor != nil { return }   // F4-9：编辑中不响应拖拽手势
             if itemGesture != nil { dragItemGesture(to: normalized(p)); needsDisplay = true; return }
-            guard gestureAnchor != nil else { return }
-            let n = normalized(p)
+            guard let anchor = gestureAnchor else { return }
+            var n = normalized(p)
+            // F4-12 决策#7 ⇧ 约束：箭头/直线锁水平垂直；方框圆形态锁正圆
+            if event.modifierFlags.contains(.shift) {
+                if tool == .arrow {
+                    if abs(n.x - anchor.x) >= abs(n.y - anchor.y) { n.y = anchor.y } else { n.x = anchor.x }
+                } else if tool == .rectangle, rectAsEllipse {
+                    let dx = n.x - anchor.x, dy = n.y - anchor.y
+                    let m = max(abs(dx), abs(dy))
+                    n = CGPoint(x: anchor.x + (dx < 0 ? -m : m), y: anchor.y + (dy < 0 ? -m : m))
+                }
+            }
             gestureCurrent = n
             if tool == .mosaic {
                 if let last = mosaicStroke.last, hypot(n.x - last.x, n.y - last.y) > 0.004 {
@@ -757,7 +789,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     private static func identitySignature(_ items: [Annotation]) -> String {
         items.map { item -> String in
             let tail = item.points.last.map { "\(Int($0.x * 1000)),\(Int($0.y * 1000))" } ?? "-"
-            return "\(item.id.uuidString.prefix(8))|\(item.kind)|\(item.colorIndex)|\(item.width)|\(item.points.count)|\(tail)|\(item.eraserRect ? "R" : "B")|\(item.text ?? "")|\(item.counterValue ?? -1)"
+            return "\(item.id.uuidString.prefix(8))|\(item.kind)|\(item.colorIndex)|\(item.width)|\(item.points.count)|\(tail)|\(item.eraserRect ? "R" : "B")|\(item.text ?? "")|\(item.counterValue ?? -1)|\(item.arrowAsLine ? "L" : "A")|\(item.rectAsEllipse ? "E" : "R")"
         }.joined(separator: ";")
     }
 
@@ -768,7 +800,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         if let idx = selectedIndex, engine.items.indices.contains(idx) {
             let d = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.4 : 1.5)
             let cur = engine.items[idx].width
-            let nv = min(48, max(2, cur - d))
+            let nv = min(36, max(8, cur - d))
             guard abs(nv - cur) > 0.01 else { return }
             engine.mutateItem(at: idx) { $0.width = nv }
             needsDisplay = true
@@ -781,26 +813,11 @@ final class SelectionView: NSView, NSTextFieldDelegate {
             super.scrollWheel(with: event); return
         }
         let d = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.4 : 1.5)
-        let nv = min(48, max(2, strokeWidth - d))
+        let nv = min(36, max(8, strokeWidth - d))
         guard abs(nv - strokeWidth) > 0.01 else { return }
         strokeWidth = nv
-        if tool == .text, let tf = activeTextEditor {
-            let nf = NSFont.systemFont(ofSize: max(12, nv * 3.4), weight: .semibold)
-            tf.font = nf
-            // 框体随文字自适应（顶边锚定；视图坐标 y 向上，顶边=origin.y+height）
-            let fitH = ceil(nf.boundingRectForFont.height) + 10
-            if abs(tf.frame.height - fitH) > 0.5 {
-                var f = tf.frame
-                f.origin.y += f.height - fitH
-                f.size.height = fitH
-                tf.frame = f
-            }
-        }
-        if tool == .callout, let ed = activeCalloutEditor {
-            // F4-9：滚轮缩放注释字号，框体随共享公式重排（所见即所得）
-            ed.font = .systemFont(ofSize: CalloutLayout.fontSize(strokeWidth: nv), weight: .semibold)
-            relayoutCalloutEditor()
-        }
+        if let k = tool { toolDefaults[k] = ToolDefaults(colorIndex: colorIndex, width: nv) }
+        applyStrokeWidthPreview(nv)   // 文字/注释编辑器实时跟字号（F4-12 与面板滑条同路径）
         HUD.show("大小 \(Int(nv))")
         needsDisplay = true
         onStateChanged?()
@@ -810,9 +827,11 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         guard let a = gestureAnchor, let c = gestureCurrent, let t = tool else { return [] }
         switch t {
         case .arrow:
-            return [Annotation(kind: .arrow, points: [a, c], colorIndex: colorIndex, width: strokeWidth)]
+            return [Annotation(kind: .arrow, points: [a, c], colorIndex: colorIndex, width: strokeWidth,
+                               arrowAsLine: arrowAsLine)]
         case .rectangle:
-            return [Annotation(kind: .rectangle, points: [a, c], colorIndex: colorIndex, width: strokeWidth)]
+            return [Annotation(kind: .rectangle, points: [a, c], colorIndex: colorIndex, width: strokeWidth,
+                               rectAsEllipse: rectAsEllipse)]
         case .mosaic:
             if mosaicMode == .rect {
                 return [Annotation(kind: .mosaic, points: [a, c], colorIndex: colorIndex,
@@ -954,6 +973,21 @@ final class SelectionView: NSView, NSTextFieldDelegate {
             return false
         case .rectangle:
             let a = item.points[0], b = item.points[1]
+            if item.rectAsEllipse {
+                // F4-12 椭圆环判定：内外两个相似椭圆夹出边缘带（与矩形 ±rx/±ry 容差同语义）；
+                // 仅边缘可选、内部穿透落笔（与矩形 onEdge && !inBox 同交互）
+                let cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2
+                let rx0 = abs(b.x - a.x) / 2, ry0 = abs(b.y - a.y) / 2
+                guard rx0 > 1e-6, ry0 > 1e-6 else { return false }
+                let rt = max(rx, ry)
+                func sq(_ d: CGFloat, _ radius: CGFloat) -> CGFloat {
+                    let t = d / max(radius, 1e-6)
+                    return t * t
+                }
+                let vOut = sq(point.x - cx, rx0 + rt) + sq(point.y - cy, ry0 + rt)
+                let vIn = sq(point.x - cx, max(rx0 - rt, 1e-6)) + sq(point.y - cy, max(ry0 - rt, 1e-6))
+                return vOut <= 1 && vIn >= 1
+            }
             let onEdge = (abs(point.x-a.x)<rx || abs(point.x-b.x)<rx) &&
                          point.y >= min(a.y,b.y)-ry && point.y <= max(a.y,b.y)+ry ||
                          (abs(point.y-a.y)<ry || abs(point.y-b.y)<ry) &&
@@ -982,10 +1016,12 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         switch t {
         case .arrow where hypot(c.x - a.x, c.y - a.y) > 0.003:
             engine.perform(AddAnnotationCommand(Annotation(kind: .arrow, points: [a, c],
-                                                           colorIndex: colorIndex, width: strokeWidth)))
+                                                           colorIndex: colorIndex, width: strokeWidth,
+                                                           arrowAsLine: arrowAsLine)))
         case .rectangle where abs(c.x - a.x) > 0.003 || abs(c.y - a.y) > 0.003:
             engine.perform(AddAnnotationCommand(Annotation(kind: .rectangle, points: [a, c],
-                                                           colorIndex: colorIndex, width: strokeWidth)))
+                                                           colorIndex: colorIndex, width: strokeWidth,
+                                                           rectAsEllipse: rectAsEllipse)))
         case .mosaic where mosaicMode == .rect &&
                 (abs(c.x - a.x) > 0.003 || abs(c.y - a.y) > 0.003):
             engine.perform(AddAnnotationCommand(Annotation(kind: .mosaic, points: [a, c],
@@ -1022,6 +1058,123 @@ final class SelectionView: NSView, NSTextFieldDelegate {
             selectedIndex = nil
             selectionAutoSelected = false
         }
+    }
+
+    // MARK: - F4-12 二级选项面板 → 视图（作用目标判定见方案 §4.4）
+
+    /// 面板参数作用目标：有同类选中标注 → 调它（index 非 nil）；否则调工具默认。
+    private func panelTarget(for k: ToolKind) -> (colorIndex: Int, width: CGFloat, index: Int?) {
+        if let idx = selectedIndex, engine.items.indices.contains(idx),
+           engine.items[idx].kind == k {
+            return (engine.items[idx].colorIndex, engine.items[idx].width, idx)
+        }
+        let d = toolDefaults[k] ?? ToolDefaults()
+        return (d.colorIndex, d.width, nil)
+    }
+
+    /// 面板展开瞬间的状态快照（ToolbarView 经协调器取用）
+    func panelState(for k: ToolKind) -> ToolPanelState {
+        let t = panelTarget(for: k)
+        return ToolPanelState(colorIndex: t.colorIndex, width: t.width,
+                              arrowLine: arrowAsLine, rectEllipse: rectAsEllipse,
+                              mosaicRect: mosaicMode == .rect, eraserRect: eraserMode == .rect)
+    }
+
+    /// 工具栏 refresh 的显示值：选中同类标注时显示它的值（滚轮调整后面板同步跟随）
+    func panelDisplayValues() -> (colorIndex: Int, width: CGFloat) {
+        guard let k = tool else { return (colorIndex, strokeWidth) }
+        let t = panelTarget(for: k)
+        return (t.colorIndex, t.width)
+    }
+
+    /// 颜色：同类选中 → 改它（Replace 落栈，一步撤销）；否则改该工具默认
+    func panelSetColor(_ idx: Int) {
+        guard let k = tool else { return }
+        if let i = panelTarget(for: k).index {
+            var item = engine.items[i]
+            guard item.colorIndex != idx else { return }
+            item.colorIndex = idx
+            engine.perform(ReplaceAnnotationCommand(old: engine.items[i], new: item))
+            changed()
+        } else {
+            colorIndex = idx
+            toolDefaults[k] = ToolDefaults(colorIndex: idx, width: strokeWidth)
+        }
+        HUD.show("颜色：\(Palette.colors[max(0, min(idx, Palette.colors.count - 1))].name)")
+    }
+
+    /// 大小滑条：live=拖动中实时应用；非 live（松手/键盘）= 应用并落栈。
+    /// 无同类选中时只改工具默认（不进撤销栈）。
+    func panelSetWidth(_ v: CGFloat, live: Bool) {
+        let nv = min(36, max(8, v))
+        guard let k = tool else { return }
+        if let i = panelTarget(for: k).index {
+            if widthEdit == nil { widthEdit = (i, engine.items[i]) }
+            engine.mutateItem(at: i) { $0.width = nv }
+            overlayDirty = true
+            needsDisplay = true
+            if !live { commitWidthEdit() }
+        } else {
+            strokeWidth = nv
+            toolDefaults[k] = ToolDefaults(colorIndex: colorIndex, width: nv)
+            applyStrokeWidthPreview(nv)   // 文字/注释编辑器开着时实时跟字号
+        }
+        HUD.show("大小 \(Int(nv))")
+        onStateChanged?()
+    }
+
+    /// 滑条拖动收尾：有实际变化才落一条 Replace（一次拖动 = 一步撤销）
+    func commitWidthEdit() {
+        guard let e = widthEdit else { return }
+        widthEdit = nil
+        guard engine.items.indices.contains(e.index) else { return }
+        let final = engine.items[e.index]
+        guard final != e.original else { return }
+        engine.mutateItem(at: e.index) { $0 = e.original }
+        engine.perform(ReplaceAnnotationCommand(old: e.original, new: final))
+        changed()
+    }
+
+    /// 工具默认粗细变化时，打开中的文字/注释编辑器实时跟字号（与滚轮同路径，防双份实现漂移）
+    func applyStrokeWidthPreview(_ nv: CGFloat) {
+        if tool == .text, let tf = activeTextEditor {
+            let nf = NSFont.systemFont(ofSize: max(12, nv * 3.4), weight: .semibold)
+            tf.font = nf
+            // 框体随文字自适应（顶边锚定；视图坐标 y 向上，顶边=origin.y+height）
+            let fitH = ceil(nf.boundingRectForFont.height) + 10
+            if abs(tf.frame.height - fitH) > 0.5 {
+                var f = tf.frame
+                f.origin.y += f.height - fitH
+                f.size.height = fitH
+                tf.frame = f
+            }
+        }
+        if tool == .callout, let ed = activeCalloutEditor {
+            ed.font = .systemFont(ofSize: CalloutLayout.fontSize(strokeWidth: nv), weight: .semibold)
+            relayoutCalloutEditor()
+        }
+    }
+
+    /// 形态/模式切换（只影响后续新画；HUD 反馈即文档）
+    func panelSetArrowLine(_ line: Bool) {
+        arrowAsLine = line
+        HUD.show(line ? "直线：拖拽绘制（⇧ 锁水平/垂直）" : "箭头：拖拽绘制指向箭头")
+    }
+    func panelSetRectEllipse(_ ellipse: Bool) {
+        rectAsEllipse = ellipse
+        HUD.show(ellipse ? "圆形：拖拽绘制（⇧ 正圆）" : "方框：拖拽绘制")
+    }
+    func panelSetMosaic(rect: Bool) {
+        mosaicMode = rect ? .rect : .brush
+        overlayDirty = true
+        needsDisplay = true
+        HUD.show(rect ? "马赛克 · 方框遮盖" : "马赛克 · 画笔涂抹")
+        onStateChanged?()
+    }
+    func panelSetEraser(rect: Bool) {
+        eraserMode = rect ? .rect : .brush
+        HUD.show(rect ? "橡皮擦 · 框选擦除" : "橡皮擦 · 画笔擦除")
+        onStateChanged?()
     }
 
     /// internal：SelectionEditor 扩展共用

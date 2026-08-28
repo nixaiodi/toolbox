@@ -166,6 +166,31 @@ enum ToolbarIcons {
         line.line(to: NSPoint(x: box.maxX - 2, y: r.midY))
         stroke(line, width: 1.4)
     }
+
+    // MARK: - F4-12 二级面板形态图标（与主图标同一描边语言）
+
+    /// 直线 ╱：对角直线（箭头的无头形态）
+    static func lineIcon() -> NSImage {
+        draw { r in
+            let p = NSBezierPath()
+            p.move(to: NSPoint(x: r.minX + 0.6, y: r.minY + 0.6))
+            p.line(to: NSPoint(x: r.maxX - 0.6, y: r.maxY - 0.6))
+            stroke(p)
+        }
+    }
+
+    /// 椭圆 ◯：内切椭圆描边（矩形的圆形态）
+    static func ellipseIcon() -> NSImage {
+        draw { r in
+            stroke(NSBezierPath(ovalIn: r.insetBy(dx: 0.6, dy: 0.6)))
+        }
+    }
+
+    /// 箭头形态图标（面板形状段复用主图标）
+    static func arrowIcon() -> NSImage { icon(for: .arrow) }
+
+    /// 方框形态图标（面板形状段复用主图标）
+    static func rectIcon() -> NSImage { icon(for: .rectangle) }
 }
 
 /// 四态图标（工具激活时的子模式态）：统一自绘描边语言（2026-08-26 UI 统一，弃 SF Symbols 混搭）

@@ -14,6 +14,8 @@ final class SessionCoordinator {
     private let captor = ScreenCaptor()
     private var eventMonitor: Any?
     private var globalMouseMonitor: Any?
+    /// 工具栏视图弱引用（F4-12：onToolActivated 展开/收起选项面板、refresh 直达）
+    private weak var toolbarView: ToolbarView?
 
     /// 会话期本地事件监视器：把「鼠标移动→悬停高亮」「Esc→取消」「⌘Z/⇧⌘Z→撤销/重做」
     /// 直接路由到覆盖层，不依赖 key 窗口归属（M3 实测部分环境下覆盖层拿不到 key，导致失效）。
@@ -31,10 +33,11 @@ final class SessionCoordinator {
                 view?.externalHoverUpdate(globalPoint: global)
                 return event
             case .keyDown where event.keyCode == 53:
-                // F4-8：颜色弹层开着时 Esc 先收弹层，会话保留；再按才走取消链
-                if let bar = self.auxPanels.compactMap({ $0.contentView as? ToolbarView }).first,
-                   bar.isColorPopoverShown {
-                    bar.closeColorPopover()
+                // F4-12：选项面板开着时 Esc 先收面板，会话保留；再按才走取消链
+                //（F4-8 色板同纪律的接续，收口统一到 ToolbarView 选项面板）
+                if let bar = self.toolbarView ?? self.auxPanels.compactMap({ $0.contentView as? ToolbarView }).first,
+                   bar.isOptionsPanelShown {
+                    bar.closeOptions()
                 } else {
                     self.activeView?.escRequest()
                 }
@@ -202,16 +205,30 @@ final class SessionCoordinator {
         let barView = ToolbarView(frame: NSRect(origin: .zero, size: toolbarSize))
 
         barView.handlers = ToolbarView.Handlers(
-            // 工具选择状态机在视图侧统一维护（含再次点击取消、马赛克/橡皮三段式）
+            // 工具选择状态机在视图侧统一维护（含再次点击取消；激活后经 onToolActivated 展开面板）
             selectTool: { [weak view] kind in _ = view?.applyToolSelection(kind) },
-            selectColor: { [weak view] index in view?.colorIndex = max(0, min(index, Palette.colors.count - 1)) },
+            selectColor: { [weak view] index in view?.panelSetColor(index) },
+            widthLive: { [weak view] v in view?.panelSetWidth(v, live: true) },
+            widthCommit: { [weak view] in view?.commitWidthEdit() },
+            setArrowLine: { [weak view] b in view?.panelSetArrowLine(b) },
+            setRectEllipse: { [weak view] b in view?.panelSetRectEllipse(b) },
+            setMosaicRect: { [weak view] b in view?.panelSetMosaic(rect: b) },
+            setEraserRect: { [weak view] b in view?.panelSetEraser(rect: b) },
             undo: { [weak view] in view?.undo() },
             redo: { [weak view] in view?.redo() },
             pin: { [weak self] in self?.exportActive(.pin) },
-            save: { [weak self] in self?.exportActive(.file) },
+            download: { [weak self] in self?.downloadActive() },
             copy: { [weak self] in self?.exportActive(.clipboard) },
             cancel: { [weak self] in self?.teardown() }
         )
+        toolbarView = barView
+
+        // F4-12：工具激活/取消的唯一汇聚点（工具钮与快捷键同路）→ 展开/收起二级选项面板
+        view.onToolActivated = { [weak self, weak view] kind in
+            guard let self else { return }
+            guard let kind, let view else { self.toolbarView?.closeOptions(); return }
+            self.toolbarView?.showOptions(for: kind, state: view.panelState(for: kind))
+        }
 
         let panel = ToolbarPanel(contentView: barView)
         let globalSel = Self.globalRect(fromViewRect: viewRect, in: window)
@@ -251,18 +268,24 @@ final class SessionCoordinator {
     }
 
     private func refreshToolbarState() {
-        guard let barView = auxPanels.compactMap({ $0.contentView as? ToolbarView }).first,
+        guard let barView = toolbarView ?? auxPanels.compactMap({ $0.contentView as? ToolbarView }).first,
               let view = activeView else { return }
+        // F4-12：显示值按「作用目标」解析——选中同类标注时显示它的值（滚轮/滑条调整后面板跟随）
+        let disp = view.panelDisplayValues()
         barView.refresh(tool: view.tool,
-                        colorIndex: view.colorIndex,
-                        strokeWidth: view.strokeWidth,
+                        colorIndex: disp.colorIndex,
+                        strokeWidth: disp.width,
                         canUndo: view.engine.canUndo,
-                        canRedo: view.engine.canRedo, mosaicRect: view.mosaicMode == .rect, eraserRect: view.eraserMode == .rect)
+                        canRedo: view.engine.canRedo,
+                        arrowLine: view.arrowAsLine,
+                        rectEllipse: view.rectAsEllipse,
+                        mosaicRect: view.mosaicMode == .rect,
+                        eraserRect: view.eraserMode == .rect)
     }
 
     // MARK: - 导出（Enter=复制 · 💾=保存 · 📌=贴图）+ 历史入库
 
-    enum Destination { case clipboard, file, pin }
+    enum Destination { case clipboard, pin }
 
     /// 贴图快捷键/菜单入口：仅当存在活动会话且已确认选区时生效，
     /// 否则只提示不动作（全局热键随时可能触发，必须幂等安全）。
@@ -309,12 +332,6 @@ final class SessionCoordinator {
                         FSPerf.mark("export,ms=\(Int((CFAbsoluteTime()-Self.perfExportStart)*1000))")
                     }
                     HUD.show("✓ 已复制到剪贴板\(note)", duration: 2.5)
-                case .file:
-                    if let png, let name = Self.saveToFile(png) {
-                        HUD.show("✓ 已保存：\(SaveFolder.displayPath)/\(name)\(note)", duration: 4.0)
-                    } else {
-                        HUD.show("保存失败", duration: 2.5)
-                    }
                 case .pin:
                     self.pinController?.pin(image: final, at: pinRect)
                     HUD.show("📌 已贴图（双击 / ⌘W 关闭，滚轮缩放）")
@@ -328,6 +345,61 @@ final class SessionCoordinator {
                 }
             }
         }
+    }
+
+    /// F4-12「下载」：合成 → 会话收尾 → NSSavePanel 自选保存位置（方案 §6.2 时序隔离）。
+    /// 画面在 teardown 前定格进快照，存储面板浮于正常桌面之上，规避覆盖层层级/焦点问题。
+    func downloadActive() {
+        guard let view = activeView, let snap = view.exportSnapshot() else {
+            teardown(); return
+        }
+        teardown()   // 画面已捕获进 snap，先收会话再弹面板
+
+        Task.detached(priority: .userInitiated) {
+            let mosaic = AnnotationRenderer.pixelated(snap.base)
+            guard let final = AnnotationRenderer.composite(
+                base: snap.base,
+                annotations: snap.annotations,
+                selectionPointWidth: snap.selectionPointWidth,
+                mosaicImage: mosaic)
+            else {
+                await MainActor.run { HUD.show("合成失败，请重试", duration: 2.0) }
+                return
+            }
+            let png = ScreenCaptor.pngData(final)
+            let pixelW = final.width, pixelH = final.height
+            await MainActor.run {
+                Self.presentSavePanel(png: png, pixelWidth: pixelW, pixelHeight: pixelH)
+            }
+        }
+    }
+
+    /// 存储面板：默认名沿用现有时间戳命名惯例；确认写盘并入库，取消无任何副作用（决策#10）
+    private static func presentSavePanel(png: Data?, pixelWidth: Int, pixelHeight: Int) {
+        guard let png else { HUD.show("合成失败，请重试", duration: 2.0); return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = defaultScreenshotName()
+        guard panel.runModal() == .OK, let url = panel.url else {
+            HUD.show("已取消保存", duration: 1.5)
+            return
+        }
+        do {
+            try png.write(to: url)
+            _ = HistoryStore.record(png: png, width: pixelWidth, height: pixelHeight)
+            HUD.show("✓ 已保存：\(url.path)", duration: 4.0)
+        } catch {
+            NSLog("❌ 下载保存失败: \(error)")
+            HUD.show("保存失败", duration: 2.5)
+        }
+    }
+
+    /// 下载默认文件名（与 saveToFile 同一命名惯例）
+    private static func defaultScreenshotName() -> String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyyMMdd-HHmmss"
+        return "工具箱截图-\(fmt.string(from: Date())).png"
     }
 
     /// 从历史记录复制到剪贴板
@@ -460,8 +532,8 @@ final class SessionCoordinator {
         // 此前 removeEventMonitor 为零调用死代码，首次截图后 mouseMoved/keyDown
         // 监听伴随进程终身——违反能耗红线①，见《能耗审计报告》问题 #1。
         removeEventMonitor()
-        // F4-8：先收颜色弹层再关子窗口，避免弹层锚定的视图随窗口销毁（幂等：未弹出时空操作）
-        for panel in auxPanels { (panel.contentView as? ToolbarView)?.closeColorPopover() }
+        // F4-12：先收二级选项面板再关子窗口，避免面板锚定的视图随窗口销毁（幂等：未弹出时空操作）
+        for panel in auxPanels { (panel.contentView as? ToolbarView)?.closeOptions() }
         for panel in auxPanels { panel.close() }      // 先关子窗口（工具栏/编辑器）
         auxPanels.removeAll()
         for panel in panels { panel.orderOut(nil)

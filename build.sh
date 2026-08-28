@@ -74,6 +74,33 @@ else
   echo "error: 截图模块 SelfTest 未全部通过，明细如下：" >&2
   cat "${TMPDIR:-/tmp}/toolbox-selftest-out.txt" >&2
   rm -f "$SCREENSHOT_SELFTEST_BIN"
+
+# ============================================================
+# 截图 UI 交互探针（F4-11/F4-12）：离屏窗口合成鼠标/滚轮事件，
+# 回归「画完即选中+滚轮直调」、每工具参数槽位、滑条一步撤销、
+# 直线/椭圆形态落库与椭圆环命中。UI 层全量源码参与编译。
+# ============================================================
+SCREENSHOT_UI_PROBE_BIN="${TMPDIR:-/tmp}/toolbox-ui-probe"
+UI_SOURCES=()
+while IFS= read -r f; do UI_SOURCES+=("$f"); done < <(find "$SRC_DIR/Screenshot" "$SRC_DIR/Core/ToolboxStorage.swift" "$SRC_DIR/Models/AppSettings.swift" "$SRC_DIR/Utils/Logger.swift" -name "*.swift" -type f ! -name "ScreenshotModule.swift" | sort)
+if swiftc -target "$TARGET" "${UI_SOURCES[@]}" \
+  "$BUILD_DIR/Tests/ScreenshotUIProbe/main.swift" \
+  -o "$SCREENSHOT_UI_PROBE_BIN" 2> "${TMPDIR:-/tmp}/toolbox-uiprobe-err.txt"; then
+  if "$SCREENSHOT_UI_PROBE_BIN" > "${TMPDIR:-/tmp}/toolbox-uiprobe-out.txt" 2>&1; then
+    tail -2 "${TMPDIR:-/tmp}/toolbox-uiprobe-out.txt"
+  else
+    echo "error: 截图 UI 探针未全部通过，明细如下：" >&2
+    cat "${TMPDIR:-/tmp}/toolbox-uiprobe-out.txt" >&2
+    rm -f "$SCREENSHOT_UI_PROBE_BIN"
+    exit 1
+  fi
+else
+  echo "error: 截图 UI 探针编译失败，明细如下：" >&2
+  cat "${TMPDIR:-/tmp}/toolbox-uiprobe-err.txt" >&2
+  rm -f "$SCREENSHOT_UI_PROBE_BIN"
+  exit 1
+fi
+rm -f "$SCREENSHOT_UI_PROBE_BIN"
   exit 1
 fi
 rm -f "$SCREENSHOT_SELFTEST_BIN"

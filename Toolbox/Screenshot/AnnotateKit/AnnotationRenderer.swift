@@ -165,6 +165,16 @@ public enum AnnotationRenderer {
                 // 经典款：圆帽线条 + 实心三角头（用户指定回归此样式）
                 guard item.points.count >= 2 else { break }
                 let from = px(item.points[0]), to = px(item.points[item.points.count - 1])
+                if item.arrowAsLine {
+                    // F4-12 直线形态：无头，全段描边（含多段拆分后的最后一段）
+                    ctx.setStrokeColor(color)
+                    ctx.setLineWidth(lw)
+                    ctx.setLineCap(.round)
+                    ctx.move(to: from)
+                    for i in 1..<item.points.count { ctx.addLine(to: px(item.points[i])) }
+                    ctx.strokePath()
+                    break
+                }
                 // 折线主体（拆分擦除后可能 >2 点）：完整绘制每一段
                 if item.points.count > 2 {
                     ctx.setStrokeColor(color); ctx.setLineWidth(lw); ctx.setLineCap(.round)
@@ -195,7 +205,11 @@ public enum AnnotationRenderer {
                                width: abs(p1.x - p0.x), height: abs(p1.y - p0.y))
                 ctx.setStrokeColor(color)
                 ctx.setLineWidth(lw)
-                ctx.addPath(CGPath(roundedRect: r, cornerWidth: lw * 1.4, cornerHeight: lw * 1.4, transform: nil))
+                if item.rectAsEllipse {
+                    ctx.strokeEllipse(in: r)   // F4-12 圆形态：内切椭圆描边
+                } else {
+                    ctx.addPath(CGPath(roundedRect: r, cornerWidth: lw * 1.4, cornerHeight: lw * 1.4, transform: nil))
+                }
                 ctx.strokePath()
 
             case .text:
