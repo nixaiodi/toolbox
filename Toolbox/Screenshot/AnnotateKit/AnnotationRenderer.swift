@@ -276,20 +276,31 @@ public enum AnnotationRenderer {
                 let anchorRaw = px(item.points[0])
                 let originRaw = px(item.points[1])            // 框视觉左上角（y-up 同名点）
                 let fs = CalloutLayout.fontSize(strokeWidth: item.width) * scale
-                let size: CGSize
-                if let stored = item.calloutBoxSize {
-                    // WYSIWYG：沿用编辑期冻结的实际框尺寸，避免提交后二次重排
-                    size = CGSize(width: stored.width * scale, height: stored.height * scale)
+                // 尺寸自愈（2026-08-29 用户实测三问题根治）：
+                // 宽度=冻结的换行宽度（保留用户看到的换行版式）；高度=按当前字号实时重测——
+                // 字号被滚轮改过而框未跟上、或 TextKit/CT 行高亚像素差致整行被丢弃时，
+                // 框高永远装得下文字（修复文字隐形 / 文字溢出框外）。
+                let dx = originRaw.x - anchorRaw.x, dy = originRaw.y - anchorRaw.y
+                let side: CalloutLayout.Side = abs(dx) >= abs(dy)
+                    ? (dx > 0 ? .right : .left) : (dy > 0 ? .top : .bottom)
+                let storedSize = item.calloutBoxSize.map { CGSize(width: $0.width * scale, height: $0.height * scale) }
+                let width: CGFloat
+                if let storedW = storedSize?.width, storedW > 1 {
+                    width = max(storedW, CalloutLayout.minBoxWidth * scale)
                 } else {
-                    // 兜底（历史数据无冻结尺寸）：按内容重测，方位由框-锚点相对位置推导
-                    let dx = originRaw.x - anchorRaw.x, dy = originRaw.y - anchorRaw.y
-                    let side: CalloutLayout.Side = abs(dx) >= abs(dy)
-                        ? (dx > 0 ? .right : .left) : (dy > 0 ? .top : .bottom)
+                    // 兜底（历史数据无冻结尺寸）：按内容重测
                     let maxW = CalloutLayout.availableWidth(for: side, anchorView: anchorRaw,
                                                             selectionBounds: canvasRect)
-                    size = CalloutLayout.boxSize(text: text, fontSize: fs, maxWidth: maxW)
+                    width = CalloutLayout.boxSize(text: text, fontSize: fs, maxWidth: maxW).width
                 }
-                let box = CGRect(x: originRaw.x, y: originRaw.y - size.height,
+                let size = CGSize(width: width,
+                                  height: CalloutLayout.fitHeight(text: text, fontSize: fs, boxWidth: width))
+                // 位置：朝锚点那条边保持不动（高度变化只向远离锚点方向伸展，红点不脱节）
+                var boxTopY = originRaw.y
+                if side == .top, let oldH = storedSize?.height {
+                    boxTopY = originRaw.y - oldH + size.height   // 底边贴锚（框在锚点上方），向上伸缩
+                }
+                let box = CGRect(x: originRaw.x, y: boxTopY - size.height,
                                  width: size.width, height: size.height)
                 let dark = Palette.cgColor(5).copy(alpha: 0.96) ?? Palette.cgColor(5)
 

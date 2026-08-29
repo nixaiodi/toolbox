@@ -21,9 +21,9 @@ public enum CalloutLayout {
     /// 锚点红点半径：默认即一个小点，随字号微增、封顶约一个句号大小（2026-08-29 用户规格）
     public static func dotRadius(fontSize: CGFloat) -> CGFloat { min(3.5, max(2.2, fontSize * 0.12)) }
 
-    /// 内边距（随字号缩放）
-    public static func hPadding(fontSize: CGFloat) -> CGFloat { max(10, fontSize * 0.55) }
-    public static func vPadding(fontSize: CGFloat) -> CGFloat { max(7, fontSize * 0.38) }
+    /// 内边距（随字号缩放；2026-08-29 收紧——框要贴合文字，只留呼吸距离）
+    public static func hPadding(fontSize: CGFloat) -> CGFloat { max(8, fontSize * 0.38) }
+    public static func vPadding(fontSize: CGFloat) -> CGFloat { max(6, fontSize * 0.26) }
 
     /// 框圆角（固定 10，不随字号跳动）
     public static let boxCornerRadius: CGFloat = 10
@@ -51,7 +51,7 @@ public enum CalloutLayout {
     public static var anchorGap: CGFloat { tailGap + tailProtrude + tailRounding }
 
     /// 气泡最小宽度（空内容也保证可抓取）
-    public static let minBoxWidth: CGFloat = 72
+    public static let minBoxWidth: CGFloat = 64
     /// 气泡与选区边缘的最小距离（延伸区域不能超出截图）
     public static let boundsInset: CGFloat = 6
 
@@ -77,6 +77,18 @@ public enum CalloutLayout {
         let w = min(max(t.width + hPadding(fontSize: fontSize) * 2, min(minBoxWidth, cap)), cap)
         let h = t.height + vPadding(fontSize: fontSize) * 2
         return CGSize(width: w, height: h)
+    }
+
+    /// 高度自愈（2026-08-29 用户实测三问题根治）：
+    /// 给定冻结框宽（保留用户看到的换行版式），按当前字号实时重测文字高度。
+    /// 编辑器(TextKit)与渲染器(Core Text)行高存在亚像素差，CT 判定"一行放不进内框"时会丢弃
+    /// 整行 → 文字隐形；字号被滚轮改过而框高未跟 → 文字溢出框外。此函数保证渲染侧框高
+    /// 永远装得下 CT 排版结果（+1pt 余量吸收两套引擎行高差）。
+    public static func fitHeight(text: String, fontSize: CGFloat, boxWidth: CGFloat) -> CGFloat {
+        let hPad = hPadding(fontSize: fontSize), vPad = vPadding(fontSize: fontSize)
+        let innerW = max(20, boxWidth - hPad * 2)
+        let t = textSize(text: text.isEmpty ? " " : text, fontSize: fontSize, maxWidth: innerW)
+        return t.height + vPad * 2 + 1
     }
 
     // MARK: - 方位与焊接定位（y 向下契约）
