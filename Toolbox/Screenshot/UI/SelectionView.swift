@@ -564,6 +564,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         ed.insertionPointColor = textColor
         ed.isRichText = false
         ed.drawsBackground = false
+        ed.typingAttributes = [.font: ed.font!, .foregroundColor: textColor]   // 键入字形与字号/颜色同源
         ed.wantsLayer = true
         ed.layer?.backgroundColor = NSColor(cgColor: Palette.cgColor(5).copy(alpha: 0.96)!)?.cgColor
         ed.layer?.cornerRadius = CalloutLayout.boxCornerRadius
@@ -596,7 +597,9 @@ final class SelectionView: NSView, NSTextFieldDelegate {
 
     /// 内容自适应（2026-08-29 用户规格）：宽度随单行文字生长，达侧向可用宽度换行转纵向；
     /// 贴锚侧焊死、前缘保持稳定（不跳位），整体钳在选区内（内缩 boundsInset）。
-    /// 编辑期以 TextKit 原生排版为唯一真源，提交时冻结实际尺寸（所见即所得）。
+    /// 框尺寸以 Core Text 测量为唯一真源（与成图渲染同引擎同函数）——TextKit usedRect 在
+    /// 真实键入（IME/typingAttributes 路径）下会虚胖数倍（实测 "111" 被量出整行宽），
+    /// 导致"字小框大"；改 CT 后框永远贴合文字，TextKit 仅负责显示与换行容器。
     private func autoFitCalloutEditor() {
         guard let ed = activeCalloutEditor, let anchorN = pendingCalloutAnchor,
               let sel = confirmedRect else { return }
@@ -607,17 +610,15 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         let hPad = CalloutLayout.hPadding(fontSize: fontSize)
         let vPad = CalloutLayout.vPadding(fontSize: fontSize)
         guard let tc = ed.textContainer, let lm = ed.layoutManager else { return }
-        tc.containerSize = NSSize(width: max(24, maxW - hPad * 2), height: .greatestFiniteMagnitude)
+        // CT 测量 = 与渲染器同一真源
+        let ctSize = CalloutLayout.boxSize(text: ed.string, fontSize: fontSize, maxWidth: maxW)
+        tc.containerSize = NSSize(width: max(24, ctSize.width - hPad * 2), height: .greatestFiniteMagnitude)
         lm.ensureLayout(for: tc)
-        let used = lm.usedRect(for: tc)
-        var w = max(CalloutLayout.minBoxWidth, ceil(used.width) + hPad * 2)
-        w = min(w, max(24, maxW))
-        tc.containerSize = NSSize(width: max(24, w - hPad * 2), height: .greatestFiniteMagnitude)
-        lm.ensureLayout(for: tc)
-        let used2 = lm.usedRect(for: tc)
-        var h = ceil(used2.height) + vPad * 2
+        // 高度取 CT 与 TextKit 较大者（吸收两套引擎行高亚像素差，编辑态文字不被裁）
+        let usedH = lm.usedRect(for: tc).height
+        var h = max(ctSize.height, ceil(usedH) + vPad * 2 + 1)
         h = min(h, max(30, sel.height - CalloutLayout.boundsInset * 2))
-        let size = CGSize(width: w, height: h)
+        let size = CGSize(width: ctSize.width, height: h)
         // 焊接定位（局部 y 向下），前缘保持 → 输入/换行/缩放零跳位
         let localSel = NSRect(x: 0, y: 0, width: sel.width, height: sel.height)
         let anchorLocal = CGPoint(x: anchorV.x - sel.minX, y: sel.height - (anchorV.y - sel.minY))
@@ -1326,6 +1327,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         if tool == .callout, let ed = activeCalloutEditor {
             ed.baseDriveWidth = nv
             ed.font = .systemFont(ofSize: CalloutLayout.fontSize(strokeWidth: nv), weight: .semibold)
+            ed.typingAttributes = [.font: ed.font!, .foregroundColor: ed.textColor ?? .white]
             autoFitCalloutEditor()
         }
     }
