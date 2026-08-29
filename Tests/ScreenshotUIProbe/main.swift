@@ -218,6 +218,9 @@ MainActor.assumeIsolated {
           "提交落库并冻结实际框尺寸")
     check(abs(view.calloutBoxViewRect(view.engine.items.last!).size.height - hBeforeCommit) < 0.01,
           "提交框高=编辑期框高（所见即所得）")
+    check(abs(view.calloutBoxViewRect(view.engine.items.last!).origin.x - edA.frame.origin.x) < 0.01 &&
+          abs(view.calloutBoxViewRect(view.engine.items.last!).origin.y - edA.frame.origin.y) < 0.01,
+          "提交框位=编辑期框位（points[1]=左上角语义，渲染不偏移）")
 
     print("== 气泡+红点=整体：单击原位回填 · 拖动整体移动 ==")
     let idxC = view.engine.items.count - 1

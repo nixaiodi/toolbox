@@ -674,8 +674,12 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         if window?.firstResponder === ed { window?.makeFirstResponder(self) }
         guard committing, let anchor else { return true }
         // WYSIWYG——提交时直接采用编辑器当前 frame（所见即所得，杜绝提交后二次重排）
+        // ⚠ points[1] 契约 = 框【视觉左上角】（归一化 y 向下）。NSRect.origin 是左下角（视图 y 向上），
+        // 必须换算成左上角再归一化——旧版直接存 origin 导致渲染器把框整体画低一个框高
+        // （"提交后跑到下面去/虚线框与气泡对不上"的总根源，2026-08-29 实证修复）。
         let boxSize = ed.frame.size
-        let originN = normalized(ed.frame.origin)
+        let topLeftView = NSPoint(x: ed.frame.origin.x, y: ed.frame.origin.y + ed.frame.height)
+        let originN = normalized(topLeftView)
         if let idx = editIdx, engine.items.indices.contains(idx) {
             if text.isEmpty {
                 engine.perform(RemoveAnnotationCommand(engine.items[idx]))
@@ -728,7 +732,9 @@ final class SelectionView: NSView, NSTextFieldDelegate {
                                                     selectionBounds: confirmedRect ?? bounds)
             size = CalloutLayout.boxSize(text: ann.text ?? " ", fontSize: fontSize, maxWidth: maxW)
         }
-        return NSRect(origin: viewPoint(fromNormalized: ann.points[1]), size: size)
+        // points[1] = 框视觉左上角（归一化 y 向下）；NSRect 需要 origin=左下角（视图 y 向上）
+        let topLeft = viewPoint(fromNormalized: ann.points[1])
+        return NSRect(x: topLeft.x, y: topLeft.y - size.height, width: size.width, height: size.height)
     }
 
     private func calloutBoxSize(_ ann: Annotation) -> CGSize {
@@ -949,9 +955,11 @@ final class SelectionView: NSView, NSTextFieldDelegate {
                                                    lead: leadLocal, selectionBounds: localSel)
         let originView = CGPoint(x: originLocal.x + sel.minX,
                                  y: sel.minY + sel.height - originLocal.y - size.height)
+        // points[1] 契约 = 框视觉左上角（归一化 y 向下）：视图左下 origin + 高度 = 左上
+        let topLeftView = CGPoint(x: originView.x, y: originView.y + size.height)
         var newAnn = item
         newAnn.width = nv
-        newAnn.points = [item.points[0], normalized(originView)]
+        newAnn.points = [item.points[0], normalized(topLeftView)]
         newAnn.calloutBoxSize = size
         engine.mutateItem(at: idx) { $0 = newAnn }
     }
