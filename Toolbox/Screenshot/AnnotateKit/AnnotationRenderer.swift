@@ -268,8 +268,9 @@ public enum AnnotationRenderer {
                 CTLineDraw(line, ctx)
 
             case .callout:
-                // 注释气泡（F4-9；方案②视觉 2026-08-28）：深色圆角框（固定圆角 10）+ 色板色文字
-                // + 短直三角尾 + 缩小锚点色点，整体无投影。框+尾单次填充。
+                // 注释气泡（F4-9；2026-08-29 方案④重做）：深色圆角框（固定圆角 10）+ 色板色文字
+                // + iMessage 迷你圆头尾（固定形状，指向红点）+ 小锚点红点（封顶约句号大小），
+                // 整体无投影。绘制顺序：尾(填充+圆角描边) → 框体(盖住尾基座遮缝) → 文字 → 红点。
                 guard let text = item.text?.isEmpty == false ? item.text : nil,
                       item.points.count >= 2 else { break }
                 let anchorRaw = px(item.points[0])
@@ -277,43 +278,52 @@ public enum AnnotationRenderer {
                 let fs = CalloutLayout.fontSize(strokeWidth: item.width) * scale
                 let size: CGSize
                 if let stored = item.calloutBoxSize {
-                    // 方案 A：提交后沿用编辑期实际框尺寸，避免“提交后按全局宽度重排”引发的二次偏移
+                    // WYSIWYG：沿用编辑期冻结的实际框尺寸，避免提交后二次重排
                     size = CGSize(width: stored.width * scale, height: stored.height * scale)
                 } else {
-                    let maxW = CalloutLayout.maxWidth(selectionWidth: canvasRect.width) * scale
+                    // 兜底（历史数据无冻结尺寸）：按内容重测，方位由框-锚点相对位置推导
+                    let dx = originRaw.x - anchorRaw.x, dy = originRaw.y - anchorRaw.y
+                    let side: CalloutLayout.Side = abs(dx) >= abs(dy)
+                        ? (dx > 0 ? .right : .left) : (dy > 0 ? .top : .bottom)
+                    let maxW = CalloutLayout.availableWidth(for: side, anchorView: anchorRaw,
+                                                            selectionBounds: canvasRect)
                     size = CalloutLayout.boxSize(text: text, fontSize: fs, maxWidth: maxW)
                 }
                 let box = CGRect(x: originRaw.x, y: originRaw.y - size.height,
                                  width: size.width, height: size.height)
                 let dark = Palette.cgColor(5).copy(alpha: 0.96) ?? Palette.cgColor(5)
 
-                // 方案②：气泡整体去投影（gstate 包裹，不污染后续标注的共享阴影）
+                // 气泡整体去投影（gstate 包裹，不污染后续标注的共享阴影）
                 ctx.saveGState()
                 ctx.setShadow(offset: .zero, blur: 0, color: nil)
 
-                // 尾巴几何在 y 向下空间计算（CalloutLayout 契约），再翻回 y 向上建路径
-                func toYDown(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x, y: canvasRect.maxY - p.y) }
-                func toYUp(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x, y: canvasRect.maxY - p.y) }
-                let anchorD = toYDown(anchorRaw)
-                let boxD = CGRect(origin: toYDown(CGPoint(x: box.minX, y: box.maxY)),
-                                  size: box.size)
-                let path = CGMutablePath()
-                path.addRoundedRect(in: box,
+                // 方案④迷你圆头尾（纯相对几何，y-up 像素空间直接算）：
+                // 两条二次贝塞尔 + 同色圆角描边（尖端圆角），底边塞进框内由框体盖住遮缝
+                let attach = CalloutLayout.tailAttach(dot: anchorRaw, boxRect: box)
+                let swoosh = CalloutLayout.tailSwoosh(attach: attach, dot: anchorRaw)
+                let tailPath = CGMutablePath()
+                tailPath.move(to: swoosh.base1)
+                tailPath.addQuadCurve(to: swoosh.tip, control: swoosh.ctrl1)
+                tailPath.addQuadCurve(to: swoosh.base2, control: swoosh.ctrl2)
+                tailPath.closeSubpath()
+                ctx.setFillColor(dark)
+                ctx.addPath(tailPath)
+                ctx.fillPath()
+                ctx.setStrokeColor(dark)
+                ctx.setLineWidth(CalloutLayout.tailRounding * 2 * scale)
+                ctx.setLineJoin(.round)
+                ctx.addPath(tailPath)
+                ctx.strokePath()
+
+                // 框体（后画=盖住尾巴基座，无拼接缝）
+                let body = CGMutablePath()
+                body.addRoundedRect(in: box,
                                     cornerWidth: CalloutLayout.cornerRadius(fontSize: fs),
                                     cornerHeight: CalloutLayout.cornerRadius(fontSize: fs))
-                if let tail = CalloutLayout.tailTriangle(anchorView: anchorD, boxRect: boxD,
-                                                         dotRadius: CalloutLayout.dotRadius * scale,
-                                                         baseHalf: 4.0 * scale) {
-                    path.move(to: toYUp(tail.base1))
-                    path.addLine(to: toYUp(tail.apex))
-                    path.addLine(to: toYUp(tail.base2))
-                    path.closeSubpath()
-                }
-                ctx.setFillColor(dark)
-                ctx.addPath(path)
+                ctx.addPath(body)
                 ctx.fillPath()
 
-                // 多行文字（色板色，F4-9 反馈②；黑回落白）：CTFramesetter 从内框顶部向下排版
+                // 多行文字（色板色，黑回落白）：CTFramesetter 从内框顶部向下排版
                 let font = NSFont.systemFont(ofSize: fs, weight: .semibold)
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: font, .foregroundColor: CalloutLayout.textColor(paletteIndex: item.colorIndex)]
@@ -327,16 +337,17 @@ public enum AnnotationRenderer {
                     framePath, nil)
                 CTFrameDraw(frame, ctx)
 
-                // 锚点色点（色板色 + 白描边，语言与序号圆点一致），最后画=压在尾巴上方
-                let dotR = CalloutLayout.dotRadius * scale
+                // 锚点红点（色板色 + 白描边）：尺寸封顶约句号大小，不随字号狂涨
+                let dotR = CalloutLayout.dotRadius(
+                    fontSize: CalloutLayout.fontSize(strokeWidth: item.width)) * scale
                 ctx.setFillColor(color)
                 ctx.fillEllipse(in: CGRect(x: anchorRaw.x - dotR, y: anchorRaw.y - dotR,
                                            width: dotR * 2, height: dotR * 2))
                 ctx.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.95))
-                ctx.setLineWidth(max(1.5, lw * 0.28))
+                ctx.setLineWidth(max(1.2, lw * 0.24))
                 ctx.strokeEllipse(in: CGRect(x: anchorRaw.x - dotR, y: anchorRaw.y - dotR,
                                              width: dotR * 2, height: dotR * 2))
-                ctx.restoreGState()   // 方案②：恢复共享阴影（gstate 配对）
+                ctx.restoreGState()   // 恢复共享阴影（gstate 配对）
             }
     }
 

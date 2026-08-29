@@ -130,11 +130,10 @@ extension SelectionView {
             guard isRectFamily, ann.points.count >= 2 else { return [] }
             return [.corner(0), .corner(1), .corner(2), .corner(3),
                     .edgeMid(0), .edgeMid(1), .edgeMid(2), .edgeMid(3)]
-        case .eraser, .text, .counter:
+        case .eraser, .text, .counter, .callout:
+            // 注释（2026-08-29）：气泡+红点=一个整体，无独立把手；拖动任一处=整体移动，
+            // 原地单击=回编辑。尾巴方向由放置时智能选边一次定死，不支持单独改指向。
             return []
-        case .callout:
-            // 方案 A：锚点色点可单独拖拽改指向；框体拖动=整体移动（沿用 itemGesture nil）
-            return [.endpoint(0)]
         }
     }
 
@@ -276,7 +275,7 @@ extension SelectionView {
             dash.stroke()
         }
 
-        // 注释（F4-9）：框体虚线框 + 锚点圈（无把手，整体拖动）
+        // 注释（F4-9）：框体虚线框 + 锚点小圈（无把手，整体拖动；圈径随红点实际尺寸）
         if ann.kind == .callout, ann.points.count >= 2 {
             let r = calloutBoxViewRect(ann).insetBy(dx: -3, dy: -3)
             let dash = NSBezierPath(roundedRect: r, xRadius: 5, yRadius: 5)
@@ -285,7 +284,10 @@ extension SelectionView {
             dash.lineWidth = 1
             dash.stroke()
             let c = viewPoint(fromNormalized: ann.points[0])
-            let ring = NSBezierPath(ovalIn: NSRect(x: c.x - 8, y: c.y - 8, width: 16, height: 16))
+            let ringR = CalloutLayout.dotRadius(
+                fontSize: CalloutLayout.fontSize(strokeWidth: ann.width)) + 4
+            let ring = NSBezierPath(ovalIn: NSRect(x: c.x - ringR, y: c.y - ringR,
+                                                   width: ringR * 2, height: ringR * 2))
             accent.setStroke()
             ring.lineWidth = 1
             ring.stroke()

@@ -2,172 +2,189 @@ import Foundation
 import CoreGraphics
 import AppKit
 
-/// 注释气泡（callout）共享几何（F4-9）。
-/// 渲染器（原始像素，y 向上）、行内编辑器与命中测试（视图点，y 向下）三方共用同一套
-/// 尺寸/内边距/定位公式——所见即所得由「同一函数」保证，而非两处实现互相对齐。
+/// 注释气泡（callout）共享几何（F4-9；2026-08-29 方案④小尾巴+内容自适应重做）。
+/// 渲染器（原始像素）、行内编辑器与命中测试共用同一套尺寸/内边距/定位公式——
+/// 所见即所得由「同一函数」保证，而非两处实现互相对齐。
 ///
-/// 数据约定（Annotation）：points[0]=锚点（被注释内容处），points[1]=框视觉左上角
-/// （归一化，y 向下）。尾巴方向不单独存字段：框在锚点右侧=尾朝左，在左侧=尾朝右
-/// （上下方位时取最近边），翻转=把框平移到锚点另一侧，拖动/缩放天然一致。
+/// 数据约定（Annotation）：points[0]=锚点红点，points[1]=框视觉左上角（归一化，y 向下）。
+/// 气泡=内容自适应对象：宽度随单行文字生长，达侧向可用宽度自动换行转纵向生长；
+/// 贴锚点一侧焊死不动，前缘（水平侧=顶边 / 垂直侧=左边）保持稳定不跳，整体钳在选区内。
+/// 尾巴=固定形状的 iMessage 迷你圆头小尾（方案④），只整体转向红点，不随内容变化。
+/// ⚠ 焊接/选边函数按「y 向下」契约运算；尾巴函数为纯相对几何，坐标空间无关。
 public enum CalloutLayout {
+
+    // MARK: - 尺寸基元
 
     /// 字号公式与文字标注同源（width*3.6），保证滚轮缩放行为一致
     public static func fontSize(strokeWidth: CGFloat) -> CGFloat { max(9, strokeWidth * 3.6) }
 
-    /// 框最大宽度（视图点）：选区宽的 45%，超限自动换行
-    public static func maxWidth(selectionWidth: CGFloat) -> CGFloat { max(120, selectionWidth * 0.45) }
+    /// 锚点红点半径：默认即一个小点，随字号微增、封顶约一个句号大小（2026-08-29 用户规格）
+    public static func dotRadius(fontSize: CGFloat) -> CGFloat { min(3.5, max(2.2, fontSize * 0.12)) }
 
     /// 内边距（随字号缩放）
     public static func hPadding(fontSize: CGFloat) -> CGFloat { max(10, fontSize * 0.55) }
     public static func vPadding(fontSize: CGFloat) -> CGFloat { max(7, fontSize * 0.38) }
-    /// 框圆角（方案②：固定 10，不随字号跳动；保留签名兼容既有调用）
+
+    /// 框圆角（固定 10，不随字号跳动）
+    public static let boxCornerRadius: CGFloat = 10
     public static func cornerRadius(fontSize: CGFloat) -> CGFloat { boxCornerRadius }
 
-    /// 框内文字颜色（F4-9 反馈②：跟色板打通；黑色在深框上不可读 → 回落白色）
+    /// 框内文字颜色（跟色板打通；黑色在深框上不可读 → 回落白色）
     public static func textColor(paletteIndex: Int) -> NSColor {
         paletteIndex == 5 ? NSColor.white
             : NSColor(cgColor: Palette.cgColor(paletteIndex)) ?? .white
     }
 
-    /// 尾巴长度（锚点色点外缘 → 框边缘）
-    public static let tailLength: CGFloat = 14
-    /// 锚点色点半径（方案②：缩小弱化）
-    public static let dotRadius: CGFloat = 4
-    /// 框圆角常量（方案②）
-    public static let boxCornerRadius: CGFloat = 10
-    /// 框与锚点色点的总间距（定位用）
-    public static var anchorGap: CGFloat { tailLength + dotRadius * 2 }
+    // MARK: - 方案④ 迷你圆头尾参数（视图点；渲染器按 scale 放大）
 
-    /// 多行文本测量（视图点）：CTFramesetter 按限宽排版，返回排版实际尺寸
+    /// 尾巴底半宽（底宽 10）
+    public static let tailBaseHalf: CGFloat = 5
+    /// 尾巴可见伸出长度（路径尖端超出框边）
+    public static let tailProtrude: CGFloat = 5
+    /// 尖端圆角（渲染用同色圆角描边实现，底边塞进框内遮缝）
+    public static let tailRounding: CGFloat = 1.5
+    /// 尾巴底边塞进框内的深度（被框体盖住，保证无拼接缝）
+    public static let tailBaseTuck: CGFloat = 2
+    /// 红点边缘与尾巴尖端之间的呼吸间隙
+    public static let tailGap: CGFloat = 3
+    /// 锚点间隙：红点中心 → 框边（tailGap + 可见尾长 6.5）
+    public static var anchorGap: CGFloat { tailGap + tailProtrude + tailRounding }
+
+    /// 气泡最小宽度（空内容也保证可抓取）
+    public static let minBoxWidth: CGFloat = 72
+    /// 气泡与选区边缘的最小距离（延伸区域不能超出截图）
+    public static let boundsInset: CGFloat = 6
+
+    // MARK: - 测量（视图点）
+
+    /// 多行文本测量：CTFramesetter 按限宽排版，返回排版实际尺寸
     public static func textSize(text: String, fontSize: CGFloat, maxWidth: CGFloat) -> CGSize {
         let font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
         let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
         let setter = CTFramesetterCreateWithAttributedString(
             NSAttributedString(string: text, attributes: attrs))
-        let limit = CGSize(width: maxWidth, height: .greatestFiniteMagnitude)
+        let limit = CGSize(width: max(24, maxWidth), height: .greatestFiniteMagnitude)
         let fit = CTFramesetterSuggestFrameSizeWithConstraints(
             setter, CFRange(location: 0, length: (text as NSString).length),
             nil, limit, nil)
         return CGSize(width: ceil(fit.width), height: ceil(fit.height))
     }
 
-    /// 框外尺寸（视图点）= 文本 + 内边距
+    /// 框外尺寸 = 文本 + 内边距；宽度钳在 [min(最小宽,可用宽), 可用宽]，高度不限
     public static func boxSize(text: String, fontSize: CGFloat, maxWidth: CGFloat) -> CGSize {
-        let t = textSize(text: text, fontSize: fontSize, maxWidth: maxWidth)
-        return CGSize(width: t.width + hPadding(fontSize: fontSize) * 2,
-                      height: t.height + vPadding(fontSize: fontSize) * 2)
+        let cap = max(24, maxWidth)
+        let t = textSize(text: text.isEmpty ? " " : text, fontSize: fontSize, maxWidth: cap)
+        let w = min(max(t.width + hPadding(fontSize: fontSize) * 2, min(minBoxWidth, cap)), cap)
+        let h = t.height + vPadding(fontSize: fontSize) * 2
+        return CGSize(width: w, height: h)
     }
 
-    /// 气泡方位（方案 A：放置瞬间智能选边一次定死，之后不再自动重算钳位）
+    // MARK: - 方位与焊接定位（y 向下契约）
+
+    /// 气泡方位：right=框在锚点右侧（尾朝左），以此类推
     public enum Side: Equatable, Sendable {
-        case right   // 框在锚点右侧，尾朝左（默认优先）
-        case left    // 框在锚点左侧，尾朝右
-        case top     // 框在锚点上方，尾朝下
-        case bottom  // 框在锚点下方，尾朝上
+        case right, left, top, bottom
     }
 
     /// 放置瞬间智能选边：右优先；右侧空间不足依次尝试左→上→下；全部不足则选剩余空间最大侧。
-    /// side 一旦选定，编辑/输入过程不再自动换边（消除“自己跑位”）。
+    /// side 一旦选定，编辑/输入过程不再自动换边。
     public static func smartSide(anchorView: CGPoint, boxSize: CGSize,
                                  selectionBounds: CGRect) -> Side {
         let minW: CGFloat = 96
         let minH: CGFloat = 52
         let right = selectionBounds.maxX - (anchorView.x + anchorGap) - 3
         let left  = (anchorView.x - anchorGap - 3) - selectionBounds.minX
-        let top    = (anchorView.y - anchorGap - 3) - selectionBounds.minY   // 框在上方所需高度
-        let bottom = selectionBounds.maxY - (anchorView.y + anchorGap) - 3   // 框在下方所需高度
+        let top    = (anchorView.y - anchorGap - 3) - selectionBounds.minY
+        let bottom = selectionBounds.maxY - (anchorView.y + anchorGap) - 3
         if right >= minW { return .right }
         if left  >= minW { return .left }
         if top   >= minH { return .top }
         if bottom >= minH { return .bottom }
-        // 兜底：选剩余空间最大的一侧
         let spaces: [(Side, CGFloat)] = [(.right, right), (.left, left), (.top, top), (.bottom, bottom)]
         return spaces.max(by: { $0.1 < $1.1 })?.0 ?? .right
     }
 
-    /// 侧向可用宽度（视图点）：用于限制框宽→文字换行，而不是把框往反方向钳位。
+    /// 侧向可用宽度：限制框宽 → 文字换行，而不是把框往反方向钳位。
+    /// x 轴语义与坐标空间无关（y 翻转不影响），可直接用于视图/像素空间。
     public static func availableWidth(for side: Side, anchorView: CGPoint,
                                       selectionBounds: CGRect) -> CGFloat {
         switch side {
         case .right:
-            return max(96, selectionBounds.maxX - (anchorView.x + anchorGap) - 3)
+            return max(24, selectionBounds.maxX - (anchorView.x + anchorGap) - boundsInset)
         case .left:
-            return max(96, (anchorView.x - anchorGap - 3) - selectionBounds.minX)
+            return max(24, (anchorView.x - anchorGap - boundsInset) - selectionBounds.minX)
         case .top, .bottom:
-            // 上下方位：框水平居中，可用宽度=两侧到边缘的较小者×2
-            let leftSpace  = anchorView.x - selectionBounds.minX - 3
-            let rightSpace = selectionBounds.maxX - anchorView.x - 3
-            return max(96, min(leftSpace, rightSpace) * 2 - 6)
+            let leftSpace  = anchorView.x - selectionBounds.minX - boundsInset
+            let rightSpace = selectionBounds.maxX - anchorView.x - boundsInset
+            return max(24, min(leftSpace, rightSpace) * 2)
         }
     }
 
-    /// 框定位（视图点，y 向下；方案 A 侧向锁定版）：
-    /// 水平侧（right/left）只钳垂直；垂直侧（top/bottom）只钳水平——生长轴不钳位，
-    /// 宽度由 availableWidth 限制保证仍在选区内，从而不产生“边打字边跑位”。
-    public static func boxOrigin(side: Side, anchorView: CGPoint, boxSize: CGSize,
-                                 selectionBounds: CGRect) -> CGPoint {
-        var x: CGFloat, y: CGFloat
+    /// 焊接定位（y 向下契约）：贴锚侧焊死；前缘 lead（水平侧=顶边 y / 垂直侧=左边 x）
+    /// 保持稳定（越界才钳位），生长轴永远向远离锚点方向伸展 → 输入/换行/缩放零跳位。
+    /// - Parameters:
+    ///   - lead: 前缘坐标（水平侧传框顶 y，垂直侧传框左 x）；首次放置由调用方按居中算出
+    public static func weldOrigin(size: CGSize, side: Side, anchorView: CGPoint,
+                                  lead: CGFloat, selectionBounds: CGRect) -> CGPoint {
+        let b = selectionBounds.insetBy(dx: boundsInset, dy: boundsInset)
+        let clampLead: CGFloat
+        switch side {
+        case .right, .left:
+            clampLead = min(max(lead, b.minY), max(b.minY, b.maxY - size.height))
+        case .top, .bottom:
+            clampLead = min(max(lead, b.minX), max(b.minX, b.maxX - size.width))
+        }
         switch side {
         case .right:
-            x = anchorView.x + anchorGap
-            y = anchorView.y - boxSize.height / 2
-            y = min(max(y, selectionBounds.minY + 3), selectionBounds.maxY - boxSize.height - 3)
+            return CGPoint(x: anchorView.x + anchorGap, y: clampLead)
         case .left:
-            x = anchorView.x - anchorGap - boxSize.width
-            y = anchorView.y - boxSize.height / 2
-            y = min(max(y, selectionBounds.minY + 3), selectionBounds.maxY - boxSize.height - 3)
+            return CGPoint(x: anchorView.x - anchorGap - size.width, y: clampLead)
         case .top:
-            x = anchorView.x - boxSize.width / 2
-            y = anchorView.y - anchorGap - boxSize.height
-            x = min(max(x, selectionBounds.minX + 3), selectionBounds.maxX - boxSize.width - 3)
+            return CGPoint(x: clampLead, y: anchorView.y - anchorGap - size.height)
         case .bottom:
-            x = anchorView.x - boxSize.width / 2
-            y = anchorView.y + anchorGap
-            x = min(max(x, selectionBounds.minX + 3), selectionBounds.maxX - boxSize.width - 3)
+            return CGPoint(x: clampLead, y: anchorView.y + anchorGap)
         }
-        return CGPoint(x: x, y: y)
     }
 
-    /// 旧版左右翻转定位（保留兼容；新代码一律走 side 版，方案 A）
-    public static func boxOrigin(anchorView: CGPoint, boxSize: CGSize,
-                                 flipped: Bool, selectionBounds: CGRect) -> CGPoint {
-        boxOrigin(side: flipped ? .left : .right, anchorView: anchorView,
-                  boxSize: boxSize, selectionBounds: selectionBounds)
+    // MARK: - 方案④ 迷你圆头尾（纯相对几何，坐标空间无关）
+
+    /// 尾巴吸附点：框边上离红点最近的点（沿边避开圆角区）
+    public static func tailAttach(dot: CGPoint, boxRect: CGRect) -> CGPoint {
+        let inset = boxCornerRadius + 2
+        let cx = min(max(dot.x, boxRect.minX + inset), boxRect.maxX - inset)
+        let cy = min(max(dot.y, boxRect.minY + inset), boxRect.maxY - inset)
+        if dot.x < boxRect.minX { return CGPoint(x: boxRect.minX, y: cy) }
+        if dot.x > boxRect.maxX { return CGPoint(x: boxRect.maxX, y: cy) }
+        if dot.y < boxRect.minY { return CGPoint(x: cx, y: boxRect.minY) }
+        if dot.y > boxRect.maxY { return CGPoint(x: cx, y: boxRect.maxY) }
+        // 红点在框内（罕见）：贴最近边
+        let dl = dot.x - boxRect.minX, dr = boxRect.maxX - dot.x
+        let dt = dot.y - boxRect.minY, db = boxRect.maxY - dot.y
+        let m = min(dl, dr, dt, db)
+        if m == dl { return CGPoint(x: boxRect.minX, y: cy) }
+        if m == dr { return CGPoint(x: boxRect.maxX, y: cy) }
+        if m == dt { return CGPoint(x: cx, y: boxRect.minY) }
+        return CGPoint(x: cx, y: boxRect.maxY)
     }
 
-    /// 短直三角尾巴（方案②：替换帆形曲线；视图点，y 向下）。
-    /// 附着框最近边中段，底边短、直线尖角指向锚点色点外缘。
-    /// dotRadius/baseHalf 由调用方传入（渲染器在放大像素空间调用时传 dotRadius*scale、baseHalf*scale）。
-    /// 返回 nil = 锚点在框内（无需尾巴）。
-    public static func tailTriangle(anchorView: CGPoint, boxRect: CGRect,
-                                    dotRadius: CGFloat, baseHalf: CGFloat)
-        -> (base1: CGPoint, apex: CGPoint, base2: CGPoint)? {
-        let a = anchorView
-        let attach: CGPoint
-        if a.x < boxRect.minX {
-            attach = CGPoint(x: boxRect.minX, y: min(max(a.y, boxRect.minY + boxCornerRadius),
-                                                     boxRect.maxY - boxCornerRadius))
-        } else if a.x > boxRect.maxX {
-            attach = CGPoint(x: boxRect.maxX, y: min(max(a.y, boxRect.minY + boxCornerRadius),
-                                                     boxRect.maxY - boxCornerRadius))
-        } else if a.y < boxRect.minY {
-            attach = CGPoint(x: min(max(a.x, boxRect.minX + boxCornerRadius),
-                                    boxRect.maxX - boxCornerRadius), y: boxRect.minY)
-        } else if a.y > boxRect.maxY {
-            attach = CGPoint(x: min(max(a.x, boxRect.minX + boxCornerRadius),
-                                    boxRect.maxX - boxCornerRadius), y: boxRect.maxY)
-        } else {
-            return nil
+    /// 迷你圆头尾控制点：局部 +x 指向红点。
+    /// 返回 (base1, ctrl1, tip, ctrl2, base2)：两条二次贝塞尔构成的固定小尾，
+    /// 底边塞进框内 tailBaseTuck（被框体盖住遮缝），尖端经圆角描边后可见长度 = tailProtrude + tailRounding。
+    public static func tailSwoosh(attach: CGPoint, dot: CGPoint)
+        -> (base1: CGPoint, ctrl1: CGPoint, tip: CGPoint, ctrl2: CGPoint, base2: CGPoint) {
+        var ux = dot.x - attach.x, uy = dot.y - attach.y
+        let len = max(hypot(ux, uy), 0.001)
+        ux /= len; uy /= len
+        let px = -uy, py = ux                       // 沿框边方向
+        func pt(_ along: CGFloat, _ outward: CGFloat) -> CGPoint {
+            CGPoint(x: attach.x + px * along + ux * outward,
+                    y: attach.y + py * along + uy * outward)
         }
-        let dx = a.x - attach.x, dy = a.y - attach.y
-        let len = max(hypot(dx, dy), 0.001)
-        let ux = dx / len, uy = dy / len            // 框 → 锚点单位向量
-        let nx = -uy, ny = ux                        // 垂直方向
-        let base1 = CGPoint(x: attach.x + nx * baseHalf, y: attach.y + ny * baseHalf)
-        let base2 = CGPoint(x: attach.x - nx * baseHalf, y: attach.y - ny * baseHalf)
-        let apexDistance = min(len - dotRadius * 1.2, len * 0.85)
-        guard apexDistance > 2 else { return nil }
-        let apex = CGPoint(x: attach.x + ux * apexDistance, y: attach.y + uy * apexDistance)
-        return (base1, apex, base2)
+        let b1 = pt(-tailBaseHalf, -tailBaseTuck)
+        let c1 = pt(-tailBaseHalf * 0.5, -tailBaseTuck)
+        let tip = pt(0, tailProtrude)
+        let c2 = pt(tailBaseHalf * 0.5, -tailBaseTuck)
+        let b2 = pt(tailBaseHalf, -tailBaseTuck)
+        return (b1, c1, tip, c2, b2)
     }
 }

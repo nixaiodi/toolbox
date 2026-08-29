@@ -175,8 +175,10 @@ MainActor.assumeIsolated {
     _ = view.applyToolSelection(.arrow)                     // 自动提交
     check(view.engine.items.last?.kind == .callout, "右边缘提交为注释")
 
-    print("== 方案②：气泡样式与双模式拉伸 ==")
+    print("== 方案④：⇧回车换行 · 回车提交 · 内容自适应 ==")
     check(CalloutLayout.cornerRadius(fontSize: 40) == 10, "圆角固定 10（不随字号跳动）")
+    check(CalloutLayout.dotRadius(fontSize: 200) == 3.5 && CalloutLayout.dotRadius(fontSize: 9) >= 2.2,
+          "红点半径 [2.2, 3.5] 封顶（约句号大小，不随字号狂涨）")
     // 缩小字号避免拥挤选区内与其他标注重叠，选无遮挡测试点 (150,470)
     clearSelection()
     _ = view.applyToolSelection(.callout)
@@ -184,30 +186,98 @@ MainActor.assumeIsolated {
     view.mouseDown(with: mouse(.leftMouseDown, NSPoint(x: 150, y: 470)))
     view.mouseUp(with: mouse(.leftMouseUp, NSPoint(x: 150, y: 470)))
     guard let edA = view.subviews.compactMap({ $0 as? CalloutEditorView }).first else {
-        check(false, "单行模式编辑器出现（前置）"); exit(1)
+        check(false, "内容自适应编辑器出现（前置）"); exit(1)
     }
-    // 单行模式：宽度随内容横向拉伸
+    // 宽度随内容横向生长
     edA.string = "短"; edA.onTextChange?()
     let w1 = edA.frame.width
     edA.string = "短文字变长了一些"; edA.onTextChange?()
-    let w2 = edA.frame.width
     let hSingle = edA.frame.height
-    check(w2 > w1, "单行模式：宽度随内容横向拉伸（\(Int(w1))→\(Int(w2))）")
-    // 回车 → 上下拉伸：宽度锁定，高度随行数增长
-    let enterKey = NSEvent.keyEvent(with: .keyDown, location: NSPoint(x: 0, y: 0),
-                                    modifierFlags: [], timestamp: 0,
-                                    windowNumber: win.windowNumber, context: nil,
-                                    characters: "\r", charactersIgnoringModifiers: "\r",
-                                    isARepeat: false, keyCode: 36)!
-    edA.keyDown(with: enterKey)
-    check(edA.isMultiline, "回车进入上下拉伸模式")
+    check(edA.frame.width > w1, "宽度随内容横向生长（\(Int(w1))→\(Int(edA.frame.width))）")
+    // ⇧回车 = 换行（编辑器保持打开），续写第二行 → 高度生长
+    let shiftEnter = NSEvent.keyEvent(with: .keyDown, location: NSPoint(x: 0, y: 0),
+                                      modifierFlags: [.shift], timestamp: 0,
+                                      windowNumber: win.windowNumber, context: nil,
+                                      characters: "\r", charactersIgnoringModifiers: "\r",
+                                      isARepeat: false, keyCode: 36)!
+    edA.keyDown(with: shiftEnter)
+    check(edA.string.contains("\n"), "⇧回车=换行（插入换行符，编辑器保持打开）")
     edA.string = "第一行\n第二行内容继续加长一些文字"; edA.onTextChange?()
-    check(edA.frame.width <= (edA.lockedWidth ?? 0) + 2, "多行模式：宽度锁定不再横向增长")
-    check(edA.frame.height > hSingle + 8, "多行模式：高度随行数增长（\(Int(hSingle))→\(Int(edA.frame.height))）")
-    edA.string = "方案②提交"
-    edA.onTextChange?()
-    _ = view.applyToolSelection(.arrow)
-    check(view.engine.items.last?.calloutBoxSize != nil, "提交冻结实际框尺寸")
+    check(edA.frame.height > hSingle + 8, "换行后高度生长（\(Int(hSingle))→\(Int(edA.frame.height))）")
+    // 回车 = 输入完成（提交落库，编辑器关闭）
+    edA.string = "第一行\n方案④提交"; edA.onTextChange?()
+    let hBeforeCommit = edA.frame.height
+    let commitEnter = NSEvent.keyEvent(with: .keyDown, location: NSPoint(x: 0, y: 0),
+                                       modifierFlags: [], timestamp: 0,
+                                       windowNumber: win.windowNumber, context: nil,
+                                       characters: "\r", charactersIgnoringModifiers: "\r",
+                                       isARepeat: false, keyCode: 36)!
+    edA.keyDown(with: commitEnter)
+    check(view.subviews.compactMap({ $0 as? CalloutEditorView }).isEmpty, "回车=输入完成（编辑器关闭）")
+    check(view.engine.items.last?.kind == .callout && view.engine.items.last?.calloutBoxSize != nil,
+          "提交落库并冻结实际框尺寸")
+    check(abs(view.calloutBoxViewRect(view.engine.items.last!).size.height - hBeforeCommit) < 0.01,
+          "提交框高=编辑期框高（所见即所得）")
+
+    print("== 气泡+红点=整体：单击原位回填 · 拖动整体移动 ==")
+    let idxC = view.engine.items.count - 1
+    let committedRect0 = view.calloutBoxViewRect(view.engine.items[idxC])
+    let center0 = NSPoint(x: committedRect0.midX, y: committedRect0.midY)
+    view.mouseDown(with: mouse(.leftMouseDown, center0))
+    view.mouseUp(with: mouse(.leftMouseUp, center0))
+    if let edB = view.subviews.compactMap({ $0 as? CalloutEditorView }).first {
+        check(abs(edB.frame.origin.x - committedRect0.origin.x) < 0.5 &&
+              abs(edB.frame.width - committedRect0.width) < 0.5,
+              "单击气泡=原位回填编辑（框位零跳位）")
+        _ = view.applyToolSelection(.arrow)     // 提交退出编辑
+    } else {
+        check(false, "单击气泡应进入原位编辑")
+    }
+    let idxM = view.engine.items.count - 1
+    let beforeMove = view.engine.items[idxM]
+    let rectM = view.calloutBoxViewRect(beforeMove)
+    let startP = NSPoint(x: rectM.midX, y: rectM.midY)
+    view.mouseDown(with: mouse(.leftMouseDown, startP))
+    view.mouseDragged(with: mouse(.leftMouseDragged, NSPoint(x: startP.x + 40, y: startP.y + 25)))
+    view.mouseUp(with: mouse(.leftMouseUp, NSPoint(x: startP.x + 40, y: startP.y + 25)))
+    let afterMove = view.engine.items[idxM]
+    let ddx = afterMove.points[0].x - beforeMove.points[0].x
+    let ddy = afterMove.points[0].y - beforeMove.points[0].y
+    check(abs((afterMove.points[1].x - beforeMove.points[1].x) - ddx) < 0.001 &&
+          abs((afterMove.points[1].y - beforeMove.points[1].y) - ddy) < 0.001,
+          "拖动=气泡+红点整体平移（两点位移一致）")
+
+    print("== 滚轮调字号 → 气泡自动重排 + 一步撤销 ==")
+    clearSelection()
+    view.selectedIndex = idxM
+    let w0 = view.engine.items[idxM].width
+    let box0 = view.calloutBoxViewRect(view.engine.items[idxM]).size
+    view.scrollWheel(with: scrollEvent(-3))
+    let itemR = view.engine.items[idxM]
+    check(itemR.width > w0 + 0.01, "滚轮调大字号（\(String(format: "%.1f", w0))→\(String(format: "%.1f", itemR.width))）")
+    let box1 = view.calloutBoxViewRect(itemR).size
+    check(box1.width > box0.width && box1.height >= box0.height,
+          "气泡随字号自动重排（\(Int(box0.width))x\(Int(box0.height))→\(Int(box1.width))x\(Int(box1.height))）")
+    view.commitWidthEdit()
+    view.undo()
+    check(abs(view.engine.items[idxM].width - w0) < 0.01, "一次滚动=一步撤销（宽度还原）")
+
+    print("== 编辑态清空文字提交 = 删除注释 ==")
+    let countBeforeClear = view.engine.items.count
+    let rectC = view.calloutBoxViewRect(view.engine.items[idxM])
+    let centerC = NSPoint(x: rectC.midX, y: rectC.midY)
+    view.mouseDown(with: mouse(.leftMouseDown, centerC))
+    view.mouseUp(with: mouse(.leftMouseUp, centerC))
+    if let edC = view.subviews.compactMap({ $0 as? CalloutEditorView }).first {
+        edC.string = ""
+        edC.onTextChange?()
+        _ = view.applyToolSelection(.arrow)
+        check(view.engine.items.count == countBeforeClear - 1, "清空文字提交=删除该注释")
+        view.undo()
+        check(view.engine.items.count == countBeforeClear, "⌘Z 恢复被删注释")
+    } else {
+        check(false, "清空删除测试前置：单击进入编辑失败")
+    }
 
     print("== F4-12：直线/椭圆形态落库与命中 ==")
     clearSelection()

@@ -257,7 +257,7 @@ do {
     }
 }
 
-print("== 注释气泡渲染（F4-9：框/尾/锚点/文字四位一体）==")
+print("== 注释气泡渲染（F4-9；2026-08-29 方案④迷你圆头尾）==")
 do {
     final class CProbe {
         let rep: NSBitmapImageRep
@@ -270,10 +270,6 @@ do {
             guard let c = rep.colorAt(x: x, y: y) else { return false }
             return c.redComponent * 255 > 150 && c.greenComponent * 255 < 120
         }
-        func isWhiteish(x: Int, y: Int) -> Bool {
-            guard let c = rep.colorAt(x: x, y: y) else { return false }
-            return c.redComponent * 255 > 200 && c.greenComponent * 255 > 200
-        }
         func isRedText(x: Int, y: Int) -> Bool {
             guard let c = rep.colorAt(x: x, y: y) else { return false }
             return c.redComponent * 255 > 150 && c.greenComponent * 255 < 120
@@ -281,71 +277,74 @@ do {
         }
     }
 
-    // 与应用同路径：CalloutLayout 定位 → 归一化 → 渲染（scale=1，字号 18px）
+    // 与应用同路径：冻结框尺寸 + 方案④尾巴（scale=1，字号 18px）
     let W = 300, H = 200
     let fs = CalloutLayout.fontSize(strokeWidth: 5)
-    let maxW = CalloutLayout.maxWidth(selectionWidth: CGFloat(W))
-    let boxSize = CalloutLayout.boxSize(text: "AB", fontSize: fs, maxWidth: maxW)
+    let boxSize = CalloutLayout.boxSize(text: "AB", fontSize: fs, maxWidth: 200)
 
-    func renderCallout(anchorRaw: CGPoint, flipped: Bool) -> (CProbe, CGRect, CGPoint)? {
-        let origin = CalloutLayout.boxOrigin(anchorView: anchorRaw, boxSize: boxSize,
-                                             flipped: flipped,
-                                             selectionBounds: CGRect(x: 0, y: 0, width: W, height: H))
+    /// 框位按应用规则布置：水平侧框边 = 锚点 ± anchorGap，垂直居中于锚点
+    func renderCallout(anchorRaw: CGPoint, side: CalloutLayout.Side) -> (CProbe, CGRect, CGPoint)? {
+        let origin: CGPoint
+        switch side {
+        case .right: origin = CGPoint(x: anchorRaw.x + CalloutLayout.anchorGap,
+                                      y: anchorRaw.y + boxSize.height / 2)
+        default:     origin = CGPoint(x: anchorRaw.x - CalloutLayout.anchorGap - boxSize.width,
+                                      y: anchorRaw.y + boxSize.height / 2)
+        }
         let anchorN = CGPoint(x: anchorRaw.x / CGFloat(W), y: anchorRaw.y / CGFloat(H))
         let originN = CGPoint(x: origin.x / CGFloat(W), y: origin.y / CGFloat(H))
         guard let ov = AnnotationRenderer.overlay(
             annotations: [Annotation(kind: .callout, points: [anchorN, originN],
-                                     colorIndex: 0, width: 5, text: "AB")],
+                                     colorIndex: 0, width: 5,
+                                     calloutBoxSize: boxSize, text: "AB")],
             size: CGSize(width: W, height: H), selectionPointWidth: CGFloat(W), mosaicImage: nil)
         else { return nil }
         return (CProbe(ov), CGRect(origin: origin, size: boxSize), anchorRaw)
     }
 
-    // 默认：尾朝左，框在锚点右侧
-    if let (p, box, anchor) = renderCallout(anchorRaw: CGPoint(x: 60, y: 100), flipped: false) {
+    // 默认：框在锚点右侧，迷你尾从框左边缘指向红点
+    if let (p, box, anchor) = renderCallout(anchorRaw: CGPoint(x: 60, y: 100), side: .right) {
         let mid = CGPoint(x: box.midX, y: box.midY)
         check(box.minX > anchor.x && p.isDark(x: Int(mid.x), y: Int(mid.y)), "默认框在锚点右侧且框体深色")
         var red = 0
         for y in Int(box.minY)..<Int(box.maxY) { for x in Int(box.minX)..<Int(box.maxX) where p.isRedText(x: x, y: y) { red += 1 } }
-        check(red > 8, "框内色板色文字像素 \(red) > 8（F4-9 反馈②：文字跟色板）")
-        let tailMidX = (anchor.x + box.minX) / 2
-        check(p.isDark(x: Int(tailMidX), y: 100), "尾巴连接框与锚点（中点深色）")
+        check(red > 8, "框内色板色文字像素 \(red) > 8（文字跟色板）")
+        // 尾巴可见段：框边 → 尖端（tip = 框边向红点方向 tailProtrude）
+        let attach = CalloutLayout.tailAttach(dot: anchor, boxRect: box)
+        let swoosh = CalloutLayout.tailSwoosh(attach: attach, dot: anchor)
+        let tipX = Int((swoosh.tip.x + box.minX) / 2)
+        check(p.isDark(x: tipX, y: Int(attach.y)), "迷你尾从框边指向红点（可见段深色）")
+        check(swoosh.tip.x > anchor.x, "尾巴尖端在红点与框边之间（不越过红点）")
         check(p.isRedDot(x: Int(anchor.x), y: Int(anchor.y)), "锚点为色板色圆点")
     } else { check(false, "注释渲染（默认）生成失败") }
 
-    // 翻转：尾朝右，框在锚点左侧（采样点取尾巴粗段——尖端与色点留有呼吸间隙）
-    if let (p, box, anchor) = renderCallout(anchorRaw: CGPoint(x: 240, y: 100), flipped: true) {
+    // 翻转：框在锚点左侧，尾从框右边缘指向红点
+    if let (p, box, anchor) = renderCallout(anchorRaw: CGPoint(x: 240, y: 100), side: .left) {
         check(box.maxX < anchor.x && p.isDark(x: Int(box.midX), y: Int(box.midY)), "翻转框在锚点左侧")
-        let thick = box.maxX + (anchor.x - box.maxX) * 0.35
-        check(p.isDark(x: Int(thick), y: 100), "翻转尾巴在框右侧（粗段深色）")
+        let attach = CalloutLayout.tailAttach(dot: anchor, boxRect: box)
+        let swoosh = CalloutLayout.tailSwoosh(attach: attach, dot: anchor)
+        let tipX = Int((swoosh.tip.x + box.maxX) / 2)
+        check(p.isDark(x: tipX, y: Int(attach.y)), "翻转尾巴在框右侧（可见段深色）")
+        check(swoosh.tip.x < anchor.x, "翻转尾巴尖端不越过红点")
         check(p.isRedDot(x: Int(anchor.x), y: Int(anchor.y)), "翻转形态锚点色点完好")
     } else { check(false, "注释渲染（翻转）生成失败") }
 
-    // 钳位：锚点贴近选区右下角，框被钳进选区后位于锚点右上 → 尾巴从框左边缘出
-    if let (p, box, anchor) = renderCallout(anchorRaw: CGPoint(x: 150, y: 190), flipped: false) {
-        check(box.minX > anchor.x, "钳位形态：框被钳进选区且仍在锚点右侧")
-        // 尾巴中心线采样：附着点（按圆角钳制）与锚点连线中点 5×5 邻域命中深色即可
-        let attachY = min(max(anchor.y, box.minY + CalloutLayout.boxCornerRadius),
-                          box.maxY - CalloutLayout.boxCornerRadius)
-        let midX = (box.minX + anchor.x) / 2
-        let midY = (attachY + anchor.y) / 2
-        var dark = 0
-        for dy in -2...2 { for dx in -2...2 where p.isDark(x: Int(midX) + dx, y: Int(midY) + dy) { dark += 1 } }
-        check(dark > 0, "钳位形态：尾巴从框最近边指向锚点")
-    } else { check(false, "注释渲染（钳位）生成失败") }
+    // 垂直方位（纯几何）：红点在框正下方 → 吸附底边、尖端指向下方
+    do {
+        let boxRect = CGRect(x: 100, y: 100, width: 50, height: 30)   // y-up：底边 y=100
+        let dot = CGPoint(x: 125, y: 80)
+        let attach = CalloutLayout.tailAttach(dot: dot, boxRect: boxRect)
+        check(abs(attach.x - 125) < 0.01 && abs(attach.y - 100) < 0.01, "垂直分支：吸附点落在框底边")
+        let swoosh = CalloutLayout.tailSwoosh(attach: attach, dot: dot)
+        check(abs(swoosh.base1.y - 102) < 0.01 && abs(swoosh.base2.y - 102) < 0.01,
+              "垂直分支：尾底边塞进框内 2pt（遮缝）")
+        check(swoosh.tip.y < 100 && swoosh.tip.y > dot.y, "垂直分支：尖端指向下方红点")
+    }
 
-    // 垂直分支（纯几何）：锚点在框正下方 → 附着点应落在框底边（y 向下空间语义）
-    if let tail = CalloutLayout.tailTriangle(anchorView: CGPoint(x: 125, y: 160),
-                                             boxRect: CGRect(x: 100, y: 100, width: 50, height: 30),
-                                             dotRadius: 5, baseHalf: 4) {
-        check(abs(tail.base1.y - 130) < 0.01 && abs(tail.base2.y - 130) < 0.01 && tail.apex.y > 130,
-              "垂直分支：尾巴附着框底边、尖端指向下方锚点")
-    } else { check(false, "垂直分支：应产出尾巴三角") }
-    // 锚点在框内 → 无尾巴
-    check(CalloutLayout.tailTriangle(anchorView: CGPoint(x: 125, y: 115),
-                                     boxRect: CGRect(x: 100, y: 100, width: 50, height: 30),
-                                     dotRadius: 5, baseHalf: 4) == nil,
-          "锚点在框内不产出尾巴")
+    // 红点半径封顶（约句号大小）：默认小点、极大字号仍封顶
+    check(CalloutLayout.dotRadius(fontSize: CalloutLayout.fontSize(strokeWidth: 5)) < 3,
+          "默认字号红点为小点（半径 < 3pt）")
+    check(CalloutLayout.dotRadius(fontSize: 999) == 3.5, "红点半径封顶 3.5pt")
 }
 
 print("== HistoryStore 存取 ==")

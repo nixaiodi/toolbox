@@ -74,6 +74,10 @@ else
   echo "error: 截图模块 SelfTest 未全部通过，明细如下：" >&2
   cat "${TMPDIR:-/tmp}/toolbox-selftest-out.txt" >&2
   rm -f "$SCREENSHOT_SELFTEST_BIN"
+  exit 1
+fi
+rm -f "$SCREENSHOT_SELFTEST_BIN"
+
 
 # ============================================================
 # 截图 UI 交互探针（F4-11/F4-12）：离屏窗口合成鼠标/滚轮事件，
@@ -101,9 +105,6 @@ else
   exit 1
 fi
 rm -f "$SCREENSHOT_UI_PROBE_BIN"
-  exit 1
-fi
-rm -f "$SCREENSHOT_SELFTEST_BIN"
 
 # Kill running app (match the executable path precisely, not any command line
 # that merely contains the app name — avoids killing unrelated processes).
