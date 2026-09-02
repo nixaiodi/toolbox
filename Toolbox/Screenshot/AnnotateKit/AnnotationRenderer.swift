@@ -346,7 +346,20 @@ public enum AnnotationRenderer {
                 let frame = CTFramesetterCreateFrame(
                     setter, CFRange(location: 0, length: (text as NSString).length),
                     framePath, nil)
-                CTFrameDraw(frame, ctx)
+                // 兜底保险（2026-08-29 复发根治）：CT 在极端字号/内框高下可能判定"一行放不进去"
+                // 而把整帧丢弃（CTFrameGetLines 为空）→ 黑框有、文字无。此时退化为用 CTLineDraw
+                // 直接画首行，保证文字永不静默消失（行高冗余已由 fitHeight 补足，此为最后防线）。
+                let lines = CTFrameGetLines(frame) as? [CTLine] ?? []
+                if lines.isEmpty {
+                    // CTLineCreateWithAttributedString 返回非可选 CTLine
+                    let line = CTLineCreateWithAttributedString(
+                        NSAttributedString(string: text, attributes: attrs))
+                    let baseline = inner.maxY - font.ascender
+                    ctx.textPosition = CGPoint(x: inner.minX, y: baseline)
+                    CTLineDraw(line, ctx)
+                } else {
+                    CTFrameDraw(frame, ctx)
+                }
 
                 // 锚点红点（色板色 + 白描边）：尺寸封顶约句号大小，不随字号狂涨
                 let dotR = CalloutLayout.dotRadius(

@@ -29,10 +29,14 @@ public enum CalloutLayout {
     public static let boxCornerRadius: CGFloat = 10
     public static func cornerRadius(fontSize: CGFloat) -> CGFloat { boxCornerRadius }
 
-    /// 框内文字颜色（跟色板打通；黑色在深框上不可读 → 回落白色）
+    /// 框内文字颜色（跟色板打通；黑色在深框上不可读 → 回落白色）。
+    /// 越界索引（≥colors.count，本质是被钳到"黑"）同样回落白色，杜绝"黑字黑框"隐形。
     public static func textColor(paletteIndex: Int) -> NSColor {
-        paletteIndex == 5 ? NSColor.white
-            : NSColor(cgColor: Palette.cgColor(paletteIndex)) ?? .white
+        if paletteIndex < 0 || paletteIndex >= Palette.colors.count { return NSColor.white }
+        let c = Palette.colors[paletteIndex].rgb
+        // 深色（与深框相近）→ 白字；亮色 → 色板色
+        if c.0 < 0.35 && c.1 < 0.35 && c.2 < 0.35 { return NSColor.white }
+        return NSColor(cgColor: Palette.cgColor(paletteIndex)) ?? .white
     }
 
     // MARK: - 方案④ 迷你圆头尾参数（视图点；渲染器按 scale 放大）
@@ -88,7 +92,16 @@ public enum CalloutLayout {
         let hPad = hPadding(fontSize: fontSize), vPad = vPadding(fontSize: fontSize)
         let innerW = max(20, boxWidth - hPad * 2)
         let t = textSize(text: text.isEmpty ? " " : text, fontSize: fontSize, maxWidth: innerW)
-        return t.height + vPad * 2 + 1
+        // 高度自愈余量（2026-08-29 修复后在部分 CJK 大字号下仍会复发"框在字无"）：
+        // CTFramesetterSuggestFrameSizeWithConstraints 返回的是字形包围盒高度，而 CTFrameDraw
+        // 判定"一行放不放得进内框"用的是整行行盒（ascender−descender+leading）。两者在 57.6pt
+        // 字号下相差可达 ~7pt；若内框高落在这两条线之间，CT 会把整行全丢（行数 0）→ 文字隐形。
+        // 旧实现只 +1pt 余量不够。改为按行数累加行盒冗余，保证内框高永远清过 CT 的丢弃阈值。
+        let lines = max(1, Int(ceil(t.height / max(1, fontSize))))
+        let lineBox = max(1.02 * fontSize, fontSize + max(fontSize * 0.14, 1))
+        let requiredInner = CGFloat(lines) * lineBox
+        let paddedInner = max(t.height, requiredInner)
+        return paddedInner + vPad * 2 + 1
     }
 
     // MARK: - 方位与焊接定位（y 向下契约）
