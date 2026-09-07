@@ -67,13 +67,15 @@ final class SelectionView: NSView {
     /// 工具激活/取消回调（协调器据此展开/收起对应二级选项面板；快捷键与工具钮同路汇聚）
     var onToolActivated: ((ToolKind?) -> Void)?
 
-    /// 行内编辑器（文字/注释气泡）打开/关闭回调（2026-09-07 用户规格：
-    /// 在截图区域内输入时二级选项面板自动隐藏，不遮挡视线；编辑结束恢复）
+    /// 行内编辑器（文字/注释气泡）打开/关闭 或 拖拽绘制进行中 回调（2026-09-07 用户规格：
+    /// 在截图区域内使用工具时二级选项面板自动隐藏，不遮挡视线；用完/编辑结束恢复）
     var onInlineEditingChanged: ((Bool) -> Void)?
     private var lastInlineEditing = false
-    /// isTextEditing 变化沿边沿触发（去重）；编辑器开/关路径收口调用
+    /// 面板收起判定沿边沿触发（去重）：编辑器开着，或正在拖拽绘制
+    /// （箭头/矩形/马赛克/橡皮擦共用 gestureAnchor/笔画缓冲，其余工具无手势态）
     private func notifyInlineEditing() {
-        let now = isTextEditing
+        let now = isTextEditing || gestureAnchor != nil
+            || !mosaicStroke.isEmpty || !eraserStroke.isEmpty
         guard now != lastInlineEditing else { return }
         lastInlineEditing = now
         onInlineEditingChanged?(now)
@@ -253,6 +255,7 @@ final class SelectionView: NSView {
                 gestureAnchor = n; eraserStroke = [n]
             }
         }
+        notifyInlineEditing()   // 拖拽绘制起手 → 面板自动收起（与行内编辑同路）
         needsDisplay = true
     }
 
@@ -356,6 +359,7 @@ final class SelectionView: NSView {
             itemPressPoint = nil
             finishStrokeIfNeeded()
         }
+        notifyInlineEditing()   // 收笔 → 面板恢复（沿边去重：无手势则零动作）
     }
 
     // MARK: - 键盘（全键盘操作，Flameshot 交互内核）
