@@ -239,6 +239,16 @@ final class SessionCoordinator {
             self.toolbarView?.showOptions(for: kind, state: view.panelState(for: kind))
         }
 
+        // 行内编辑（文字/注释气泡）期间自动收起二级选项面板，编辑结束按当前工具恢复
+        // （2026-09-07 用户规格：面板遮挡截图区域视线；恢复时面板状态以视图为准）
+        view.onInlineEditingChanged = { [weak self, weak view] editing in
+            if editing {
+                self?.toolbarView?.closeOptions()
+            } else if let kind = view?.tool, let view {
+                self?.toolbarView?.showOptions(for: kind, state: view.panelState(for: kind))
+            }
+        }
+
         let panel = ToolbarPanel(contentView: barView)
         let globalSel = Self.globalRect(fromViewRect: viewRect, in: window)
         panel.snapTo(selectionGlobalRect: globalSel,

@@ -4,7 +4,7 @@ import AppKit
 /// Phase 1 selecting —— 拖拽出选区（尺寸提示/把手），松手确认后进入标注阶段；
 /// Phase 2 annotating —— 工具栏接管工具选择，鼠标在选区内绘制标注，Enter 导出。
 /// 渲染纪律：全部由鼠标/键盘事件触发重绘，无任何定时器（铁律①）。
-final class SelectionView: NSView, NSTextFieldDelegate {
+final class SelectionView: NSView {
 
     enum Phase { case selecting, annotating }
 
@@ -36,7 +36,9 @@ final class SelectionView: NSView, NSTextFieldDelegate {
             }
             // F4-12：文字编辑器同样跟面板颜色实时联动
             if let tf = activeTextEditor {
-                tf.textColor = NSColor(cgColor: Palette.cgColor(colorIndex)) ?? tf.textColor
+                let c = NSColor(cgColor: Palette.cgColor(colorIndex)) ?? tf.textColor ?? .white
+                tf.textColor = c
+                tf.insertionPointColor = c
             }
             notifyChanged()
         }
@@ -65,6 +67,18 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     /// 工具激活/取消回调（协调器据此展开/收起对应二级选项面板；快捷键与工具钮同路汇聚）
     var onToolActivated: ((ToolKind?) -> Void)?
 
+    /// 行内编辑器（文字/注释气泡）打开/关闭回调（2026-09-07 用户规格：
+    /// 在截图区域内输入时二级选项面板自动隐藏，不遮挡视线；编辑结束恢复）
+    var onInlineEditingChanged: ((Bool) -> Void)?
+    private var lastInlineEditing = false
+    /// isTextEditing 变化沿边沿触发（去重）；编辑器开/关路径收口调用
+    private func notifyInlineEditing() {
+        let now = isTextEditing
+        guard now != lastInlineEditing else { return }
+        lastInlineEditing = now
+        onInlineEditingChanged?(now)
+    }
+
     /// 滑条调整选中标注的进行中编辑（拖动开始快照 → 松手落一条 Replace = 一次拖动一步撤销）
     var widthEdit: (index: Int, original: Annotation)?
 
@@ -84,8 +98,11 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     var selectionAutoSelected = false
     var mosaicBase: CGImage? { didSet { overlayDirty = true } }
 
-    // 行内文字编辑（嵌在视图内，随窗口同 firstResponder，杜绝焦点丢失）
-    private var activeTextEditor: NSTextField?
+    // 行内文字编辑（2026-09-07 重做）：复用引用标注编辑器本体 CalloutEditorView（单行模式）。
+    // 旧实现 NSTextField 隔着窗口共享 field editor，IME 组字期间通知链路不可靠，
+    // 输入中框体不扩展（用户多轮实测）；NSTextView 自己就是编辑器，didChangeText
+    // 组字中实时到达——文字与引用标注从此共用同一条输入→自适应代码路径。
+    private var activeTextEditor: CalloutEditorView?
 
     // 注释气泡行内编辑（F4-9）：多行 NSTextView，自带深色圆角底=框体所见即所得
     private var activeCalloutEditor: CalloutEditorView?
@@ -165,15 +182,15 @@ final class SelectionView: NSView, NSTextFieldDelegate {
             pressPoint = p
             anchorPoint = p; dragPoint = p
         case .annotating:
-            // 键盘路由加固：任何点击后把焦点收回覆盖层视图（⌘Z/⌫/数字键随时可用）
-            if let win = window, win.firstResponder !== self { win.makeFirstResponder(self) }
             // F4-9 注释编辑期点击分流：框内点击由编辑器自身 mouseDown 处理（空文本=翻转），
-            // 这里兜住锚点色点点击（空文本=翻转）与其余点击（先提交，与文字工具同语义）
+            // 这里兜住锚点色点点击（空文本=翻转）与其余点击（先提交，与文字工具同语义）。
+            // ⚠ 必须先于下方「焦点回收」执行：回收会把 firstResponder 从编辑器夺走，
+            // 翻转后光标丢失、无法直接输入（2026-09-XX 用户报告的翻转丢光标根因）。
             if let ed = activeCalloutEditor {
                 let typed = ed.string.trimmingCharacters(in: .whitespacesAndNewlines)
                 if typed.isEmpty, let anchor = pendingCalloutAnchor,
                    ed.frame.contains(p) || calloutAnchorDotViewRect(anchor).contains(p) {
-                    flipPendingCallout()
+                    flipPendingCallout()   // 内部会把焦点还给编辑器，光标不丢
                     needsDisplay = true
                     return
                 }
@@ -181,6 +198,8 @@ final class SelectionView: NSView, NSTextFieldDelegate {
                 needsDisplay = true
                 return
             }
+            // 键盘路由加固：任何点击后把焦点收回覆盖层视图（⌘Z/⌫/数字键随时可用）
+            if let win = window, win.firstResponder !== self { win.makeFirstResponder(self) }
             if activeTextEditor != nil { finishTextEditor(committing: true); needsDisplay = true; return }
             // ① 边框/角点起手 → 调整截取范围（热区与元素天然错开，优先级最高）
             if selectionResizeMouseDown(at: p) { needsDisplay = true; return }
@@ -434,44 +453,82 @@ final class SelectionView: NSView, NSTextFieldDelegate {
 
     func removeTop() { if engine.removeTop() != nil { changed() } }
 
-    /// 在归一化锚点处弹出内嵌文字输入框（与视图同窗口，焦点天然可靠）
+    /// 在归一化锚点处弹出内嵌文字输入框（2026-09-07 重做：复用引用标注编辑器本体）。
+    /// CalloutEditorView(单行模式)：键入/组字走自身 didChangeText → autoFitTextEditor，
+    /// 与引用标注同一条代码路径，IME 组字中框体实时扩展（field editor 方案的顽疾根治）。
     private func beginInlineTextEditor(at n: CGPoint) {
         finishTextEditor(committing: true)   // 若已有编辑器先提交
+        finishCalloutEditor(committing: true)
         let vp = viewPoint(fromNormalized: n)
         let width = min(280, bounds.width - vp.x - 10)
         guard width > 60 else { return }
-        let tf = NSTextField(string: "")
-        tf.font = .systemFont(ofSize: max(9, strokeWidth * 3.6), weight: .semibold)   // 与渲染公式同源（优化#1 字体统一）
-        tf.textColor = NSColor(cgColor: Palette.cgColor(colorIndex)) ?? .white
-        tf.drawsBackground = false          // 无底框：所见即所得，字号缩放无框体违和
-        tf.isBordered = false
-        tf.focusRingType = .none
-        let frame = NSRect(x: vp.x, y: max(bounds.minY + 6, vp.y - 30),
-                           width: width, height: 28)
-        tf.frame = frame
-        tf.target = self
-        tf.action = #selector(textEditorCommit)
-        tf.delegate = self
-        addSubview(tf)
-        activeTextEditor = tf
-        window?.makeFirstResponder(tf)       // 同一窗口内，必然成功
+        let fontSize = max(9, strokeWidth * 3.6)   // 与渲染公式同源（优化#1 字体统一）
+        let font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+        let textColor = NSColor(cgColor: Palette.cgColor(colorIndex)) ?? .white
+        let ed = CalloutEditorView(frame: NSRect(x: vp.x, y: max(bounds.minY + 6, vp.y - 30),
+                                                 width: width, height: 28))
+        ed.singleLineMode = true             // 文字标注=单行（渲染器按单行 CTLine 绘制）
+        ed.font = font
+        ed.textColor = textColor
+        ed.insertionPointColor = textColor
+        ed.isRichText = false
+        ed.drawsBackground = false           // 无底框：所见即所得，字号缩放无框体违和
+        ed.typingAttributes = [.font: font, .foregroundColor: textColor]
+        ed.textContainerInset = NSSize(width: 2, height: 2)
+        ed.textContainer?.lineFragmentPadding = 0
+        ed.onCommit = { [weak self] in self?.finishTextEditor(committing: true) }
+        ed.onCancel = { [weak self] in self?.finishTextEditor(committing: false) }
+        ed.onTextChange = { [weak self] in self?.autoFitTextEditor() }
+        addSubview(ed)
+        activeTextEditor = ed
+        window?.makeFirstResponder(ed)       // 自己即编辑器，无 field editor 中转
+        autoFitTextEditor()
+        notifyInlineEditing()
     }
 
-    @objc private func textEditorCommit() { finishTextEditor(committing: true) }
+    /// 文字编辑框内容自适应：与引用标注同一套机制——
+    /// 测量 = CalloutLayout.textSize（Core Text，与成图渲染同引擎）；
+    /// 高度 = 行盒公式（同 CalloutLayout.fitHeight）；锚定【左上角】生长
+    /// （与 finishTextEditor 的锚点反解 origin=左上 一致），top 不动 = 锚点不动。
+    private func autoFitTextEditor() {
+        guard let ed = activeTextEditor, let font = ed.font else { return }
+        let live = ed.string                 // NSTextView 自身文本，IME 组字中直接可见
+        let fs = font.pointSize
+        var f = ed.frame
+        // 宽度：CT 单行测量（不限宽）+ 内边距，钳在选区右缘内；空文本保持最小可点击宽度
+        let maxW = max(60, bounds.width - f.minX - 10)
+        let t = CalloutLayout.textSize(text: live.isEmpty ? " " : live,
+                                       fontSize: fs, maxWidth: .greatestFiniteMagnitude)
+        let insetW = ed.textContainerInset.width * 2
+        let newW = min(maxW, max(40, ceil(t.width) + insetW + 4))
+        if abs(newW - f.width) > 0.5 { f.size.width = newW }
+        // 高度：行盒公式（同 fitHeight：行盒冗余盖过 CT 的整行丢弃阈值）+ 内边距
+        let lineBox = max(1.02 * fs, fs + max(fs * 0.14, 1))
+        let insetH = ed.textContainerInset.height * 2
+        let fitH = max(ceil(t.height), ceil(lineBox)) + insetH + 2
+        if abs(fitH - f.height) > 0.5 {
+            f.origin.y += f.height - fitH    // top = origin.y + height 保持不变
+            f.size.height = fitH
+        }
+        ed.frame = f
+        ed.minSize = f.size
+        ed.maxSize = f.size
+    }
 
     /// 结束行内编辑：committing=false 丢弃；提交非空文本生成文字标注
     /// （internal：F4-12 优化#2 切工具自动提交，SelectionTools 扩展跨文件调用）
     func finishTextEditor(committing: Bool) {
-        guard let tf = activeTextEditor else { return }
+        guard let ed = activeTextEditor else { return }
         activeTextEditor = nil
-        let text = committing ? tf.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        notifyInlineEditing()
+        let text = committing ? ed.string.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         // 反解锚点：输入框左上角即锚点（view 坐标 y 向上 → 归一化 y 向下）
-        let origin = tf.frame.origin
+        let origin = ed.frame.origin
         let ref = confirmedRect ?? bounds
         let n = CGPoint(x: (origin.x - ref.minX) / max(ref.width, 1),
-                        y: 1 - ((origin.y + tf.frame.height) - ref.minY) / max(ref.height, 1))
-        tf.removeFromSuperview()
-        if window?.firstResponder is NSText {
+                        y: 1 - ((origin.y + ed.frame.height) - ref.minY) / max(ref.height, 1))
+        ed.removeFromSuperview()
+        if window?.firstResponder === ed {
             window?.makeFirstResponder(self)   // 归还键盘给覆盖层（快捷键 1-5 立即可用）
         }
         guard committing, !text.isEmpty else { return }
@@ -592,6 +649,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         activeCalloutEditor = ed
         autoFitCalloutEditor()   // 回填时按当前文字/字号重测（内容未变则零位移）
         window?.makeFirstResponder(ed)
+        notifyInlineEditing()
         needsDisplay = true
     }
 
@@ -614,9 +672,14 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         let ctSize = CalloutLayout.boxSize(text: ed.string, fontSize: fontSize, maxWidth: maxW)
         tc.containerSize = NSSize(width: max(24, ctSize.width - hPad * 2), height: .greatestFiniteMagnitude)
         lm.ensureLayout(for: tc)
-        // 高度取 CT 与 TextKit 较大者（吸收两套引擎行高亚像素差，编辑态文字不被裁）
+        // 高度取 CT 与 TextKit 较大者（吸收两套引擎行高亚像素差，编辑态文字不被裁），
+        // ⚠ 但 TextKit usedRect 在真实键入/IME 路径会虚胖数倍（同头注释的宽度侧问题），
+        // 旧实现无钳制 → 输入一个"1"框被拉到选区半高（2026-09-07 用户报告）。
+        // 钳制：最多容一个行盒冗余（行盒公式与 CalloutLayout.fitHeight 同式），
+        // 超出部分不信任——CT 测量才是唯一真源。
         let usedH = lm.usedRect(for: tc).height
-        var h = max(ctSize.height, ceil(usedH) + vPad * 2 + 1)
+        let lineBox = max(1.02 * fontSize, fontSize + max(fontSize * 0.14, 1))
+        var h = max(ctSize.height, min(ceil(usedH) + vPad * 2 + 1, ctSize.height + lineBox))
         h = min(h, max(30, sel.height - CalloutLayout.boundsInset * 2))
         let size = CGSize(width: ctSize.width, height: h)
         // 焊接定位（局部 y 向下），前缘保持 → 输入/换行/缩放零跳位
@@ -648,6 +711,12 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         case .bottom:   pendingCalloutSide = .top
         }
         autoFitCalloutEditor()
+        // 翻转后光标不丢（用户规格）：立即把焦点还给编辑器并保持插入点，
+        // 翻转后可直接键入，无需再点一次（「再点=再翻转」的恶性循环由此斩断）。
+        if let ed = activeCalloutEditor {
+            window?.makeFirstResponder(ed)
+            ed.setSelectedRange(NSRange(location: (ed.string as NSString).length, length: 0))
+        }
         switch pendingCalloutSide {
         case .right:  HUD.show("尾巴朝左")
         case .left:   HUD.show("尾巴朝右")
@@ -664,6 +733,7 @@ final class SelectionView: NSView, NSTextFieldDelegate {
     func finishCalloutEditor(committing: Bool, announceSelection: Bool = true) -> Bool {
         guard let ed = activeCalloutEditor else { return false }
         activeCalloutEditor = nil
+        notifyInlineEditing()
         let text = ed.string.trimmingCharacters(in: .whitespacesAndNewlines)
         let anchor = pendingCalloutAnchor
         let editIdx = editingCalloutIndex
@@ -1094,6 +1164,13 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         engine.perform(AddAnnotationCommand(Annotation(kind: .eraser, points: pts,
                                                        colorIndex: 0, width: strokeWidth,
                                                        eraserRect: isRect)))
+        // 擦除即失效（2026-09-03）：若当前选中的元素被本笔擦到，立即取消选中
+        // （虚线框随之消失）；撤销本笔后元素自动恢复可选（判定为纯函数，无状态残留）。
+        if let i = selectedIndex, engine.items.indices.contains(i), isErasedByLaterStroke(i) {
+            selectedIndex = nil
+            selectionAutoSelected = false
+            HUD.show("已擦除：被擦到的标注不再可选中（⌘Z 可撤销擦除）")
+        }
         changed()
     }
 
@@ -1222,11 +1299,14 @@ final class SelectionView: NSView, NSTextFieldDelegate {
         return false
     }
 
-    /// 撤销/重做后清理越界选中（被删项下标失效则清，防残留幽灵虚线框）
+    /// 撤销/重做后清理越界选中（被删项下标失效则清，防残留幽灵虚线框）；
+    /// 擦除即失效（2026-09-03）：选中项被（重做回来的）橡皮擦擦到时同样取消选中
     func clearSelectionIfInvalidated() {
-        if let i = selectedIndex, !engine.items.indices.contains(i) {
-            selectedIndex = nil
-            selectionAutoSelected = false
+        if let i = selectedIndex {
+            if !engine.items.indices.contains(i) || isErasedByLaterStroke(i) {
+                selectedIndex = nil
+                selectionAutoSelected = false
+            }
         }
     }
 
@@ -1312,17 +1392,11 @@ final class SelectionView: NSView, NSTextFieldDelegate {
 
     /// 工具默认粗细变化时，打开中的文字/注释编辑器实时跟字号（与滚轮同路径，防双份实现漂移）
     func applyStrokeWidthPreview(_ nv: CGFloat) {
-        if tool == .text, let tf = activeTextEditor {
+        if tool == .text, let ed = activeTextEditor {
             let nf = NSFont.systemFont(ofSize: max(9, nv * 3.6), weight: .semibold)   // 与渲染公式同源
-            tf.font = nf
-            // 框体随文字自适应（顶边锚定；视图坐标 y 向上，顶边=origin.y+height）
-            let fitH = ceil(nf.boundingRectForFont.height) + 10
-            if abs(tf.frame.height - fitH) > 0.5 {
-                var f = tf.frame
-                f.origin.y += f.height - fitH
-                f.size.height = fitH
-                tf.frame = f
-            }
+            ed.font = nf
+            ed.typingAttributes = [.font: nf, .foregroundColor: ed.textColor ?? .white]
+            autoFitTextEditor()   // 字号变了：宽度/高度一并自适应（top 锚定，与框体生长同路）
         }
         if tool == .callout, let ed = activeCalloutEditor {
             ed.baseDriveWidth = nv
@@ -1363,16 +1437,6 @@ final class SelectionView: NSView, NSTextFieldDelegate {
 
     private func notifyChanged() { onStateChanged?() }
 
-    /// 输入框内按 Esc：丢弃文字（不结束会话）
-    public func control(_ control: NSControl, textView: NSTextView,
-                        doCommandBy commandSelector: Selector) -> Bool {
-        if commandSelector == #selector(NSResponder.cancelOperation(_:)),
-           control === activeTextEditor {
-            finishTextEditor(committing: false)
-            return true
-        }
-        return false
-    }
 }
 
 /// 注释气泡行内编辑器（F4-9；2026-08-29 重做）：多行 NSTextView，
@@ -1385,6 +1449,9 @@ final class CalloutEditorView: NSTextView {
     var onCancel: (() -> Void)?
     var onTextChange: (() -> Void)?
     var onEmptyBoxClick: (() -> Void)?
+    /// 单行模式（文字标注复用本编辑器，2026-09-07）：⇧回车不换行而是提交；
+    /// 粘贴/输入带换行时自动剥掉（渲染器按单行 CTLine 绘制，文字标注不允许多行）
+    var singleLineMode = false
     /// 字号驱动线宽（编辑中随滑条/滚轮联动；提交时写回 Annotation.width）
     var baseDriveWidth: CGFloat = 5
 
@@ -1392,10 +1459,10 @@ final class CalloutEditorView: NSTextView {
         if hasMarkedText() { super.keyDown(with: event); return }   // IME 组字中不劫持
         switch event.keyCode {
         case 36, 76:
-            if event.modifierFlags.contains(.shift) {
-                insertNewlineIgnoringFieldEditor(nil)               // ⇧回车 = 换行
+            if event.modifierFlags.contains(.shift), !singleLineMode {
+                insertNewlineIgnoringFieldEditor(nil)               // ⇧回车 = 换行（多行气泡）
             } else {
-                onCommit?()                                         // 回车/⌘回车 = 输入完成
+                onCommit?()                                         // 回车/⌘回车 = 输入完成（单行模式 ⇧回车同提交）
             }
         case 53: onCancel?()          // Esc
         default: super.keyDown(with: event)
@@ -1403,15 +1470,26 @@ final class CalloutEditorView: NSTextView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        if string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            onEmptyBoxClick?()        // 未输入任何信息：点框体 = 翻转尾巴方向
+        // 空文本点击的宿主钩子（引用标注=翻转尾巴）仅在宿主注册时接管；
+        // 文字标注无钩子 → 走原生光标定位，空框内点击也能放置插入点
+        if string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let handler = onEmptyBoxClick {
+            handler()                 // 未输入任何信息：点框体 = 翻转尾巴方向
             return
         }
-        super.mouseDown(with: event)  // 已有文字：正常光标定位/选择
+        super.mouseDown(with: event)  // 已有文字/无钩子：正常光标定位/选择
     }
 
     override func didChangeText() {
         super.didChangeText()
+        if singleLineMode {
+            let s = string
+            if s.contains("\n") || s.contains("\r") {
+                let cleaned = s.components(separatedBy: CharacterSet.newlines).joined()
+                string = cleaned   // 再触发一次 didChangeText（cleaned 无换行即止）
+                setSelectedRange(NSRange(location: (cleaned as NSString).length, length: 0))
+            }
+        }
         onTextChange?()
     }
 }
