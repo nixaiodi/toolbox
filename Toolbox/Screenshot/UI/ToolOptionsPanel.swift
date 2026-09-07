@@ -8,7 +8,7 @@ import AppKit
 /// 面板状态快照（ToolbarView.refresh 从 SelectionView 取值后回刷同步）
 struct ToolPanelState {
     var colorIndex: Int = 0
-    var width: CGFloat = 8
+    var width: CGFloat = 2
     var arrowLine: Bool = false
     var rectEllipse: Bool = false
     var mosaicRect: Bool = true
@@ -105,6 +105,7 @@ final class ToolOptionsContentView: NSView {
             row.onSelect = { [weak self] i in self?.setMosaicRect(i == 0) }
             shapeRow = row
             stack.addArrangedSubview(row)
+            addSlider(to: stack, state: state)   // 画笔粗细与标注工具同控制器（2026-09-07 用户规格）
         case .eraser:
             let row = ShapeSegmentRow(
                 options: [(toolIcon(.eraser, rect: true), "框选擦除：拖拽框选还原原图"),
@@ -114,6 +115,7 @@ final class ToolOptionsContentView: NSView {
             row.onSelect = { [weak self] i in self?.setEraserRect(i == 0) }
             shapeRow = row
             stack.addArrangedSubview(row)
+            addSlider(to: stack, state: state)   // 画笔粗细与标注工具同控制器（2026-09-07 用户规格）
         }
 
         NSLayoutConstraint.activate([
@@ -132,7 +134,11 @@ final class ToolOptionsContentView: NSView {
         colors.selectColor = { [weak self] i in self?.selectColor(i) }
         colorRow = colors
         stack.addArrangedSubview(colors)
+        addSlider(to: stack, state: state)
+    }
 
+    /// 纯大小滑条行（马赛克/橡皮擦画笔专用：不吃颜色，只调粗细）
+    private func addSlider(to stack: NSStackView, state: ToolPanelState) {
         let slider = SliderRow(value: state.width)
         slider.onLive = { [weak self] v in self?.widthLive(v) }
         slider.onCommit = { [weak self] in self?.widthCommit() }

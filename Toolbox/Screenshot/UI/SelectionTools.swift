@@ -40,9 +40,8 @@ extension SelectionView {
             return "deselected"
         }
         tool = k
-        let d = toolDefaults[k] ?? ToolDefaults()
-        colorIndex = d.colorIndex
-        strokeWidth = d.width
+        colorIndex = toolDefaults[k]?.colorIndex ?? 0   // 颜色仍按工具槽位记忆；
+        // 粗细不恢复（2026-09-07 用户裁定）：会话级全局粗细跨工具统一，切换不串值
         switch k {
         case .mosaic:
             HUD.show("已选 马赛克 · \(mosaicMode == .rect ? "方框遮盖" : "画笔涂抹")（面板可切换）")

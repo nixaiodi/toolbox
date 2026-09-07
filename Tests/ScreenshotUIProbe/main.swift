@@ -71,17 +71,56 @@ MainActor.assumeIsolated {
         check(abs(view.engine.items[idx].width - before) > 0.01, "数字：滚轮调整生效")
     }
 
-    print("== F4-12：每工具参数槽位（互不串味） ==")
+    print("== F4-12 修订：会话级全局粗细 + 颜色槽位（2026-09-07 用户规格） ==")
     clearSelection()
     _ = view.applyToolSelection(.arrow)
-    view.panelSetWidth(20, live: false)                    // 无选中 → 写入箭头默认
-    check(view.toolDefaults[.arrow]?.width == 20, "箭头默认宽度写入槽位(20)")
+    view.panelSetWidth(20, live: false)                    // 无选中 → 写全局粗细
+    check(view.strokeWidth == 20, "无选中调整 → 会话全局粗细生效(20)")
     _ = view.applyToolSelection(.text)
-    check(view.strokeWidth == 8, "切换文字载入自身默认(8)")
+    check(view.strokeWidth == 20, "切换文字保持全局粗细(20，不再每工具分槽)")
     _ = view.applyToolSelection(.arrow)
-    check(view.strokeWidth == 20, "切回箭头恢复槽位(20)")
+    check(view.strokeWidth == 20, "切回箭头保持全局粗细(20)")
     view.panelSetColor(2)
-    check(view.colorIndex == 2 && view.toolDefaults[.arrow]?.colorIndex == 2, "面板颜色写入槽位")
+    check(view.colorIndex == 2 && view.toolDefaults[.arrow]?.colorIndex == 2, "面板颜色仍按工具槽位记忆")
+    view.strokeWidth = 2   // 会话级粗细复位（默认值），防几何泄漏影响后续用例测试点
+
+    print("== 2026-09-07：画笔模式接入统一大小控制器 ==")
+    // 状态自愈前置：本段结束后把工具/模式/粗细全部还原，防污染后续用例前置
+    // （applyToolSelection 是 toggle 语义：同工具再点=取消，跨段复用必须显式归位）
+    clearSelection()
+    _ = view.applyToolSelection(nil)
+    let savedWidth = view.strokeWidth, savedColor = view.colorIndex
+    let savedMosaicRect = view.mosaicMode == .rect, savedEraserRect = view.eraserMode == .rect
+    _ = view.applyToolSelection(.mosaic)
+    view.panelSetWidth(12, live: false)
+    check(view.strokeWidth == 12, "马赛克面板滑条 → 会话全局粗细(12)")
+    view.panelSetMosaic(rect: false)                       // 切画笔模式
+    view.mouseDown(with: mouse(.leftMouseDown, NSPoint(x: 250, y: 430)))
+    view.mouseDragged(with: mouse(.leftMouseDragged, NSPoint(x: 300, y: 445)))
+    view.mouseUp(with: mouse(.leftMouseUp, NSPoint(x: 350, y: 460)))
+    let mosaicBrush = view.engine.items.last
+    check(mosaicBrush?.kind == .mosaic && mosaicBrush?.mosaicRect == false
+          && abs((mosaicBrush?.width ?? 0) - 12) < 0.01, "画笔马赛克按全局粗细落库(12)")
+    _ = view.applyToolSelection(.eraser)
+    view.panelSetWidth(6, live: false)
+    check(view.strokeWidth == 6, "橡皮擦面板滑条 → 会话全局粗细(6)")
+    view.panelSetEraser(rect: false)
+    let eraserCountBefore = view.engine.items.count
+    view.mouseDown(with: mouse(.leftMouseDown, NSPoint(x: 250, y: 430)))
+    view.mouseDragged(with: mouse(.leftMouseDragged, NSPoint(x: 290, y: 440)))
+    view.mouseUp(with: mouse(.leftMouseUp, NSPoint(x: 330, y: 450)))
+    check(view.engine.items.count > eraserCountBefore, "画笔橡皮擦笔画落库")
+    if view.engine.items.count > eraserCountBefore {
+        let er = view.engine.items[eraserCountBefore]
+        check(er.kind == .eraser && er.eraserRect == false
+              && abs(er.width - 6) < 0.01, "画笔橡皮擦按全局粗细落库(6)")
+    }
+    view.undo(); view.undo()   // 清理本段两条笔画，防影响后续用例计数
+    view.panelSetMosaic(rect: savedMosaicRect)   // 形态模式还原（本段切过画笔）
+    view.panelSetEraser(rect: savedEraserRect)
+    view.strokeWidth = savedWidth                // 粗细还原（会话级全局，后续用例基准）
+    view.panelSetColor(savedColor)               // 颜色还原
+    _ = view.applyToolSelection(.arrow)   // 滑条用例假设 tool=.arrow（保持原用例前置）
 
     print("== F4-12：滑条目标=选中标注（一步撤销） ==")
     view.mouseDown(with: mouse(.leftMouseDown, NSPoint(x: 380, y: 380)))
@@ -122,6 +161,7 @@ MainActor.assumeIsolated {
     check(view.engine.items.last?.kind == .callout, "落库元素为注释")
 
     print("== 方案A：引用标注智能选边与输入锁位 ==")
+    view.strokeWidth = 2   // 段边界复位全局粗细：气泡尺寸回到默认几何，测试点不碰撞
     // ① 右侧方位（(150,400)：右侧空间充足）→ 左边缘(local origin.x)应锁定，输入增长左右不跑
     clearSelection()
     _ = view.applyToolSelection(.callout)
@@ -176,6 +216,7 @@ MainActor.assumeIsolated {
     check(view.engine.items.last?.kind == .callout, "右边缘提交为注释")
 
     print("== 方案④：⇧回车换行 · 回车提交 · 内容自适应 ==")
+    view.strokeWidth = 2   // 段边界复位（同上）
     check(CalloutLayout.cornerRadius(fontSize: 40) == 10, "圆角固定 10（不随字号跳动）")
     check(CalloutLayout.dotRadius(fontSize: 200) == 3.5 && CalloutLayout.dotRadius(fontSize: 9) >= 2.2,
           "红点半径 [2.2, 3.5] 封顶（约句号大小，不随字号狂涨）")
@@ -283,6 +324,7 @@ MainActor.assumeIsolated {
     }
 
     print("== F4-12：直线/椭圆形态落库与命中 ==")
+    view.strokeWidth = 2   // 段边界复位（同上）
     clearSelection()
     view.panelSetArrowLine(true)
     _ = view.applyToolSelection(nil)
@@ -313,6 +355,38 @@ MainActor.assumeIsolated {
     } else {
         check(false, "椭圆元素存在（前置）")
     }
+
+    print("== 擦除即失效：被橡皮擦擦到的元素不可再选中 ==")
+    clearSelection()
+    _ = view.applyToolSelection(.arrow)
+    view.mouseDown(with: mouse(.leftMouseDown, NSPoint(x: 430, y: 455)))
+    view.mouseDragged(with: mouse(.leftMouseDragged, NSPoint(x: 560, y: 455)))
+    view.mouseUp(with: mouse(.leftMouseUp, NSPoint(x: 560, y: 455)))
+    guard let arrowIdx = view.selectedIndex, view.engine.items.indices.contains(arrowIdx) else {
+        check(false, "擦除失效前置：测试箭头画好并自动选中")
+        print(failures == 0 ? "\n✅ UIProbe 全部通过" : "\n❌ UIProbe 失败 \(failures) 项")
+        exit(1)
+    }
+    clearSelection()
+    _ = view.applyToolSelection(.eraser)                 // 默认框选模式
+    view.mouseDown(with: mouse(.leftMouseDown, NSPoint(x: 470, y: 440)))
+    view.mouseDragged(with: mouse(.leftMouseDragged, NSPoint(x: 510, y: 470)))
+    view.mouseUp(with: mouse(.leftMouseUp, NSPoint(x: 510, y: 470)))
+    check(view.selectedIndex == nil, "擦到已选中元素 → 选中立即取消")
+    check(view.isErasedByLaterStroke(arrowIdx), "擦除判定：箭头被后续橡皮擦擦到")
+
+    clearSelection()
+    _ = view.applyToolSelection(.arrow)
+    view.mouseDown(with: mouse(.leftMouseDown, NSPoint(x: 490, y: 455)))
+    view.mouseUp(with: mouse(.leftMouseUp, NSPoint(x: 490, y: 455)))
+    check(view.selectedIndex == nil, "点击被擦元素不再选中（修复前此处会命中）")
+
+    view.undo()
+    check(!view.isErasedByLaterStroke(arrowIdx), "⌘Z 撤销擦除 → 失效判定解除")
+    clearSelection()
+    view.mouseDown(with: mouse(.leftMouseDown, NSPoint(x: 490, y: 455)))
+    view.mouseUp(with: mouse(.leftMouseUp, NSPoint(x: 490, y: 455)))
+    check(view.selectedIndex == arrowIdx, "撤销擦除后同一点击重新选中")
 
     print(failures == 0 ? "\n✅ UIProbe 全部通过" : "\n❌ UIProbe 失败 \(failures) 项")
     exit(failures == 0 ? 0 : 1)

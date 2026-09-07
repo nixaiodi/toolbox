@@ -43,8 +43,10 @@ final class SelectionView: NSView {
             notifyChanged()
         }
     }
-    /// 默认粗细 8（2026-08-28 李工修订：滑条区间 2–24，默认 8）
-    var strokeWidth: CGFloat = 8 { didSet { notifyChanged() } }
+    /// 初始粗细 2（2026-09-07 用户修订：滑条区间 2–24，默认 2）。
+    /// 会话级全局粗细（2026-09-07 用户裁定，取代决策#6/#8 的每工具粗细槽位）：
+    /// 调一次全部工具生效（方框/箭头/马赛克/橡皮擦/文字/注释/数字），下次截图回默认。
+    var strokeWidth: CGFloat = 2 { didSet { notifyChanged() } }
 
     enum MosaicMode { case brush, rect }
     var mosaicMode: MosaicMode = .rect      // 默认方框（用户偏好 2026-08-24）
@@ -53,10 +55,10 @@ final class SelectionView: NSView {
 
     // MARK: - F4-12 每工具会话参数与二级选项面板（docs/F4-12 方案 §4）
 
-    /// 每工具独立默认参数（决策#6/#8：会话内记忆、互不串味，不跨会话持久化）
+    /// 每工具颜色槽位（决策#6/#8 修订 2026-09-07：仅存颜色；粗细改会话级全局
+    /// ——用户裁定「调一次全部工具统一生效，本次截图有效，下次截图回默认」）
     struct ToolDefaults {
         var colorIndex: Int = 0
-        var width: CGFloat = 8
     }
     var toolDefaults: [ToolKind: ToolDefaults] = [:]
 
@@ -992,8 +994,7 @@ final class SelectionView: NSView {
         let nv = min(24, max(2, strokeWidth - d))
         guard abs(nv - strokeWidth) > 0.01 else { return }
         strokeWidth = nv
-        if let k = tool { toolDefaults[k] = ToolDefaults(colorIndex: colorIndex, width: nv) }
-        applyStrokeWidthPreview(nv)   // 文字/注释编辑器实时跟字号（F4-12 与面板滑条同路径）
+        applyStrokeWidthPreview(nv)   // 文字/注释编辑器实时跟字号（F4-12 与面板滑条同路径）   // 文字/注释编辑器实时跟字号（F4-12 与面板滑条同路径）
         HUD.show("大小 \(Int(nv))")
         needsDisplay = true
         onStateChanged?()
@@ -1323,7 +1324,7 @@ final class SelectionView: NSView {
             return (engine.items[idx].colorIndex, engine.items[idx].width, idx)
         }
         let d = toolDefaults[k] ?? ToolDefaults()
-        return (d.colorIndex, d.width, nil)
+        return (d.colorIndex, strokeWidth, nil)   // 粗细=会话级全局，不按工具分槽
     }
 
     /// 面板展开瞬间的状态快照（ToolbarView 经协调器取用）
@@ -1352,7 +1353,7 @@ final class SelectionView: NSView {
             changed()
         } else {
             colorIndex = idx
-            toolDefaults[k] = ToolDefaults(colorIndex: idx, width: strokeWidth)
+            toolDefaults[k] = ToolDefaults(colorIndex: idx)
         }
         HUD.show("颜色：\(Palette.colors[max(0, min(idx, Palette.colors.count - 1))].name)")
     }
@@ -1370,12 +1371,12 @@ final class SelectionView: NSView {
             } else {
                 engine.mutateItem(at: i) { $0.width = nv }
             }
+            strokeWidth = nv   // 选中项调整同样记入会话全局（后续新画统一用这个值）
             overlayDirty = true
             needsDisplay = true
             if !live { commitWidthEdit() }
         } else {
             strokeWidth = nv
-            toolDefaults[k] = ToolDefaults(colorIndex: colorIndex, width: nv)
             applyStrokeWidthPreview(nv)   // 文字/注释编辑器开着时实时跟字号
         }
         HUD.show("大小 \(Int(nv))")
@@ -1457,7 +1458,7 @@ final class CalloutEditorView: NSTextView {
     /// 粘贴/输入带换行时自动剥掉（渲染器按单行 CTLine 绘制，文字标注不允许多行）
     var singleLineMode = false
     /// 字号驱动线宽（编辑中随滑条/滚轮联动；提交时写回 Annotation.width）
-    var baseDriveWidth: CGFloat = 5
+    var baseDriveWidth: CGFloat = 2
 
     override func keyDown(with event: NSEvent) {
         if hasMarkedText() { super.keyDown(with: event); return }   // IME 组字中不劫持
