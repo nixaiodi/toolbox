@@ -82,7 +82,7 @@ MainActor.assumeIsolated {
     check(view.strokeWidth == 20, "切回箭头保持全局粗细(20)")
     view.panelSetColor(2)
     check(view.colorIndex == 2 && view.toolDefaults[.arrow]?.colorIndex == 2, "面板颜色仍按工具槽位记忆")
-    view.strokeWidth = 2   // 会话级粗细复位（默认值），防几何泄漏影响后续用例测试点
+    view.strokeWidth = 4   // 会话级粗细复位（默认值），防几何泄漏影响后续用例测试点
 
     print("== 2026-09-07：画笔模式接入统一大小控制器 ==")
     // 状态自愈前置：本段结束后把工具/模式/粗细全部还原，防污染后续用例前置
@@ -161,7 +161,7 @@ MainActor.assumeIsolated {
     check(view.engine.items.last?.kind == .callout, "落库元素为注释")
 
     print("== 方案A：引用标注智能选边与输入锁位 ==")
-    view.strokeWidth = 2   // 段边界复位全局粗细：气泡尺寸回到默认几何，测试点不碰撞
+    view.strokeWidth = 4   // 段边界复位全局粗细：气泡尺寸回到默认几何，测试点不碰撞
     // ① 右侧方位（(150,400)：右侧空间充足）→ 左边缘(local origin.x)应锁定，输入增长左右不跑
     clearSelection()
     _ = view.applyToolSelection(.callout)
@@ -216,7 +216,7 @@ MainActor.assumeIsolated {
     check(view.engine.items.last?.kind == .callout, "右边缘提交为注释")
 
     print("== 方案④：⇧回车换行 · 回车提交 · 内容自适应 ==")
-    view.strokeWidth = 2   // 段边界复位（同上）
+    view.strokeWidth = 4   // 段边界复位（同上）
     check(CalloutLayout.cornerRadius(fontSize: 40) == 10, "圆角固定 10（不随字号跳动）")
     check(CalloutLayout.dotRadius(fontSize: 200) == 3.5 && CalloutLayout.dotRadius(fontSize: 9) >= 2.2,
           "红点半径 [2.2, 3.5] 封顶（约句号大小，不随字号狂涨）")
@@ -324,7 +324,7 @@ MainActor.assumeIsolated {
     }
 
     print("== F4-12：直线/椭圆形态落库与命中 ==")
-    view.strokeWidth = 2   // 段边界复位（同上）
+    view.strokeWidth = 4   // 段边界复位（同上）
     clearSelection()
     view.panelSetArrowLine(true)
     _ = view.applyToolSelection(nil)

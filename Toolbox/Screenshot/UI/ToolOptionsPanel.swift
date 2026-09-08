@@ -8,7 +8,7 @@ import AppKit
 /// 面板状态快照（ToolbarView.refresh 从 SelectionView 取值后回刷同步）
 struct ToolPanelState {
     var colorIndex: Int = 0
-    var width: CGFloat = 2
+    var width: CGFloat = 4
     var arrowLine: Bool = false
     var rectEllipse: Bool = false
     var mosaicRect: Bool = true
@@ -105,7 +105,9 @@ final class ToolOptionsContentView: NSView {
             row.onSelect = { [weak self] i in self?.setMosaicRect(i == 0) }
             shapeRow = row
             stack.addArrangedSubview(row)
-            addSlider(to: stack, state: state)   // 画笔粗细与标注工具同控制器（2026-09-07 用户规格）
+            if !state.mosaicRect {               // 框选不需要大小，滑条仅画笔模式出现
+                addSlider(to: stack, state: state)   // 画笔粗细与标注工具同控制器（2026-09-07 用户规格）
+            }
         case .eraser:
             let row = ShapeSegmentRow(
                 options: [(toolIcon(.eraser, rect: true), "框选擦除：拖拽框选还原原图"),
@@ -115,7 +117,9 @@ final class ToolOptionsContentView: NSView {
             row.onSelect = { [weak self] i in self?.setEraserRect(i == 0) }
             shapeRow = row
             stack.addArrangedSubview(row)
-            addSlider(to: stack, state: state)   // 画笔粗细与标注工具同控制器（2026-09-07 用户规格）
+            if !state.eraserRect {               // 框选不需要大小（2026-09-07 用户规格）
+                addSlider(to: stack, state: state)
+            }
         }
 
         NSLayoutConstraint.activate([
@@ -153,8 +157,12 @@ final class ToolOptionsContentView: NSView {
         switch kind {
         case .arrow:     shapeRow?.setSelected(state.arrowLine ? 1 : 0)
         case .rectangle: shapeRow?.setSelected(state.rectEllipse ? 1 : 0)
-        case .mosaic:    shapeRow?.setSelected(state.mosaicRect ? 0 : 1)
-        case .eraser:    shapeRow?.setSelected(state.eraserRect ? 0 : 1)
+        case .mosaic:
+            shapeRow?.setSelected(state.mosaicRect ? 0 : 1)
+            sliderRow?.isHidden = state.mosaicRect   // 框选无大小概念，滑条仅画笔模式显示
+        case .eraser:
+            shapeRow?.setSelected(state.eraserRect ? 0 : 1)
+            sliderRow?.isHidden = state.eraserRect
         default: break
         }
     }

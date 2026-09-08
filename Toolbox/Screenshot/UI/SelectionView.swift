@@ -43,7 +43,7 @@ final class SelectionView: NSView {
             notifyChanged()
         }
     }
-    /// 初始粗细 2（2026-09-07 用户修订：滑条区间 2–24，默认 2）。
+    /// 初始粗细 4（2026-09-07 用户再修订：滑条区间 2–24，默认 4）。
     /// 会话级全局粗细（2026-09-07 用户裁定，取代决策#6/#8 的每工具粗细槽位）：
     /// 调一次全部工具生效（方框/箭头/马赛克/橡皮擦/文字/注释/数字），下次截图回默认。
     var strokeWidth: CGFloat = 2 { didSet { notifyChanged() } }
@@ -985,12 +985,21 @@ final class SelectionView: NSView {
             onStateChanged?()
             return
         }
-        let dragging = gestureAnchor != nil || !mosaicStroke.isEmpty || !eraserStroke.isEmpty
+        // 框选模式（马赛克/橡皮擦）无大小概念：拖拽中滚轮不调粗细（2026-09-07 用户规格）
+        let rectMode = (tool == .mosaic && mosaicMode == .rect)
+            || (tool == .eraser && eraserMode == .rect)
+        let dragging = (gestureAnchor != nil || !mosaicStroke.isEmpty || !eraserStroke.isEmpty)
+            && !rectMode
         guard dragging || (tool == .text && activeTextEditor != nil)
             || (tool == .callout && activeCalloutEditor != nil) else {
             super.scrollWheel(with: event); return
         }
         let d = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.4 : 1.5)
+        // 框选马赛克被选中时滚轮不调（width 对框选无视觉意义，防无感改动全局粗细）
+        if let idx = selectedIndex, engine.items.indices.contains(idx),
+           engine.items[idx].kind == .mosaic, engine.items[idx].mosaicRect {
+            super.scrollWheel(with: event); return
+        }
         let nv = min(24, max(2, strokeWidth - d))
         guard abs(nv - strokeWidth) > 0.01 else { return }
         strokeWidth = nv
@@ -1458,7 +1467,7 @@ final class CalloutEditorView: NSTextView {
     /// 粘贴/输入带换行时自动剥掉（渲染器按单行 CTLine 绘制，文字标注不允许多行）
     var singleLineMode = false
     /// 字号驱动线宽（编辑中随滑条/滚轮联动；提交时写回 Annotation.width）
-    var baseDriveWidth: CGFloat = 2
+    var baseDriveWidth: CGFloat = 4
 
     override func keyDown(with event: NSEvent) {
         if hasMarkedText() { super.keyDown(with: event); return }   // IME 组字中不劫持
