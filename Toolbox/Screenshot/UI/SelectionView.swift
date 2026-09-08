@@ -112,7 +112,6 @@ final class SelectionView: NSView {
     private var activeCalloutEditor: CalloutEditorView?
     private var pendingCalloutAnchor: CGPoint?      // 放置中：归一化锚点
     private var pendingCalloutSide: CalloutLayout.Side = .right   // 放置瞬间选边一次定死
-    private var pendingCalloutLead: CGFloat?        // 焊接前缘（局部 y 向下：水平侧=顶边/垂直侧=左边）
     private var editingCalloutIndex: Int?           // 编辑已有注释时记录（提交走 Replace 命令）
     private var calloutResizeTimer: Timer?          // 滚轮调字号后延迟落撤销栈（一次滚动=一步撤销）
     private var itemPressPoint: NSPoint?            // 选中起手点：位移判别「点击=编辑 / 拖动=移动」
@@ -614,12 +613,9 @@ final class SelectionView: NSView {
         let initSize = CalloutLayout.boxSize(text: text, fontSize: fontSize, maxWidth: maxW)
         let localSel = NSRect(x: 0, y: 0, width: sel.width, height: sel.height)
         let anchorLocal = CGPoint(x: anchorV.x - sel.minX, y: sel.height - (anchorV.y - sel.minY))
-        let initLead: CGFloat = (side == .right || side == .left)
-            ? anchorLocal.y - initSize.height / 2
-            : anchorLocal.x - initSize.width / 2
-        let initOriginLocal = CalloutLayout.weldOrigin(size: initSize, side: side,
-                                                       anchorView: anchorLocal, lead: initLead,
-                                                       selectionBounds: localSel)
+        let initOriginLocal = CalloutLayout.dotCenteredOrigin(size: initSize, side: side,
+                                                              anchorView: anchorLocal,
+                                                              selectionBounds: localSel)
         let initOrigin = CGPoint(x: initOriginLocal.x + sel.minX,
                                  y: sel.minY + sel.height - initOriginLocal.y - initSize.height)
         let frame = initialFrame ?? NSRect(origin: initOrigin, size: initSize)
@@ -650,9 +646,6 @@ final class SelectionView: NSView {
         if !text.isEmpty {
             ed.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
         }
-        pendingCalloutLead = (side == .right || side == .left)
-            ? sel.height - (frame.maxY - sel.minY)      // 顶边（局部 y 向下）
-            : frame.minX - sel.minX                     // 左边
         ed.onCommit = { [weak self] in self?.finishCalloutEditor(committing: true) }
         ed.onCancel = { [weak self] in self?.finishCalloutEditor(committing: false) }
         ed.onTextChange = { [weak self] in self?.autoFitCalloutEditor() }
@@ -665,8 +658,8 @@ final class SelectionView: NSView {
         needsDisplay = true
     }
 
-    /// 内容自适应（2026-08-29 用户规格）：宽度随单行文字生长，达侧向可用宽度换行转纵向；
-    /// 贴锚侧焊死、前缘保持稳定（不跳位），整体钳在选区内（内缩 boundsInset）。
+    /// 内容自适应（2026-08-29 用户规格；2026-09-08 红点中心化升级）：宽度随单行文字生长，
+    /// 达侧向可用宽度换行转纵向；生长轴以红点为中心对称伸缩，越界降级单侧延伸，钳在选区内。
     /// 框尺寸以 Core Text 测量为唯一真源（与成图渲染同引擎同函数）——TextKit usedRect 在
     /// 真实键入（IME/typingAttributes 路径）下会虚胖数倍（实测 "111" 被量出整行宽），
     /// 导致"字小框大"；改 CT 后框永远贴合文字，TextKit 仅负责显示与换行容器。
@@ -693,16 +686,13 @@ final class SelectionView: NSView {
         var h = max(ctSize.height, min(ceil(usedH) + vPad * 2 + 1, ctSize.height + 8))
         h = min(h, max(30, sel.height - CalloutLayout.boundsInset * 2))
         let size = CGSize(width: ctSize.width, height: h)
-        // 焊接定位（局部 y 向下），前缘保持 → 输入/换行/缩放零跳位
+        // 红点中心化定位（2026-09-08 用户规格，v4 模拟定稿）：生长轴以红点为中心对称伸缩，
+        // 越界自动降级为单侧延伸（weldOrigin 的 clamp）；横向仍背向红点焊接 → 输入不跳位
         let localSel = NSRect(x: 0, y: 0, width: sel.width, height: sel.height)
         let anchorLocal = CGPoint(x: anchorV.x - sel.minX, y: sel.height - (anchorV.y - sel.minY))
-        let lead = pendingCalloutLead
-            ?? ((side == .right || side == .left)
-                ? sel.height - (ed.frame.maxY - sel.minY)
-                : ed.frame.minX - sel.minX)
-        let originLocal = CalloutLayout.weldOrigin(size: size, side: side, anchorView: anchorLocal,
-                                                   lead: lead, selectionBounds: localSel)
-        pendingCalloutLead = (side == .right || side == .left) ? originLocal.y : originLocal.x
+        let originLocal = CalloutLayout.dotCenteredOrigin(size: size, side: side,
+                                                          anchorView: anchorLocal,
+                                                          selectionBounds: localSel)
         ed.frame = NSRect(origin: CGPoint(x: originLocal.x + sel.minX,
                                           y: sel.minY + sel.height - originLocal.y - size.height),
                           size: size)
@@ -750,7 +740,6 @@ final class SelectionView: NSView {
         let editIdx = editingCalloutIndex
         pendingCalloutAnchor = nil
         pendingCalloutSide = .right
-        pendingCalloutLead = nil
         editingCalloutIndex = nil
         ed.removeFromSuperview()
         if window?.firstResponder === ed { window?.makeFirstResponder(self) }
@@ -1014,8 +1003,8 @@ final class SelectionView: NSView {
         onStateChanged?()
     }
 
-    /// 滚轮/滑条调已提交注释字号 → 气泡按新字号自动重排（2026-08-29 用户规格）：
-    /// 贴锚侧焊死、前缘保持、钳在选区内；红点尺寸封顶不受影响。
+    /// 滚轮/滑条调已提交注释字号 → 气泡按新字号自动重排（2026-08-29 用户规格；
+    /// 2026-09-08 升级为红点中心化：生长轴以红点为心对称伸缩，越界降级单侧延伸）。
     /// （internal：UIProbe 门禁直测）
     func refitCalloutSelection(at idx: Int, width nv: CGFloat) {
         guard engine.items.indices.contains(idx) else { return }
@@ -1028,21 +1017,16 @@ final class SelectionView: NSView {
         }
         let anchorV = viewPoint(fromNormalized: item.points[0])
         let side = derivedCalloutSide(of: item)
-        let oldRect = calloutBoxViewRect(item)
         let localSel = NSRect(x: 0, y: 0, width: sel.width, height: sel.height)
         let anchorLocal = CGPoint(x: anchorV.x - sel.minX, y: sel.height - (anchorV.y - sel.minY))
-        let leadLocal: CGFloat
-        switch side {
-        case .right, .left: leadLocal = sel.height - (oldRect.maxY - sel.minY)   // 顶边
-        case .top, .bottom: leadLocal = oldRect.minX - sel.minX                  // 左边
-        }
         let fs = CalloutLayout.fontSize(strokeWidth: nv)
         let size = CalloutLayout.boxSize(
             text: text, fontSize: fs,
             maxWidth: CalloutLayout.availableWidth(for: side, anchorView: anchorV,
                                                    selectionBounds: sel))
-        let originLocal = CalloutLayout.weldOrigin(size: size, side: side, anchorView: anchorLocal,
-                                                   lead: leadLocal, selectionBounds: localSel)
+        let originLocal = CalloutLayout.dotCenteredOrigin(size: size, side: side,
+                                                          anchorView: anchorLocal,
+                                                          selectionBounds: localSel)
         let originView = CGPoint(x: originLocal.x + sel.minX,
                                  y: sel.minY + sel.height - originLocal.y - size.height)
         // points[1] 契约 = 框视觉左上角（归一化 y 向下）：视图左下 origin + 高度 = 左上

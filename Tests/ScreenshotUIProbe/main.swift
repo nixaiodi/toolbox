@@ -309,7 +309,10 @@ MainActor.assumeIsolated {
     print("== 编辑态清空文字提交 = 删除注释 ==")
     let countBeforeClear = view.engine.items.count
     let rectC = view.calloutBoxViewRect(view.engine.items[idxM])
-    let centerC = NSPoint(x: rectC.midX, y: rectC.midY)
+    // 红点中心化后贴边气泡可能贴近选区边界：点击点钳进选区内缩 12px，
+    // 避开「选区调整」8px 热区（热区优先级高于元素点击，见 SelectionView.mouseDown ①）
+    let safeC = view.confirmedRect!.insetBy(dx: 0, dy: 12)
+    let centerC = NSPoint(x: rectC.midX, y: min(max(rectC.midY, safeC.minY), safeC.maxY))
     view.mouseDown(with: mouse(.leftMouseDown, centerC))
     view.mouseUp(with: mouse(.leftMouseUp, centerC))
     if let edC = view.subviews.compactMap({ $0 as? CalloutEditorView }).first {

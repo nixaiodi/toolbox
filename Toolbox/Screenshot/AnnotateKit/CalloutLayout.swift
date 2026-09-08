@@ -171,6 +171,22 @@ public enum CalloutLayout {
         }
     }
 
+    /// 红点中心化定位（2026-09-08 用户规格，docs/引用标注缩放锚定-模拟.html 定稿）：
+    /// 生长轴上以红点为中心对称伸缩；上方空间不足 → 只向下延伸（顶边焊死）；
+    /// 下方空间不足 → 只向上延伸（底边焊死）；两侧都放不下 → 钳到边界。
+    /// 该降级恰为 weldOrigin 的 clamp 行为（lead 传居中值即得）。
+    /// 横向不在此处理：仍由 weldOrigin 按侧向焊死、背向红点生长。
+    public static func dotCenteredOrigin(size: CGSize, side: Side, anchorView: CGPoint,
+                                         selectionBounds: CGRect) -> CGPoint {
+        let lead: CGFloat
+        switch side {
+        case .right, .left: lead = anchorView.y - size.height / 2
+        case .top, .bottom: lead = anchorView.x - size.width / 2
+        }
+        return weldOrigin(size: size, side: side, anchorView: anchorView, lead: lead,
+                          selectionBounds: selectionBounds)
+    }
+
     // MARK: - 方案④ 迷你圆头尾（纯相对几何，坐标空间无关）
 
     /// 尾巴吸附点：框边上离红点最近的点（沿边避开圆角区）
