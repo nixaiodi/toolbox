@@ -967,10 +967,15 @@ final class SelectionView: NSView {
         guard phase == .annotating else { super.scrollWheel(with: event); return }
         // 选中已有标注 → 滚轮直接调整它（用户主路径）
         if let idx = selectedIndex, engine.items.indices.contains(idx) {
+            // 框选马赛克的 width 无视觉意义：滚轮跳过（防无感改动全局粗细）
+            if engine.items[idx].kind == .mosaic, engine.items[idx].mosaicRect {
+                super.scrollWheel(with: event); return
+            }
             let d = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.4 : 1.5)
             let cur = engine.items[idx].width
             let nv = min(24, max(2, cur - d))
             guard abs(nv - cur) > 0.01 else { return }
+            strokeWidth = nv   // 会话级全局同步（2026-09-07 用户规格：调一次全部工具生效）
             if widthEdit != nil { commitWidthEdit() }   // 上一手势收尾（快照不跨手势污染）
             if engine.items[idx].kind == .callout {
                 refitCalloutSelection(at: idx, width: nv)   // 注释=字号驱动，气泡自动重排
@@ -995,15 +1000,10 @@ final class SelectionView: NSView {
             super.scrollWheel(with: event); return
         }
         let d = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.4 : 1.5)
-        // 框选马赛克被选中时滚轮不调（width 对框选无视觉意义，防无感改动全局粗细）
-        if let idx = selectedIndex, engine.items.indices.contains(idx),
-           engine.items[idx].kind == .mosaic, engine.items[idx].mosaicRect {
-            super.scrollWheel(with: event); return
-        }
         let nv = min(24, max(2, strokeWidth - d))
         guard abs(nv - strokeWidth) > 0.01 else { return }
         strokeWidth = nv
-        applyStrokeWidthPreview(nv)   // 文字/注释编辑器实时跟字号（F4-12 与面板滑条同路径）   // 文字/注释编辑器实时跟字号（F4-12 与面板滑条同路径）
+        applyStrokeWidthPreview(nv)   // 文字/注释编辑器实时跟字号（F4-12 与面板滑条同路径）
         HUD.show("大小 \(Int(nv))")
         needsDisplay = true
         onStateChanged?()
