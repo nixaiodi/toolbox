@@ -52,7 +52,7 @@ do {
     HistoryStore.relocate(to: target)
     HistoryStore.migrateLegacyIfNeeded(baseOverride: base)
 
-    let merged = HistoryStore.loadAll()
+    let merged = HistoryStore.loadEntries()
     check(merged.map(\.file) == ["n1.png", "e2.png", "e1.png"], "场景一 合并顺序：新在前、旧按时间接续")
     check(fm.fileExists(atPath: target.appendingPathComponent("e1.png").path)
        && fm.fileExists(atPath: target.appendingPathComponent("e2.png").path), "场景一 旧 PNG 已搬入新目录")
@@ -61,7 +61,7 @@ do {
 
     // 幂等：再次执行无副作用
     HistoryStore.migrateLegacyIfNeeded(baseOverride: base)
-    check(HistoryStore.loadAll().count == 3, "场景一 幂等重跑不丢条目")
+    check(HistoryStore.loadEntries().count == 3, "场景一 幂等重跑不丢条目")
 
     try? fm.removeItem(at: base.deletingLastPathComponent().deletingLastPathComponent())
 }

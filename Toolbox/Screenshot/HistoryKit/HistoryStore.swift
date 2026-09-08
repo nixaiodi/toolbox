@@ -6,6 +6,7 @@ import CoreGraphics
 /// - 索引：history/index.json（新条目在前，原子写入）
 /// - 决策记录：GRDB 推迟至查询复杂度真正需要 SQL 时再引入（能耗/简洁优先）。
 /// 纪律：仅在截图产生/菜单展开时同步读写，无任何缓存线程或定时器（铁律①）。
+/// 容灾（A-3）：索引损坏时先 bak 恢复，再按 PNG 文件名重建，绝不因 decode 失败 prune 掉全部历史。
 public struct HistoryEntry: Codable, Equatable {
     public let id: UUID
     public let created: Date
@@ -14,6 +15,16 @@ public struct HistoryEntry: Codable, Equatable {
     public let height: Int
 
     public var imageURL: URL { HistoryStore.dir.appendingPathComponent(file) }
+}
+
+/// 索引完整性状态：决定 prune 是否允许清理「索引外」的 PNG（孤儿）。
+public enum HistoryIndexIntegrity: Equatable {
+    /// 正常读到索引，或目录是全新安装（无索引文件）
+    case ok
+    /// 索引损坏，已从 index.json.bak 恢复
+    case recoveredFromBackup
+    /// 索引与 bak 均损坏，已从磁盘 PNG 文件名重建；corrupt 文件已隔离
+    case reconstructedFromImages(corruptBackupName: String?)
 }
 
 public enum HistoryStore {
@@ -58,7 +69,7 @@ public enum HistoryStore {
             return
         }
 
-        var merged = loadAll()
+        var merged = loadAll().entries
         let knownFiles = Set(merged.map(\.file))
         var movedCount = 0
         if let data = try? Data(contentsOf: legacy.appendingPathComponent("index.json")),
@@ -97,6 +108,7 @@ public enum HistoryStore {
     }
 
     private static var indexURL: URL { dir.appendingPathComponent("index.json") }
+    private static var backupURL: URL { dir.appendingPathComponent("index.json.bak") }
 
     /// 记录一次截图。写文件 + 追加索引（单次小 IO）。
     @discardableResult
@@ -108,10 +120,24 @@ public enum HistoryStore {
                                      file: "\(UUID().uuidString).png",
                                      width: width, height: height)
             try png.write(to: entry.imageURL, options: .atomic)
-            var list = loadAll()
+            let loaded = loadAll()
+            var list = loaded.entries
             list.insert(entry, at: 0)
             writeIndex(list)
-            prune(list, keep: maxKeep)
+            // 仅在索引完整（或全新）时清理孤儿；损坏重建后的孤儿 PNG 是刚找回的历史，禁止删
+            switch loaded.integrity {
+            case .ok:
+                prune(list, keep: maxKeep)
+            case .recoveredFromBackup, .reconstructedFromImages:
+                // bak 恢复后列表可信，可正常 prune；重建场景只裁剪超出 keep 的已索引条目，
+                // 不按「目录有 PNG 但不在索引」的孤儿规则删文件（那些可能正是未入索引的历史）。
+                if case .recoveredFromBackup = loaded.integrity {
+                    prune(list, keep: maxKeep)
+                } else {
+                    trimIndexedOnly(list, keep: maxKeep)
+                }
+                NSLog("⚠️ 截图历史索引曾损坏，本次已恢复（integrity=\(loaded.integrity)），跳过孤儿清理")
+            }
             return entry
         } catch {
             NSLog("⚠️ 历史记录写入失败: \(error)")
@@ -119,13 +145,43 @@ public enum HistoryStore {
         }
     }
 
-    /// 全量索引（新在前）。文件缺失视为空。
-    public static func loadAll() -> [HistoryEntry] {
-        guard let data = try? Data(contentsOf: indexURL),
-              let list = try? JSONDecoder().decode([HistoryEntry].self, from: data)
-        else { return [] }
-        return list
+    /// 全量索引（新在前）。文件缺失视为空；损坏时自动 bak → PNG 重建。
+    public static func loadAll() -> (entries: [HistoryEntry], integrity: HistoryIndexIntegrity) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: indexURL.path) else {
+            // 全新目录：无索引不算损坏
+            return ([], .ok)
+        }
+        if let data = try? Data(contentsOf: indexURL),
+           let list = try? JSONDecoder().decode([HistoryEntry].self, from: data) {
+            return (list, .ok)
+        }
+
+        // 索引损坏：先隔离，再尝试 bak，最后按 PNG 重建
+        let stamp = Self.timestampString()
+        let corruptName = "index.json.corrupt-\(stamp)"
+        try? fm.moveItem(at: indexURL, to: dir.appendingPathComponent(corruptName))
+        NSLog("⚠️ 截图历史索引损坏，已隔离为 \(corruptName)")
+
+        if let bakData = try? Data(contentsOf: backupURL),
+           let bakList = try? JSONDecoder().decode([HistoryEntry].self, from: bakData) {
+            writeIndex(bakList)
+            NSLog("✅ 已从 index.json.bak 恢复截图历史（%d 条）", bakList.count)
+            return (bakList, .recoveredFromBackup)
+        }
+
+        // bak 也不可解码：一并隔离，避免下次 writeIndex 把坏 bak 当「上一份」再拷回去
+        if fm.fileExists(atPath: backupURL.path) {
+            try? fm.moveItem(at: backupURL, to: dir.appendingPathComponent("index.json.bak.corrupt-\(stamp)"))
+        }
+        let rebuilt = reconstructFromImages()
+        writeIndex(rebuilt)
+        NSLog("⚠️ bak 不可用，已从磁盘 PNG 重建截图历史（%d 条）", rebuilt.count)
+        return (rebuilt, .reconstructedFromImages(corruptBackupName: corruptName))
     }
+
+    /// 兼容旧调用点：只要条目列表。
+    public static func loadEntries() -> [HistoryEntry] { loadAll().entries }
 
     /// 读取某条记录的图像。
     public static func loadImage(_ entry: HistoryEntry) -> CGImage? {
@@ -135,7 +191,13 @@ public enum HistoryStore {
 
     /// 启动时调用的事件驱动清理：只保留最近 keep 条，删除孤儿文件。
     public static func prune(keep: Int = HistoryStore.maxKeep) {
-        let list = loadAll()
+        let loaded = loadAll()
+        // 索引损坏重建期间禁止孤儿清理——否则会把找回的历史 PNG 再次删光
+        if case .reconstructedFromImages = loaded.integrity {
+            trimIndexedOnly(loaded.entries, keep: keep)
+            return
+        }
+        let list = loaded.entries
         guard list.count > keep || hasOrphans(kept: list) else { return }
         prune(list, keep: keep)
     }
@@ -146,10 +208,51 @@ public enum HistoryStore {
 
     // MARK: - 私有
 
+    private static func timestampString() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        f.locale = Locale(identifier: "en_US_POSIX")
+        return f.string(from: Date())
+    }
+
+    /// 从目录中现有 <uuid>.png 重建索引（文件 mtime 作时间，图片像素作尺寸）。
+    /// 仅在 index 与 bak 均不可解码时调用；宁可尺寸偶发为 0，也不丢条目。
+    private static func reconstructFromImages() -> [HistoryEntry] {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(atPath: dir.path) else { return [] }
+        var entries: [HistoryEntry] = []
+        for name in files where name.hasSuffix(".png") {
+            let stem = String(name.dropLast(4))
+            guard let id = UUID(uuidString: stem) else { continue }
+            let url = dir.appendingPathComponent(name)
+            let mtime = (try? fm.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? Date.distantPast
+            var w = 0, h = 0
+            if let data = try? Data(contentsOf: url), let img = NSImage(data: data) {
+                w = Int(img.size.width)
+                h = Int(img.size.height)
+            }
+            entries.append(HistoryEntry(id: id, created: mtime, file: name, width: w, height: h))
+        }
+        // 新文件在前（与索引约定一致）
+        entries.sort { $0.created > $1.created }
+        return entries
+    }
+
+    /// 只裁剪「已在索引中」且超出 keep 的条目及其 PNG；不扫描目录孤儿。
+    private static func trimIndexedOnly(_ list: [HistoryEntry], keep: Int) {
+        let kept = Array(list.prefix(keep))
+        let dropped = list.dropFirst(keep)
+        writeIndex(kept)
+        let fm = FileManager.default
+        for entry in dropped {
+            try? fm.removeItem(at: entry.imageURL)
+        }
+    }
+
     private static func prune(_ list: [HistoryEntry], keep: Int) {
         let kept = Array(list.prefix(keep))
         writeIndex(kept)
-        let keepFiles = Set(kept.map(\.file) + ["index.json"])
+        let keepFiles = Set(kept.map(\.file) + ["index.json", "index.json.bak"])
         let fm = FileManager.default
         if let files = try? fm.contentsOfDirectory(atPath: dir.path) {
             for f in files where f.hasSuffix(".png") && !keepFiles.contains(f) {
@@ -164,8 +267,22 @@ public enum HistoryStore {
         return pngCount != kept.count
     }
 
+    /// 原子写索引：先把现有 index.json 复制为 bak，再写入新内容（.atomic）。
+    /// bak 只保留一份「上一份成功索引」，损坏恢复时最多回退一步。
     private static func writeIndex(_ list: [HistoryEntry]) {
-        guard let data = try? JSONEncoder().encode(list) else { return }
-        try? data.write(to: indexURL, options: .atomic)
+        guard let data = try? JSONEncoder().encode(list) else {
+            NSLog("⚠️ 截图历史索引编码失败，保留原文件")
+            return
+        }
+        let fm = FileManager.default
+        if fm.fileExists(atPath: indexURL.path) {
+            try? fm.removeItem(at: backupURL)
+            try? fm.copyItem(at: indexURL, to: backupURL)
+        }
+        do {
+            try data.write(to: indexURL, options: .atomic)
+        } catch {
+            NSLog("⚠️ 截图历史索引写入失败: \(error)")
+        }
     }
 }

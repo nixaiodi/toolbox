@@ -5,6 +5,16 @@
 
 ---
 
+## 2026-09-08 · A-3 HistoryStore 损坏容灾（优化阶段 A）
+
+- **问题**：`index.json` 解码失败时 `loadAll()` 返回 `[]`，下一次 `record` 会覆盖索引并 `prune` 删光全部历史 PNG（数据丢失级）。
+- **修复**（`HistoryStore.swift`）：
+  1. `writeIndex` 原子写前维护 `index.json.bak`（上一份成功索引）；
+  2. 损坏时隔离为 `index.json.corrupt-<ts>`，先从 bak 恢复；bak 也不可用则从磁盘 `<uuid>.png` 文件名重建索引（mtime 作时间）；
+  3. 重建场景下 `record`/`prune` **禁止孤儿清理**，只裁剪已索引且超出 keep 的条目，防止把刚找回的历史再删光。
+- **SelfTest 同步**：HistoryStore 用例 `relocate` 到临时目录（旧版会 `clear()` 真实用户历史）；新增 bak 恢复 / 双坏重建 / 恢复后 record 不 prune 等 14 条断言。SelfTest 96/0，F4 迁移 18/18，全量编译通过。
+- **未改交互**：正常读写路径行为不变；仅损坏路径从「毁库」变为「可恢复」。
+
 ## 2026-08-29 · 发布 v2.0.9：引用标注（注释气泡）彻底重做交付
 
 - **版本**：CFBundleShortVersionString 2.0.1 → **2.0.9**（李工实机验收通过后批准）。
