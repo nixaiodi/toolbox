@@ -133,6 +133,10 @@ final class ToolbarView: NSView {
     private var optionsContent: ToolOptionsContentView?
     private var optionsDismissMonitor: Any?
     private(set) var optionsTool: ToolKind?
+    /// 面板构建时记录的子模式态（2026-09-08 修复：马赛克/橡皮擦子模式切换后面板内容结构不同——
+    /// 画笔态多一条滑条行，仅靠 sync 隐藏/显示无法补救「构建时根本没创建」的行，需检测变化后重建）
+    private var shownMosaicRect: Bool?
+    private var shownEraserRect: Bool?
     var isOptionsPanelShown: Bool { optionsPanel != nil }
     /// refresh 回刷的最新状态（面板展开瞬间与同步用）
     private var refreshState = ToolPanelState()
@@ -405,6 +409,18 @@ final class ToolbarView: NSView {
                                       arrowLine: arrowLine, rectEllipse: rectEllipse,
                                       mosaicRect: mosaicRect, eraserRect: eraserRect)
         if optionsPanel != nil { optionsContent?.sync(state: refreshState) }
+
+        // 2026-09-08 修复：马赛克/橡皮擦子模式变化（面板段选、快捷键等任何路径）→
+        // 异步重建面板。画笔态比框选态多一条大小滑条，sync 救不了「构建时未创建」的行，
+        // 且面板窗口尺寸不会随内容变化，必须整面板重建（异步等状态机/refreshState 先落定）。
+        if optionsPanel != nil, optionsTool != nil,
+           (optionsTool == .mosaic && shownMosaicRect != mosaicRect) ||
+           (optionsTool == .eraser && shownEraserRect != eraserRect) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.optionsPanel != nil, let kind = self.optionsTool else { return }
+                self.showOptions(for: kind, state: self.refreshState)
+            }
+        }
     }
 
     // MARK: 二级选项面板（F4-12）
@@ -414,6 +430,8 @@ final class ToolbarView: NSView {
         guard let barWindow = window else { return }
         closeOptions()                                   // 幂等：换内容重开
         optionsTool = kind
+        shownMosaicRect = state.mosaicRect                // 记录构建时的子模式（refresh 检测变化用）
+        shownEraserRect = state.eraserRect
         refreshState = state
         let content = ToolOptionsContentView(kind: kind, state: state)
         content.selectColor = { [weak self] i in self?.handlers.selectColor(i) }
@@ -456,6 +474,8 @@ final class ToolbarView: NSView {
         handlers.widthCommit()
         optionsContent = nil
         optionsTool = nil
+        shownMosaicRect = nil
+        shownEraserRect = nil
         if let m = optionsDismissMonitor { NSEvent.removeMonitor(m) }
         optionsDismissMonitor = nil
         panel.parent?.removeChildWindow(panel)

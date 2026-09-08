@@ -340,6 +340,9 @@ final class SliderRow: NSView {
             heightAnchor.constraint(equalToConstant: 26),
         ])
         valueLabel.stringValue = "\(Int(value))"
+        // 2026-09-08 修复：宽度对齐六色行（6×20 + 5×8 = 160），否则马赛克/橡皮擦画笔面板
+        // 无色板行撑宽，滑条被 NSSlider 固有内容尺寸压得显示不全
+        widthAnchor.constraint(equalToConstant: 160).isActive = true
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
