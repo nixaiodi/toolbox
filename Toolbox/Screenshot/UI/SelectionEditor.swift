@@ -72,6 +72,131 @@ extension SelectionView {
         }
     }
 
+    // MARK: - 擦除即失效（2026-09-03 用户裁定：被橡皮擦擦到一点的元素不可再选中）
+
+    /// 元素是否被栈序更晚的橡皮擦笔画擦到任意部分。
+    /// 与渲染器同款时序栈语义（橡皮擦只影响它之前绘制的内容）：
+    /// 纯函数按当前标注栈即时计算——撤销/重做橡皮擦后，选中资格自动恢复/再失效。
+    func isErasedByLaterStroke(_ idx: Int) -> Bool {
+        guard engine.items.indices.contains(idx), let sel = confirmedRect else { return false }
+        let ann = engine.items[idx]
+        let rx = 8 / max(sel.width, 1), ry = 8 / max(sel.height, 1)
+        for j in (idx + 1)..<engine.items.count {
+            let e = engine.items[j]
+            guard e.kind == .eraser else { continue }
+            if eraserStroke(e, touches: ann, rx: rx, ry: ry) { return true }
+        }
+        return false
+    }
+
+    /// 单条橡皮擦笔画是否擦到元素（覆盖几何与渲染一致：框选=填充矩形，画笔=圆帽折线通道）。
+    private func eraserStroke(_ e: Annotation, touches ann: Annotation,
+                              rx: CGFloat, ry: CGFloat) -> Bool {
+        let brushR = max(e.width * 2.2, 8) / 2        // 渲染器 brushLineWidth 的一半（点）
+        // 快路径：框选模式且元素粗包围盒整体落在擦除矩形内 → 必然被擦（免采样）
+        if e.eraserRect, e.points.count >= 2 {
+            let a = viewPoint(fromNormalized: e.points[0])
+            let b = viewPoint(fromNormalized: e.points[1])
+            let eraseRect = NSRect(x: min(a.x, b.x), y: min(a.y, b.y),
+                                   width: abs(b.x - a.x), height: abs(b.y - a.y))
+            if eraseRect.contains(elementRoughBounds(ann)) { return true }
+        }
+        let rPt = e.eraserRect ? 0 : brushR           // 框选为填充区域采样，不外扩；画笔按通道半径外扩
+        for p in eraserCoverageSamples(e) {
+            if sample(p, touches: ann, rx: rx, ry: ry, expandPt: rPt) { return true }
+        }
+        return false
+    }
+
+    /// 橡皮擦覆盖区采样（视图点）：框选=自适应网格（步长≤容差带保证命中），
+    /// 画笔=沿折线按半径/2 步进（顶点必采，圆帽通道）。
+    private func eraserCoverageSamples(_ e: Annotation) -> [NSPoint] {
+        var pts: [NSPoint] = []
+        if e.eraserRect {
+            guard e.points.count >= 2 else { return pts }
+            let a = viewPoint(fromNormalized: e.points[0])
+            let b = viewPoint(fromNormalized: e.points[1])
+            let w = abs(b.x - a.x), h = abs(b.y - a.y)
+            guard w > 0.5, h > 0.5 else { return pts }
+            let step = max(4, sqrt(max(w * h, 1) / 1600))   // 4pt 步长保命中 ±8pt 容差带；上限 1600 样本
+            let nx = max(2, Int(w / step) + 1), ny = max(2, Int(h / step) + 1)
+            let x0 = min(a.x, b.x), y0 = min(a.y, b.y)
+            for iy in 0..<ny {
+                let py = y0 + min(CGFloat(iy) * step, h)
+                for ix in 0..<nx {
+                    pts.append(NSPoint(x: x0 + min(CGFloat(ix) * step, w), y: py))
+                }
+            }
+        } else {
+            guard let first = e.points.first else { return pts }
+            let stepPt = max(max(e.width * 2.2, 8) / 4, 2)
+            var prev = viewPoint(fromNormalized: first)
+            pts.append(prev)
+            for k in 1..<e.points.count {
+                let cur = viewPoint(fromNormalized: e.points[k])
+                let dx = cur.x - prev.x, dy = cur.y - prev.y
+                let len = hypot(dx, dy)
+                if len <= stepPt {
+                    pts.append(cur)
+                } else {
+                    let n = Int(ceil(len / stepPt))
+                    for s in 1...n {
+                        let t = CGFloat(s) / CGFloat(n)
+                        pts.append(NSPoint(x: prev.x + dx * t, y: prev.y + dy * t))
+                    }
+                }
+                prev = cur
+            }
+        }
+        return pts
+    }
+
+    /// 单个覆盖采样点是否命中元素。盒类元素用包围盒外扩画笔半径；
+    /// 线/框类复用归一化 hitTest，容差外扩画笔半径（归一化）。
+    private func sample(_ p: NSPoint, touches ann: Annotation,
+                        rx: CGFloat, ry: CGFloat, expandPt: CGFloat) -> Bool {
+        switch ann.kind {
+        case .text:
+            return textHitBox(ann).insetBy(dx: -expandPt, dy: -expandPt).contains(p)
+        case .counter:
+            return counterHitCircle(ann).insetBy(dx: -expandPt, dy: -expandPt).contains(p)
+        case .callout:
+            if calloutBoxViewRect(ann).insetBy(dx: -expandPt, dy: -expandPt).contains(p) { return true }
+            if let a = ann.points.first {
+                return calloutAnchorDotViewRect(a).insetBy(dx: -expandPt, dy: -expandPt).contains(p)
+            }
+            return false
+        default:
+            let n = normalized(p)
+            guard let sel = confirmedRect else { return false }
+            return SelectionView.hitTest(item: ann, point: n,
+                                         rx: rx + expandPt / max(sel.width, 1),
+                                         ry: ry + expandPt / max(sel.height, 1))
+        }
+    }
+
+    /// 元素粗包围盒（视图点）：供框选快路径的"整体在擦除矩形内"判定。
+    private func elementRoughBounds(_ ann: Annotation) -> NSRect {
+        switch ann.kind {
+        case .text: return textHitBox(ann)
+        case .counter: return counterHitCircle(ann)
+        case .callout:
+            let box = calloutBoxViewRect(ann)
+            guard let a = ann.points.first else { return box }
+            return box.union(calloutAnchorDotViewRect(a))
+        default:
+            guard !ann.points.isEmpty else { return .zero }
+            let vs = ann.points.map { viewPoint(fromNormalized: $0) }
+            var minX = vs[0].x, maxX = vs[0].x, minY = vs[0].y, maxY = vs[0].y
+            for p in vs {
+                minX = min(minX, p.x); maxX = max(maxX, p.x)
+                minY = min(minY, p.y); maxY = max(maxY, p.y)
+            }
+            return NSRect(x: minX - 10, y: minY - 10,
+                          width: maxX - minX + 20, height: maxY - minY + 20)
+        }
+    }
+
     /// 自后向前找最上层命中元素。矩形族用归一化 hitTest；
     /// 文字/数字在视图空间做包围盒/圆形近似命中（更符合直觉）。
     private func topmostSelectableItem(atViewPoint p: CGPoint,
@@ -81,6 +206,7 @@ extension SelectionView {
         for (offset, ann) in engine.items.reversed().enumerated() {
             let idx = engine.items.count - 1 - offset
             guard isSelectable(ann) else { continue }
+            guard !isErasedByLaterStroke(idx) else { continue }   // 擦除即失效：被擦到的元素不再可选
             switch ann.kind {
             case .text:
                 if textHitBox(ann).contains(p) { return idx }
@@ -276,7 +402,11 @@ extension SelectionView {
         }
 
         // 注释（F4-9）：框体虚线框 + 锚点小圈（无把手，整体拖动；圈径随红点实际尺寸）
-        if ann.kind == .callout, ann.points.count >= 2 {
+        // 行内编辑中不画（2026-09-07 用户规格）：深色编辑器本体即视觉，
+        // 虚线叠在气泡上且与生长中的框错位，反而破坏美观
+        if ann.kind == .callout, isEditingCallout(at: idx) {
+            // 跳过（编辑器就是选中态的视觉本体）
+        } else if ann.kind == .callout, ann.points.count >= 2 {
             let r = calloutBoxViewRect(ann).insetBy(dx: -3, dy: -3)
             let dash = NSBezierPath(roundedRect: r, xRadius: 5, yRadius: 5)
             dash.setLineDash([4, 4], count: 2, phase: 0)

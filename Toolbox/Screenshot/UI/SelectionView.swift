@@ -545,6 +545,12 @@ final class SelectionView: NSView {
         changed()
     }
 
+    /// 行内编辑器是否正占据 idx 引用标注的视觉（选中虚线让位给编辑器本体）
+    /// editingCalloutIndex == nil = 放置中（新气泡，编辑器即视觉）；== idx = 原位编辑中
+    func isEditingCallout(at idx: Int) -> Bool {
+        activeCalloutEditor != nil && (editingCalloutIndex == nil || editingCalloutIndex == idx)
+    }
+
     // MARK: 注释气泡行内编辑（F4-9；2026-08-29 方案④小尾巴+内容自适应重做）
 
     /// 放置模式：点击锚点 → 智能选边（右优先，不够翻左/上/下）一次定死；
@@ -678,14 +684,13 @@ final class SelectionView: NSView {
         let ctSize = CalloutLayout.boxSize(text: ed.string, fontSize: fontSize, maxWidth: maxW)
         tc.containerSize = NSSize(width: max(24, ctSize.width - hPad * 2), height: .greatestFiniteMagnitude)
         lm.ensureLayout(for: tc)
-        // 高度取 CT 与 TextKit 较大者（吸收两套引擎行高亚像素差，编辑态文字不被裁），
-        // ⚠ 但 TextKit usedRect 在真实键入/IME 路径会虚胖数倍（同头注释的宽度侧问题），
-        // 旧实现无钳制 → 输入一个"1"框被拉到选区半高（2026-09-07 用户报告）。
-        // 钳制：最多容一个行盒冗余（行盒公式与 CalloutLayout.fitHeight 同式），
-        // 超出部分不信任——CT 测量才是唯一真源。
+        // 高度以 CT 测量为唯一真源（与成图渲染同引擎），TextKit usedRect 仅作下限参考。
+        // ⚠ TextKit usedRect 在真实键入/IME 路径会虚胖数倍（同头注释的宽度侧问题）：
+        // 旧钳制容许「+一个行盒」冗余，字号大时冗余本身就接近一行高，
+        // 单字符"1"仍被拉高近两倍（2026-09-07 用户二报）→ 冗余收紧为固定 8px，
+        // 只吸收两套引擎的舍入/行距亚像素差，绝不容一行。
         let usedH = lm.usedRect(for: tc).height
-        let lineBox = max(1.02 * fontSize, fontSize + max(fontSize * 0.14, 1))
-        var h = max(ctSize.height, min(ceil(usedH) + vPad * 2 + 1, ctSize.height + lineBox))
+        var h = max(ctSize.height, min(ceil(usedH) + vPad * 2 + 1, ctSize.height + 8))
         h = min(h, max(30, sel.height - CalloutLayout.boundsInset * 2))
         let size = CGSize(width: ctSize.width, height: h)
         // 焊接定位（局部 y 向下），前缘保持 → 输入/换行/缩放零跳位
