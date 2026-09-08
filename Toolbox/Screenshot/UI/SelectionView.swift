@@ -46,7 +46,7 @@ final class SelectionView: NSView {
     /// 初始粗细 4（2026-09-07 用户再修订：滑条区间 2–24，默认 4）。
     /// 会话级全局粗细（2026-09-07 用户裁定，取代决策#6/#8 的每工具粗细槽位）：
     /// 调一次全部工具生效（方框/箭头/马赛克/橡皮擦/文字/注释/数字），下次截图回默认。
-    var strokeWidth: CGFloat = 2 { didSet { notifyChanged() } }
+    var strokeWidth: CGFloat = 4 { didSet { notifyChanged() } }
 
     enum MosaicMode { case brush, rect }
     var mosaicMode: MosaicMode = .rect      // 默认方框（用户偏好 2026-08-24）
