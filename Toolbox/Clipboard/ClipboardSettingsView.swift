@@ -233,11 +233,15 @@ struct ClipboardSettingsView: View {
 
   private var storageStatusText: String {
     if let message = migrationMessage, migrationFailed { return message }
-    return isCustomPathActive ? "自定义数据目录" : "默认数据目录（剪切板与截图数据存放于此）"
+    if ToolboxStorage.rootLooksCloudSynced {
+      return "数据目录疑似云同步路径（剪贴板可能含密码，上云有泄露风险）"
+    }
+    return isCustomPathActive ? "自定义数据目录" : "默认数据目录（剪贴板与截图数据存放于此）"
   }
 
   private var storageStatusColor: Color {
     if let message = migrationMessage, migrationFailed { return Color.red.opacity(0.9) }
+    if ToolboxStorage.rootLooksCloudSynced { return Color.orange.opacity(0.95) }
     return .white.opacity(0.5)
   }
 
@@ -252,6 +256,22 @@ struct ClipboardSettingsView: View {
     panel.directoryURL = URL(fileURLWithPath: currentDisplayPath)
     panel.begin { response in
       guard response == .OK, let url = panel.url else { return }
+      // A-5：全量记录含密码，云同步目录会把库同步上云；选中后二次确认
+      if ToolboxStorage.looksLikeCloudSynced(url) {
+        let alert = NSAlert()
+        alert.messageText = "该目录疑似位于云同步盘"
+        alert.informativeText = "剪贴板历史会全量记录复制内容（含密码）。若此目录会同步到 iCloud/Dropbox/OneDrive 等，敏感数据可能上云。仍要使用该目录吗？"
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "换一个目录")
+        alert.addButton(withTitle: "仍要使用")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn {
+          chooseStorageDirectory()
+        } else {
+          runMigration(to: url)
+        }
+        return
+      }
       runMigration(to: url)
     }
   }

@@ -5,6 +5,16 @@
 
 ---
 
+## 2026-09-08 · A-5 卸载脚本与云同步路径警告（优化阶段 A 收尾）
+
+- **问题**：`uninstall.sh` 只删 `~/.toolbox`，真实数据在 `Application Support/Toolbox` 或自定义 `toolboxStorageRoot`（含明文剪贴板库）；存储目录可无警告指到云同步盘。
+- **做法**：
+  1. `uninstall.sh`：defaults 读真实 root → 列出并**单独确认**是否删除 `Clipboard|Screenshots|ScreenshotHistory`；清理旧 `~/.toolbox`；保留时明确打印保留路径；
+  2. `ToolboxStorage.looksLikeCloudSynced`：识别 iCloud/Dropbox/OneDrive/Google Drive/Box/坚果云；
+  3. `ClipboardSettingsView`：选目录命中云同步路径 → NSAlert 二次确认（可改选）；设置页存储卡片常驻橙色风险提示。
+- **决策记录**：李工 2026-09-08 确认**保持全量记录含密码**（纯本地），A-1 不过滤不加密；配套以 600 权限 + 云同步警告 + 卸载确认兜底。
+- **验证**：卸载脚本 shellcheck 逻辑走读；Swift 修改经 parse/编译门禁（见下条 commit 若拆分）；未改任何交互链路。
+
 ## 2026-09-08 · A-2 数据文件权限收紧（优化阶段 A）
 
 - **问题**：history.db / debug.log / 截图历史实测 0644，多用户与备份可读（安全审计 V2）。

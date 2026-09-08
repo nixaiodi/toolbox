@@ -53,6 +53,26 @@ enum ToolboxStorage {
     return path.prefix(head) + "…" + path.suffix(tail)
   }
 
+  /// 敏感数据目录是否落在常见云同步/网络盘（A-5：全量剪贴板含密码，上云即泄露面）
+  static func looksLikeCloudSynced(_ url: URL) -> Bool {
+    let path = url.path
+    let markers = [
+      "/Mobile Documents/",          // iCloud Drive
+      "/Library/Mobile Documents/",
+      "/CloudDocs/",
+      "/Dropbox/",
+      "/OneDrive/",
+      "/Google Drive/",
+      "/Box/",
+      "/坚果云",
+      "/Nutstore"
+    ]
+    return markers.contains { path.contains($0) }
+  }
+
+  /// 当前数据根是否在云同步路径
+  static var rootLooksCloudSynced: Bool { looksLikeCloudSynced(root) }
+
   // MARK: - 敏感数据权限（A-2：仅属主可读，防多用户/备份旁路）
 
   /// 目录 700 / 文件 600。幂等；失败静默（权限收紧是尽力而为，不阻断业务）。
