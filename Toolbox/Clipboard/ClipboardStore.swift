@@ -100,6 +100,8 @@ final class ClipboardStore {
     exec("PRAGMA journal_mode=WAL;")
     exec("PRAGMA synchronous=NORMAL;")
     exec("PRAGMA busy_timeout=3000;")
+    // A-4：schema 版本号，供后续字段演进做迁移通道（0=未版本化旧库）
+    exec("PRAGMA user_version=1;")
     exec("""
       CREATE TABLE IF NOT EXISTS items (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -136,7 +138,8 @@ final class ClipboardStore {
   // MARK: - 存储位置迁移
 
   /// 迁移存储目录：关库 → 搬运数据与图片 → 新位置重开 → 修正图片绝对路径记录。
-  /// 目标已有 history.db 时保留目标数据（原数据原地不动）。
+  /// - 目标已有 history.db：保留目标数据，**源数据原地不动，也不改写 file_path**（A-4）。
+  /// - 搬运任一步失败：尽力回滚已搬文件，打开原库，返回错误，绝不静默“成功”。
   /// - Parameter completion: 主队列回调；参数为错误信息，nil 表示成功
   func migrate(to newDir: URL, completion: @escaping (String?) -> Void) {
     queue.async { [weak self] in
@@ -174,49 +177,94 @@ final class ClipboardStore {
         self._isOpen = false
       }
 
-      // 2. 搬运数据文件（目标已有库则跳过搬运）
+      // 2. 目标已有库：保留目标，源原地不动，**跳过 file_path 改写**（否则图片路径指向不存在文件）
       let destDB = newDir.appendingPathComponent("history.db")
-      if !fm.fileExists(atPath: destDB.path) {
-        for suffix in ["", "-wal", "-shm"] {
-          let source = oldDir.appendingPathComponent("history.db\(suffix)")
-          if fm.fileExists(atPath: source.path) {
-            try? fm.moveItem(
-              at: source,
-              to: newDir.appendingPathComponent("history.db\(suffix)")
-            )
-          }
+      if fm.fileExists(atPath: destDB.path) {
+        self.databaseDirectory = newDir
+        self.imagesDirectory = newDir.appendingPathComponent("Images", isDirectory: true)
+        self.openLocked()
+        if self.db == nil {
+          // 目标库打不开：回退到原目录，避免功能完全不可用
+          self.databaseDirectory = oldDir
+          self.imagesDirectory = oldDir.appendingPathComponent("Images", isDirectory: true)
+          self.openLocked()
+          DispatchQueue.main.async { completion("目标目录已有库但无法打开，已回退原位置") }
+          return
         }
+        Logger.warning("目标目录已有剪切板库，保留目标数据，源数据未搬运", module: "ClipboardStore")
+        DispatchQueue.main.async { completion(nil) }
+        return
+      }
 
-        // 图片目录：整目录搬；目标已有则逐个合并（同名跳过）
+      // 3. 搬运数据文件；记录已搬清单用于失败回滚
+      var moved: [(from: URL, to: URL)] = []
+      var moveError: String?
+
+      func moveIfPresent(_ source: URL, _ dest: URL) -> Bool {
+        guard fm.fileExists(atPath: source.path) else { return true }
+        do {
+          try fm.moveItem(at: source, to: dest)
+          moved.append((source, dest))
+          return true
+        } catch {
+          moveError = "搬运 \(source.lastPathComponent) 失败：\(error.localizedDescription)"
+          return false
+        }
+      }
+
+      for suffix in ["", "-wal", "-shm"] {
+        guard moveIfPresent(oldDir.appendingPathComponent("history.db\(suffix)"),
+                            newDir.appendingPathComponent("history.db\(suffix)")) else { break }
+      }
+
+      if moveError == nil {
         let srcImages = oldDir.appendingPathComponent("Images", isDirectory: true)
         let destImages = newDir.appendingPathComponent("Images", isDirectory: true)
         if fm.fileExists(atPath: srcImages.path) {
           if !fm.fileExists(atPath: destImages.path) {
-            try? fm.moveItem(at: srcImages, to: destImages)
+            if !moveIfPresent(srcImages, destImages) { /* moveError 已记录 */ }
           } else if let entries = try? fm.contentsOfDirectory(atPath: srcImages.path) {
             for name in entries {
               let from = srcImages.appendingPathComponent(name)
               let to = destImages.appendingPathComponent(name)
               if !fm.fileExists(atPath: to.path) {
-                try? fm.moveItem(at: from, to: to)
+                guard moveIfPresent(from, to) else { break }
               }
             }
           }
         }
       }
 
-      // 3. 新位置重新打开
+      // 4. 任一步失败 → 回滚已搬文件并重开原库
+      if let err = moveError {
+        for item in moved.reversed() {
+          try? fm.moveItem(at: item.to, to: item.from)
+        }
+        self.databaseDirectory = oldDir
+        self.imagesDirectory = oldDir.appendingPathComponent("Images", isDirectory: true)
+        self.openLocked()
+        DispatchQueue.main.async { completion(err + "，已回滚源数据") }
+        return
+      }
+
+      // 5. 新位置重新打开
       self.databaseDirectory = newDir
       self.imagesDirectory = newDir.appendingPathComponent("Images", isDirectory: true)
       self.openLocked()
 
       guard self.db != nil else {
-        DispatchQueue.main.async { completion("新位置数据库打开失败") }
+        // 打不开新库：把数据搬回原处
+        for item in moved.reversed() {
+          try? fm.moveItem(at: item.to, to: item.from)
+        }
+        self.databaseDirectory = oldDir
+        self.imagesDirectory = oldDir.appendingPathComponent("Images", isDirectory: true)
+        self.openLocked()
+        DispatchQueue.main.async { completion("新位置数据库打开失败，已回滚源数据") }
         return
       }
 
-      // 4. 完整性关键：库内 file_path 是绝对路径，必须同步改写到新目录，
-      //    否则迁移后所有图片条目缩略图失效
+      // 6. 完整性关键：库内 file_path 是绝对路径，必须同步改写到新目录
       if let stmt = self.prepare("UPDATE items SET file_path = ?1 || substr(file_path, length(?2) + 1) WHERE file_path IS NOT NULL AND substr(file_path, 1, length(?2)) = ?2") {
         sqlite3_bind_text(stmt, 1, newDir.path, -1, Self.transient)
         sqlite3_bind_text(stmt, 2, oldDir.path, -1, Self.transient)
