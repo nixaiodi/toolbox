@@ -97,8 +97,13 @@ public enum CalloutLayout {
         // 判定"一行放不放得进内框"用的是整行行盒（ascender−descender+leading）。两者在 57.6pt
         // 字号下相差可达 ~7pt；若内框高落在这两条线之间，CT 会把整行全丢（行数 0）→ 文字隐形。
         // 旧实现只 +1pt 余量不够。改为按行数累加行盒冗余，保证内框高永远清过 CT 的丢弃阈值。
-        let lines = max(1, Int(ceil(t.height / max(1, fontSize))))
+        // 行数判定（2026-09-08 用户实锤修复"单字符提交后框自动延伸"）：
+        // CT 包围盒高度 ≈ 1.25×fontSize（含行距），旧式 ceil(t.height / fontSize) 把一行
+        // 判成两行（18/14.4=1.25→ceil=2）→ 单行框被渲染端撑到近两倍高。
+        // 改为除以真实行盒（≈1.14×fontSize，即下方 lineBox）后四舍五入：
+        // 单行 1.25→1、两行 2.1→2，判定不丢行；行盒冗余机制（防"框在字无"）原样保留。
         let lineBox = max(1.02 * fontSize, fontSize + max(fontSize * 0.14, 1))
+        let lines = max(1, Int((t.height / lineBox).rounded()))
         let requiredInner = CGFloat(lines) * lineBox
         let paddedInner = max(t.height, requiredInner)
         return paddedInner + vPad * 2 + 1
