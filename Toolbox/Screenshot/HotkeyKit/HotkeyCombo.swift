@@ -87,6 +87,20 @@ public extension HotkeyCombo {
     }
 }
 
+public extension HotkeyCombo {
+    /// 允许「无修饰键单键」注册的键码白名单：F1–F12（2026-09-03 李工需求：单键 F1 触发截图）。
+    /// 仅放行功能键区——字母/数字等单键若注册为全局热键会劫持系统打字
+    /// （任何输入框按该键都触发截图且字符无法输入），不予支持。
+    static let singleKeyAllowedKeyCodes: Set<UInt32> = [
+        122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111   // F1…F12
+    ]
+
+    /// 无修饰键且键码在白名单内（F1–F12 可单键注册）
+    var isAllowedSingleKey: Bool {
+        modifiers == 0 && Self.singleKeyAllowedKeyCodes.contains(keyCode)
+    }
+}
+
 /// 键码 → 可读键名（含 F 键区）。仅展示用，注册链不受影响。
 public enum HotkeyKeyName {
     public static func name(_ keyCode: UInt32) -> String {

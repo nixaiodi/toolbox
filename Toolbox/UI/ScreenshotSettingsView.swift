@@ -84,7 +84,7 @@ struct ScreenshotSettingsView: View {
           }
         }
         if recordingAction != nil {
-          Text(recordHint ?? "正在录制「\(recordingAction?.displayName ?? "")」…新组合键需含 ⌘ / ⌥ / ⌃，Esc 取消")
+          Text(recordHint ?? "正在录制「\(recordingAction?.displayName ?? "")」…新组合键需含 ⌘ / ⌥ / ⌃，或直接按 F1–F12 单键；Esc 取消")
             .font(.system(size: 10))
             .foregroundColor(recordHint != nil ? Color.orange.opacity(0.9) : .white.opacity(0.55))
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -241,9 +241,14 @@ struct ScreenshotSettingsView: View {
 
       let modifiers = carbonModifiers(from: event.modifierFlags)
       let hasRequiredModifier = modifiers & (Int(controlKey) | Int(optionKey) | Int(cmdKey)) != 0
-      guard hasRequiredModifier else {
-        recordHint = "组合键需包含 ⌘ / ⌥ / ⌃ 至少一个修饰键"
-        return nil
+      if !hasRequiredModifier {
+        // 单键白名单（2026-09-03）：无修饰键仅放行 F1–F12——功能键区不会劫持打字；
+        // 字母/数字等单键注册为全局热键会令系统任何输入场景触发截图，仍要求加修饰键。
+        let candidate = HotkeyCombo(keyCode: UInt32(event.keyCode), modifiers: UInt32(modifiers))
+        guard candidate.isAllowedSingleKey else {
+          recordHint = "需含 ⌘ / ⌥ / ⌃ 修饰键；单键仅支持 F1–F12"
+          return nil
+        }
       }
 
       let combo = HotkeyCombo(keyCode: UInt32(event.keyCode), modifiers: UInt32(modifiers))
