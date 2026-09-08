@@ -145,7 +145,13 @@ extension SelectionView {
         needsDisplay = true
     }
 
-    /// 归一化坐标跨矩形重映射（静态纯函数，SelfTest 有对应语义用例）
+    /// 归一化坐标跨矩形重映射（静态纯函数）。
+    /// 语义 = 标注钉在屏幕像素上（2026-08-24 用户裁定；2026-09-08 用户实锤修复）：
+    /// 归一化契约是 y 向下（见 SelectionView.normalized 铁律），重映射必须先经
+    /// (1 - y) 翻转还原为视图绝对 y、钉住不动、再翻回新矩形的 y 向下归一化。
+    /// 旧实现漏了翻转（ay = minY + y·height，把 y 向下当 y 向上用），端到端效果
+    /// = 标注垂直位移 2×选区中心位移 → 拖边框时标注 1:1 跟着边走（用户看到的
+    /// 「标注反向移动」）；此前测试只验证两点相对位移一致，镜像不破坏相对关系故未拦截。
     static func remapped(_ items: [Annotation], from old: NSRect,
                          to new: NSRect) -> [Annotation] {
         guard old.width > 0, old.height > 0, new.width > 0, new.height > 0 else { return [] }
@@ -153,9 +159,9 @@ extension SelectionView {
             var it = item
             it.points = item.points.map { pt in
                 let ax = old.minX + pt.x * old.width
-                let ay = old.minY + pt.y * old.height
+                let ay = old.minY + (1 - pt.y) * old.height
                 return CGPoint(x: (ax - new.minX) / new.width,
-                               y: (ay - new.minY) / new.height)
+                               y: 1 - (ay - new.minY) / new.height)
             }
             return it
         }

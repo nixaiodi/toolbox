@@ -326,6 +326,31 @@ MainActor.assumeIsolated {
         check(false, "清空删除测试前置：单击进入编辑失败")
     }
 
+    print("== 选区调整时标注钉在屏幕像素（2026-09-08 反向移动修复）==")
+    view.strokeWidth = 4   // 段边界复位
+    clearSelection()
+    view.panelSetRectEllipse(true)
+    _ = view.applyToolSelection(nil)
+    _ = view.applyToolSelection(.rectangle)
+    view.mouseDown(with: mouse(.leftMouseDown, NSPoint(x: 200, y: 300)))
+    view.mouseDragged(with: mouse(.leftMouseDragged, NSPoint(x: 260, y: 340)))
+    view.mouseUp(with: mouse(.leftMouseUp, NSPoint(x: 260, y: 340)))
+    guard let rectAnn = view.engine.items.last, view.engine.items.last?.kind == .rectangle else {
+        check(false, "选区钉位测试前置：矩形落库")
+        return
+    }
+    // 故意拖北边框（垂直中心位移 d/2）：镜像式 y 重映射会让标注产生 2×(d/2)=d 的虚假位移
+    let absBefore = view.viewPoint(fromNormalized: rectAnn.points[0])
+    let selRect = view.confirmedRect!
+    let northY = selRect.minY + 2, midX = selRect.midX
+    view.mouseDown(with: mouse(.leftMouseDown, NSPoint(x: midX, y: northY)))
+    view.mouseDragged(with: mouse(.leftMouseDragged, NSPoint(x: midX, y: northY + 40)))
+    view.mouseUp(with: mouse(.leftMouseUp, NSPoint(x: midX, y: northY + 40)))
+    let absAfter = view.viewPoint(fromNormalized: (view.engine.items.last?.points[0])!)
+    check(abs(absAfter.x - absBefore.x) < 0.5 && abs(absAfter.y - absBefore.y) < 0.5,
+          "拖北边框缩选区：标注绝对位置钉死不动（\(absBefore) → \(absAfter)）")
+    view.panelSetRectEllipse(false)
+
     print("== F4-12：直线/椭圆形态落库与命中 ==")
     view.strokeWidth = 4   // 段边界复位（同上）
     clearSelection()
