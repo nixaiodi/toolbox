@@ -99,7 +99,6 @@ class EdgeDockCoordinator {
   private var lockOrder: [String] = [] // Tracks order of locked sessions (for z-order)
   private var targetSessionID: String? // Session targeted by user click (for hotkey)
   private var lockedDragSessionID: String? // Session being dragged while locked
-  private var lockedDragInitialEdgeX: CGFloat = 0 // Edge X position at drag start
   private var appTerminationObserver: NSObjectProtocol?
   private var screenChangeObserver: NSObjectProtocol?
   private var lastReconcileTime: Date = .distantPast
@@ -117,7 +116,10 @@ class EdgeDockCoordinator {
   // MARK: - Configuration
   private static let approachDistance: CGFloat = 60
   private static let dockDistance: CGFloat = 5
-  private static let unlockDistance: CGFloat = 100
+  /// 锁定窗口解锁阈值：拖拽期间窗口边缘距屏幕边缘超过此距离 → 解除吸附+锁定。
+  /// 判定基准是「窗口实际位移后的位置」，不是鼠标位置（鼠标判定曾导致点击
+  /// 已呼出的锁定窗口即被解锁，2026-09-03 用户反馈）。
+  private static let unlockDistance: CGFloat = 40
   private let titleBarHeight: CGFloat = 60
   private let pollingInterval: TimeInterval = 0.03
   private let ignoredBundleIDs: Set<String> = ["com.apple.dock", "com.apple.finder", "com.toolbox.app"]
@@ -495,11 +497,9 @@ class EdgeDockCoordinator {
     let key = "\(identified.pid)_\(identified.windowID)"
     if lockedSessionIDs.contains(key) {
       targetSessionID = key
-      // Set up drag-to-unlock tracking
+      // Set up drag-to-unlock tracking：仅记录按压起点，解锁判定在真实拖拽
+      // 发生后按「窗口距屏幕边缘距离」进行（见 handleMouseDragged/handleMouseUp）。
       lockedDragSessionID = key
-      if let session = sessions[key], let screen = NSScreen.screens.first(where: { $0.localizedName == session.screenID }) {
-        lockedDragInitialEdgeX = (session.edge == "left") ? screen.frame.minX : screen.frame.maxX
-      }
       isDragging = true
       draggedWindow = identified
       hasWindowMoved = false
@@ -527,23 +527,27 @@ class EdgeDockCoordinator {
   private func handleMouseDragged(cgLocation: CGPoint) {
     guard isDragging, let identified = draggedWindow, let initialPos = initialWindowPosition else { return }
     
-    // Drag-to-unlock: check if locked window moved far enough from edge.
-    // 双判定：鼠标实时距离（主，不依赖 CGWindowList 缓存）+ 窗口位置距离（兜底）。
-    // 任一超过 unlockDistance 立即解锁，保证拖走窗口时响应迅速、无视觉残留。
+    // Drag-to-unlock：只在窗口真实移动时监听，纯点击永不解锁。
+    // ① 先用窗口实际位移（阈值与普通拖拽一致 5px）区分「点击」和「拖拽」——
+    //    按压抖动/无移动的点击不解锁（2026-09-03 用户反馈：点击已呼出的
+    //    锁定窗口不得解除锁定）。
+    // ② 解锁判定只看「窗口边缘距屏幕边缘的距离」，不看鼠标位置：呼出态窗口
+    //    整体在屏幕内，窗口中部的鼠标距边缘远超阈值，旧 max(鼠标,窗口) 判定
+    //    会在纯点击的第一帧 dragged 事件就误解锁。
     if let sessionID = lockedDragSessionID, let session = sessions[sessionID] {
-      let mouseDist = edgeDistance(
-        for: NSEvent.mouseLocation, edge: session.edge, screenID: session.screenID
-      )
-      var windowDist: CGFloat = 0
-      if let currentBounds = getCGWindowBounds(windowID: identified.windowID) {
-        windowDist = edgeDistance(
-          forBounds: currentBounds, edge: session.edge, screenID: session.screenID
-        )
+      guard let currentBounds = getCGWindowBounds(windowID: identified.windowID) else { return }
+      if !hasWindowMoved {
+        let dx = abs(currentBounds.origin.x - initialPos.x)
+        let dy = abs(currentBounds.origin.y - initialPos.y)
+        if dx > 5 || dy > 5 { hasWindowMoved = true }
       }
-      let distFromEdge = max(mouseDist, windowDist)
-      if distFromEdge > Self.unlockDistance {
+      guard hasWindowMoved else { return }
+      let windowDist = edgeDistance(
+        forBounds: currentBounds, edge: session.edge, screenID: session.screenID
+      )
+      if windowDist > Self.unlockDistance {
         Logger.info(
-          "Drag-to-unlock: \(session.appName) moved \(distFromEdge)px from edge (mouse=\(mouseDist) window=\(windowDist))",
+          "Drag-to-unlock: \(session.appName) window \(windowDist)px from edge (> \(Int(Self.unlockDistance)))",
           module: "EdgeDock"
         )
         performDragUnlock(key: sessionID)
@@ -564,22 +568,32 @@ class EdgeDockCoordinator {
   private func handleMouseUp(cgLocation: CGPoint) {
     defer { resetDragState(hideIndicator: false) }
 
-    // 锁定窗口拖拽松手兜底：拖拽过程中若未触发解锁（如拖离距离未超阈值），
-    // 松手时按鼠标实时位置再判定一次，保证锁定/解锁状态与窗口位置一致，
-    // 避免 overlay（锁定线条/磨砂条）在窗口离开边缘后仍然残留。
+    // 锁定窗口松手兜底：仅当本次按压期间窗口发生真实位移、且窗口边缘距屏幕
+    // 边缘超过 unlockDistance 才解锁。纯点击（窗口没动）不改变锁定状态——
+    // 旧版按鼠标位置判定，呼出态窗口中部鼠标距边缘远超阈值，导致点击即解锁。
+    // 拖拽中途已解锁的场景（performDragUnlock 后 resetDragState）不会进入本分支。
     if let sessionID = lockedDragSessionID, let session = sessions[sessionID] {
-      let mouseDist = edgeDistance(
-        for: NSEvent.mouseLocation, edge: session.edge, screenID: session.screenID
-      )
-      if mouseDist > Self.unlockDistance {
-        Logger.info(
-          "Drag-to-unlock (mouse up fallback): \(session.appName) \(mouseDist)px from edge",
-          module: "EdgeDock"
+      if hasWindowMoved, let windowID = draggedWindow?.windowID,
+         let currentBounds = getCGWindowBounds(windowID: windowID) {
+        let windowDist = edgeDistance(
+          forBounds: currentBounds, edge: session.edge, screenID: session.screenID
         )
-        performDragUnlock(key: sessionID)
+        if windowDist > Self.unlockDistance {
+          Logger.info(
+            "Drag-to-unlock (mouse up): \(session.appName) window \(windowDist)px from edge",
+            module: "EdgeDock"
+          )
+          performDragUnlock(key: sessionID)
+        } else {
+          Logger.debug(
+            "Locked window moved but still \(windowDist)px from edge, keeping locked",
+            module: "EdgeDock"
+          )
+        }
       } else {
         Logger.debug(
-          "Locked drag ended near edge (\(mouseDist)px), keeping locked", module: "EdgeDock"
+          "Locked window click without real move, keeping locked: \(session.appName)",
+          module: "EdgeDock"
         )
       }
       return
@@ -1251,12 +1265,6 @@ class EdgeDockCoordinator {
     updateOverlayForEdge(session.edge, animated: false)
     savePersistence()
     Logger.info("Drag-unlocked: \(session.appName) (\(session.windowID))", module: "EdgeDock")
-  }
-
-  /// 点到所在屏幕边缘的水平距离（AppKit 坐标；CG 坐标 X 轴与 AppKit 一致，可直接复用）。
-  private func edgeDistance(for point: NSPoint, edge: String, screenID: String) -> CGFloat {
-    guard let screen = NSScreen.screens.first(where: { $0.localizedName == screenID }) else { return 0 }
-    return (edge == "left") ? (point.x - screen.frame.minX) : (screen.frame.maxX - point.x)
   }
 
   /// 窗口 bounds（CG 坐标）到所在屏幕边缘的水平距离。
