@@ -162,5 +162,10 @@ class SettingsService: ObservableObject {
     self.clipboardMaxItems = UserDefaults.standard.object(forKey: AppSettings.clipboardMaxItems) as? Int ?? 200
     self.toolboxStorageRoot = UserDefaults.standard.string(forKey: AppSettings.toolboxStorageRoot) ?? ""
     self.enableScreenshot = UserDefaults.standard.object(forKey: AppSettings.enableScreenshot) as? Bool ?? true
+    // A-2：启动时对已有数据目录补一次 700（旧版创建的可能是 755）
+    ToolboxStorage.ensureProtectedDirectory(ToolboxStorage.root)
+    ToolboxStorage.ensureProtectedDirectory(ToolboxStorage.clipboardDirectory)
+    ToolboxStorage.ensureProtectedDirectory(ToolboxStorage.screenshotSaveDirectory)
+    ToolboxStorage.ensureProtectedDirectory(ToolboxStorage.screenshotHistoryDirectory)
   }
 }

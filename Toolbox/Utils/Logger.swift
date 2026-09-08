@@ -77,6 +77,10 @@ enum Logger {
 
   /// 标记一次新启动，在日志中写入分隔线
   static func markSessionStart() {
+    // A-2：旧版创建的 debug.log 可能仍是 0644，启动时补一次收紧
+    if let url = logFileURL, FileManager.default.fileExists(atPath: url.path) {
+      protectLogFile(url)
+    }
     guard let url = logFileURL else { return }
     ensureLogDirectory()
     rotateIfNeeded()
@@ -146,6 +150,9 @@ enum Logger {
     var isDir: ObjCBool = false
     if FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue {
       try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+      if let url = logFileURL, FileManager.default.fileExists(atPath: url.path) {
+        protectLogFile(url)
+      }
       return
     }
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
