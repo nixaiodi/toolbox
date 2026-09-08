@@ -211,6 +211,25 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
 
     menu.addItem(NSMenuItem.separator())
 
+    // B-5：诊断入口
+    let openLogItem = NSMenuItem(
+      title: "打开日志文件夹",
+      action: #selector(openLogFolder),
+      keyEquivalent: ""
+    )
+    openLogItem.target = self
+    menu.addItem(openLogItem)
+
+    let copyDiagItem = NSMenuItem(
+      title: "复制诊断信息",
+      action: #selector(copyDiagnostics),
+      keyEquivalent: ""
+    )
+    copyDiagItem.target = self
+    menu.addItem(copyDiagItem)
+
+    menu.addItem(NSMenuItem.separator())
+
     let aboutItem = NSMenuItem(
       title: "关于",
       action: #selector(showAboutAction),
@@ -236,6 +255,44 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
   /// 菜单关闭后清除 statusItem.menu，恢复左键点击行为
   func menuDidClose(_ menu: NSMenu) {
     statusItem.menu = nil
+  }
+
+  // MARK: - B-5 诊断
+
+  @objc private func openLogFolder() {
+    let dir = FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent("Library/Logs/Toolbox", isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    NSWorkspace.shared.open(dir)
+    Logger.info("Opened log folder via menu", module: "MenuBar")
+  }
+
+  @objc private func copyDiagnostics() {
+    let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "未知"
+    let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "未知"
+    let os = ProcessInfo.processInfo.operatingSystemVersionString
+    let docked = AppDelegate.dockedWindowCount
+    var lines: [String] = []
+    lines.append("工具箱诊断信息")
+    lines.append("版本：\(version)（\(build)）")
+    lines.append("系统：\(os)")
+    lines.append("权限：辅助功能=\(accessibilityService.isAccessibilityTrusted) 屏幕录制=\(accessibilityService.isScreenRecordingGranted)")
+    lines.append("暂停=\(settingsService.isPaused) 吸附会话=\(docked)")
+    // 最近日志尾部：不含完整窗口标题以外的用户内容仍可能在日志里，只取计数与级别摘要
+    let logURL = FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent("Library/Logs/Toolbox/debug.log")
+    if let data = try? Data(contentsOf: logURL), let text = String(data: data, encoding: .utf8) {
+      let tail = text.split(separator: "\n").suffix(20).joined(separator: "\n")
+      lines.append("—— 最近日志（20 行）——")
+      lines.append(tail)
+    } else {
+      lines.append("（无日志文件）")
+    }
+    let pb = NSPasteboard.general
+    pb.clearContents()
+    pb.setString(lines.joined(separator: "\n"), forType: .string)
+    Logger.info("Diagnostics copied to pasteboard", module: "MenuBar")
+    ToastHUD.show("诊断信息已复制到剪贴板")
   }
 
   @objc private func togglePause() {

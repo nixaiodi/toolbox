@@ -8,6 +8,8 @@ class AccessibilityService: NSObject, ObservableObject {
   @Published var allPermissionsGranted: Bool = false
 
   var onAllPermissionsGranted: (() -> Void)?
+  /// B-4：权限从「齐全」变为「缺失」时回调（主线程）
+  var onPermissionsRevoked: (() -> Void)?
 
   private var permissionCheckTimer: Timer?
   private let periodicCheckInterval: TimeInterval = 5.0
@@ -36,10 +38,10 @@ class AccessibilityService: NSObject, ObservableObject {
 
   func checkAccessibilityPermission() -> Bool {
     let trusted = AXIsProcessTrusted()
-    let previous = isAccessibilityTrusted
     DispatchQueue.main.async { [weak self] in
-      self?.isAccessibilityTrusted = trusted
-      if !previous && trusted { self?.updateAllGranted() }
+      guard let self else { return }
+      self.isAccessibilityTrusted = trusted
+      self.evaluateGrantState()
     }
     return trusted
   }
@@ -51,11 +53,10 @@ class AccessibilityService: NSObject, ObservableObject {
     } else {
       granted = false
     }
-    let previous = isScreenRecordingGranted
     DispatchQueue.main.async { [weak self] in
-      self?.isScreenRecordingGranted = granted
-      if granted && !previous { self?.updateAllGranted() }
-      if !granted && previous { self?.allPermissionsGranted = false }
+      guard let self else { return }
+      self.isScreenRecordingGranted = granted
+      self.evaluateGrantState()
     }
     return granted
   }
@@ -65,7 +66,7 @@ class AccessibilityService: NSObject, ObservableObject {
     let trusted = AXIsProcessTrustedWithOptions(options)
     DispatchQueue.main.async { [weak self] in
       self?.isAccessibilityTrusted = trusted
-      if trusted { self?.updateAllGranted() }
+      if trusted { self?.evaluateGrantState() }
     }
   }
 
@@ -102,19 +103,36 @@ class AccessibilityService: NSObject, ObservableObject {
     permissionCheckTimer = nil
   }
 
+  /// Popover 每次显示时调用（事件驱动，零常驻成本）——B-4 补授盲区
+  func refreshPermissionsNow() {
+    performPeriodicCheck()
+  }
+
   private func performPeriodicCheck() {
+    // check* 内部异步回主线程后会 evaluateGrantState
     checkAccessibilityPermission()
     checkScreenRecordingPermission()
   }
 
-  private func updateAllGranted() {
+  /// 统一评估授权态：齐全→初始化/停表；从有变无→吊销回调并重启轮询（B-4）
+  private func evaluateGrantState() {
     let granted = isAccessibilityTrusted && isScreenRecordingGranted
     let wasGranted = allPermissionsGranted
     allPermissionsGranted = granted
     if !wasGranted && granted {
       onAllPermissionsGranted?()
-      // 权限已全部授予，停止轮询以节省 CPU
       stopPeriodicCheck()
+      ToastHUD.hideSticky()
+      return
+    }
+    // 全权限态 → 缺失：吊销处理（B-4）
+    if wasGranted && !granted {
+      Logger.warning(
+        "Permissions revoked (AX=\(isAccessibilityTrusted) Screen=\(isScreenRecordingGranted))",
+        module: "Permissions"
+      )
+      onPermissionsRevoked?()
+      startPeriodicCheck()
     }
   }
 }

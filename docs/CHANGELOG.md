@@ -5,6 +5,17 @@
 
 ---
 
+## 2026-09-08 · 阶段 B：失败可见与可发现（B-1~B-5）
+
+- **B-1 ToastHUD**（`Overlay/ToastHUD.swift`）：屏幕下方居中、Task.sleep 淡出、无常驻资源。
+  接入：吸附失败 / 隐藏 settle 未收敛 / 访达等窗口拖拽不支持排列。
+- **B-2 EdgeDock 首次吸附教学卡**：成功吸附后一次（`hasShownDockTutorial`），四行操作提示 6s。
+- **B-3 Popover 欢迎卡片**：权限齐全后首次显示功能速览（`hasSeenWelcome`），点「知道了」关闭。
+- **B-4 权限自愈**：启动即轮询（未齐全时）；Popover 显示时主动检测；吊销→恢复吸附窗口+挂起引擎+常驻 toast；补授→resume 引擎+收起 toast。
+- **B-5 诊断入口**：右键菜单「打开日志文件夹」「复制诊断信息」（版本/权限/吸附数/最近 20 行日志）。
+- **能耗**：无新增常驻 Timer/EventTap；toast 事件触发创建；权限轮询仅未齐全期间运行。
+- **验证**：./build.sh 三道门禁全绿。
+
 ## 2026-09-08 · A-5 卸载脚本与云同步路径警告（优化阶段 A 收尾）
 
 - **问题**：`uninstall.sh` 只删 `~/.toolbox`，真实数据在 `Application Support/Toolbox` 或自定义 `toolboxStorageRoot`（含明文剪贴板库）；存储目录可无警告指到云同步盘。

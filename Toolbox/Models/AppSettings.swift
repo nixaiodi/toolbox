@@ -49,4 +49,11 @@ enum AppSettings {
 
   /// 截图功能开关（默认 true；关闭即注销全部截图热键并结束会话）
   static let enableScreenshot = "enableScreenshot"
+
+  // MARK: - 引导与反馈（阶段 B）
+
+  /// EdgeDock 首次吸附教学卡是否已展示（B-2）
+  static let hasShownDockTutorial = "hasShownDockTutorial"
+  /// Popover 欢迎卡片是否已展示（B-3）
+  static let hasSeenWelcome = "hasSeenWelcome"
 }

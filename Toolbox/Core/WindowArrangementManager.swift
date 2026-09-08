@@ -17,6 +17,7 @@ class WindowArrangementManager: NSObject {
   private var eventMonitor: Any?
   private var state: State = .idle
   private var isDragging = false
+  private var ignoredWindowFeedbackDone = false
   private var mouseButtonHeld = false
   private var draggedAXElement: AXUIElement?
   private var draggedWindowID: CGWindowID?
@@ -159,8 +160,23 @@ class WindowArrangementManager: NSObject {
     CGWindowHelpers.invalidateWindowListCache()
 
     guard let info = identifyWindow(at: loc) else { return }
-    guard !shouldIgnore(pid: info.pid) else { return }
-    guard isResizable(info.axElement) else { return }
+    // B-1：访达等忽略窗口——仍跟踪真实拖拽，仅用于失败反馈，不启动排列
+    if shouldIgnore(pid: info.pid) || !isResizable(info.axElement) {
+      // 只在标题栏按下时挂反馈跟踪（不显示 Snap 条）
+      let mouseAppKitIgnored = CGWindowHelpers.cgToFlipped(loc)
+      if isInTitleBar(mouseAppKit: mouseAppKitIgnored, axElement: info.axElement, windowID: info.windowID) {
+        // 不设 mouseButtonHeld / draggedAXElement：evaluateState 不会进入排列
+        isDragging = true
+        draggedWindowID = info.windowID
+        draggedWindowPID = info.pid
+        hasWindowMoved = false
+        ignoredWindowFeedbackDone = false
+        if let bounds = getCGWindowBounds(windowID: info.windowID) {
+          initialWindowPosition = bounds.origin
+        }
+      }
+      return
+    }
 
     // 只在窗口标题栏区域（顶部 60pt）内才启动排列追踪
     // 鼠标从 CGEvent 来是 CG 坐标，需要转为 AppKit 坐标后与窗口位置比较
@@ -187,7 +203,25 @@ class WindowArrangementManager: NSObject {
   }
 
   private func handleMouseDragged(_ loc: CGPoint) {
-    guard isDragging, draggedAXElement != nil else { return }
+    guard isDragging else { return }
+
+    // 忽略窗口（访达等）：真实拖动后提示一次，不启动排列轮询
+    if draggedAXElement == nil {
+      if !hasWindowMoved, !ignoredWindowFeedbackDone,
+         let windowID = draggedWindowID, let initialPos = initialWindowPosition {
+        if let currentBounds = getCGWindowBounds(windowID: windowID) {
+          let dx = abs(currentBounds.origin.x - initialPos.x)
+          let dy = abs(currentBounds.origin.y - initialPos.y)
+          if dx > 5 || dy > 5 {
+            hasWindowMoved = true
+            ignoredWindowFeedbackDone = true
+            ToastHUD.show("该窗口不支持排列")
+            Logger.info("Arrange: ignored window drag feedback WID=\(windowID)", module: "Arrange")
+          }
+        }
+      }
+      return
+    }
 
     // 检测窗口是否实际移动
     if !hasWindowMoved, let windowID = draggedWindowID, let initialPos = initialWindowPosition {
@@ -267,6 +301,7 @@ class WindowArrangementManager: NSObject {
     initialWindowPosition = nil
     hasWindowMoved = false
     hoveredOption = nil
+    ignoredWindowFeedbackDone = false
     overlayWindow.snapLayoutsView?.resetForHide()
     stopPolling()
     if wasDragging {

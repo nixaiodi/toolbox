@@ -31,6 +31,7 @@ struct PopoverView: View {
   @ObservedObject var settingsService: SettingsService
 
   @State private var selectedTab: PopoverTab = .screenshot
+  @State private var showWelcome = !UserDefaults.standard.bool(forKey: AppSettings.hasSeenWelcome)
 
   private var visibleTabs: [PopoverTab] {
     PopoverTab.allCases
@@ -41,6 +42,12 @@ struct PopoverView: View {
       headerView
 
       if accessibilityService.allPermissionsGranted {
+        if showWelcome {
+          welcomeCard
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+        }
+
         pillTabBar
           .padding(.top, 2)
 
@@ -56,6 +63,10 @@ struct PopoverView: View {
           .padding(.bottom, 14)
       }
     }
+    .onAppear {
+      // B-4：面板每次显示时主动检测权限（事件驱动，零常驻）
+      accessibilityService.refreshPermissionsNow()
+    }
     .frame(width: 340)
     .background(BlurView())
     .clipShape(RoundedRectangle(cornerRadius: 18))
@@ -64,6 +75,56 @@ struct PopoverView: View {
         .stroke(Color.white.opacity(0.15), lineWidth: 0.5)
     )
     .preferredColorScheme(.dark)
+  }
+
+  // MARK: - Welcome（B-3）
+
+  private var welcomeCard: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Text("快速了解")
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundColor(.white.opacity(0.9))
+        Spacer()
+        Button("知道了") {
+          UserDefaults.standard.set(true, forKey: AppSettings.hasSeenWelcome)
+          withAnimation(.easeOut(duration: 0.15)) { showWelcome = false }
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 11))
+        .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1))
+      }
+      welcomeRow(icon: "rectangle.lefthalf.inset.filled", title: "边缘吸附", detail: "窗口拖到屏幕左右边缘吸附隐藏，悬停预览、单击取回")
+      welcomeRow(icon: "rectangle.split.3x1", title: "顶部排列", detail: "拖标题栏到屏幕顶部，选择左半/全屏/右半")
+      welcomeRow(icon: "macwindow.on.rectangle", title: "调度中心增强", detail: "调度中心里悬停缩略图可关闭/最小化窗口")
+    }
+    .padding(12)
+    .background(
+      RoundedRectangle(cornerRadius: 12)
+        .fill(Color.white.opacity(0.06))
+        .overlay(
+          RoundedRectangle(cornerRadius: 12)
+            .stroke(Color.white.opacity(0.1), lineWidth: 0.5)
+        )
+    )
+  }
+
+  private func welcomeRow(icon: String, title: String, detail: String) -> some View {
+    HStack(alignment: .top, spacing: 8) {
+      Image(systemName: icon)
+        .font(.system(size: 12))
+        .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1).opacity(0.9))
+        .frame(width: 16)
+      VStack(alignment: .leading, spacing: 1) {
+        Text(title)
+          .font(.system(size: 11, weight: .medium))
+          .foregroundColor(.white.opacity(0.88))
+        Text(detail)
+          .font(.system(size: 10))
+          .foregroundColor(.white.opacity(0.5))
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
   }
 
   // MARK: - Header

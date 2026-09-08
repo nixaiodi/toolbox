@@ -145,7 +145,25 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     // 5. 设置权限授权后的回调
     accessibility.onAllPermissionsGranted = { [weak self] in
-      self?.initializeCoreEngine()
+      guard let self else { return }
+      if self.coreEngineInitialized {
+        // B-4：吊销后补授 → 仅 resume，不重建组件
+        self.resumeEngineAfterPermissionRestore()
+      } else {
+        self.initializeCoreEngine()
+      }
+    }
+
+    // B-4：权限被吊销 → 先恢复吸附窗口、挂起引擎、常驻提示
+    accessibility.onPermissionsRevoked = { [weak self] in
+      guard let self else { return }
+      Logger.warning("Handling permission revoke — restoring docked windows", module: "AppDelegate")
+      self.edgeDockCoordinator?.restoreAllWindows()
+      self.suspendEngineForPermissionLoss()
+      ToastHUD.show(
+        "系统权限被撤销，窗口调度已暂停\n请在「系统设置 → 隐私与安全性」重新授权",
+        duration: 0
+      )
     }
 
     // 6. 检查权限，都已授权则初始化核心引擎
@@ -153,6 +171,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     accessibility.checkScreenRecordingPermission()
     if accessibility.allPermissionsGranted {
       initializeCoreEngine()
+    } else {
+      // B-4：未齐全时从启动即轮询，补授后自动初始化（此前只在引擎 init 后才 start）
+      accessibility.startPeriodicCheck()
     }
 
     // 截图模块入口经 ScreenshotModule.active 静态引用被菜单栏/Popover 访问，
@@ -243,6 +264,31 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     .sink { [weak coordinator] _, _ in
       coordinator?.applyHotkey()
     }
+  }
+
+  /// B-4：权限吊销时挂起核心引擎（可逆；保持 coreEngineInitialized，补授后走 resume）
+  private func suspendEngineForPermissionLoss() {
+    edgeDockCoordinator?.suspend()
+    windowArrangementManager?.suspend()
+    scrollWheelFlipper?.suspend()
+    missionControlDetector?.stopDetection()
+    windowHoverTracker?.stopTracking()
+    eventTapManager?.uninstall()
+    keyboardInterceptor?.deactivate()
+    Logger.info("Core engine suspended due to permission loss", module: "AppDelegate")
+  }
+
+  /// B-4：权限补授后恢复引擎（组件已存在，只 resume/install）
+  private func resumeEngineAfterPermissionRestore() {
+    guard coreEngineInitialized else { return }
+    edgeDockCoordinator?.resume()
+    windowArrangementManager?.resume()
+    if settingsService?.enableScrollWheelFlip == true {
+      scrollWheelFlipper?.install()
+    }
+    missionControlDetector?.startDetection()
+    eventTapManager?.install()
+    Logger.info("Core engine resumed after permission restore", module: "AppDelegate")
   }
 
   // MARK: - Core Engine Initialization
@@ -353,6 +399,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     highlight.register(with: tapManager)
 
     detector.startDetection()
+    // 权限齐全后停表由 AccessibilityService.evaluateGrantState 负责
     accessibilityService?.startPeriodicCheck()
 
     // 连接交通灯点击 → 窗口操作
