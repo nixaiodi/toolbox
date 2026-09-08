@@ -53,6 +53,20 @@ enum ToolboxStorage {
     return path.prefix(head) + "…" + path.suffix(tail)
   }
 
+  // MARK: - 敏感数据权限（A-2：仅属主可读，防多用户/备份旁路）
+
+  /// 目录 700 / 文件 600。幂等；失败静默（权限收紧是尽力而为，不阻断业务）。
+  static func protectPrivate(_ url: URL, isDirectory: Bool = false) {
+    let perms: NSNumber = isDirectory ? 0o700 : 0o600
+    try? FileManager.default.setAttributes([.posixPermissions: perms], ofItemAtPath: url.path)
+  }
+
+  /// 创建（若不存在）并收紧为 700 的数据目录。
+  static func ensureProtectedDirectory(_ url: URL) {
+    try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    protectPrivate(url, isDirectory: true)
+  }
+
   // MARK: - 一次性旧设置键迁移（SettingsService.init 时调用，幂等）
 
   /// 旧键 clipboardStoragePath 指向「剪切板目录本身」；新键 toolboxStorageRoot

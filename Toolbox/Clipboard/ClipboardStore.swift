@@ -74,6 +74,9 @@ final class ClipboardStore {
         at: dir.appendingPathComponent("Images", isDirectory: true),
         withIntermediateDirectories: true
       )
+      // A-2：历史库含全量复制内容，目录 700 / 库文件 600
+      ToolboxStorage.protectPrivate(dir, isDirectory: true)
+      ToolboxStorage.protectPrivate(dir.appendingPathComponent("Images", isDirectory: true), isDirectory: true)
       databaseDirectory = dir
       imagesDirectory = dir.appendingPathComponent("Images", isDirectory: true)
       openLocked()
@@ -113,6 +116,10 @@ final class ClipboardStore {
       CREATE INDEX IF NOT EXISTS idx_items_category ON items(category, created_at DESC);
     """)
     _isOpen = true
+    // A-2：SQLite 会创建 -wal/-shm，整组收紧为仅属主可读写
+    for name in ["history.db", "history.db-wal", "history.db-shm"] {
+      ToolboxStorage.protectPrivate(databaseDirectory.appendingPathComponent(name))
+    }
     Logger.info("剪切板数据库就绪: \(path)", module: "ClipboardStore")
   }
 
@@ -457,8 +464,10 @@ final class ClipboardStore {
     let dir = imagesDirectory.appendingPathComponent(prefix, isDirectory: true)
     do {
       try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+      ToolboxStorage.protectPrivate(dir, isDirectory: true)
       let url = dir.appendingPathComponent("\(hash).png")
       try data.write(to: url, options: .atomic)
+      ToolboxStorage.protectPrivate(url)
       return url.path
     } catch {
       Logger.error("剪切板图片落盘失败: \(error.localizedDescription)", module: "ClipboardStore")

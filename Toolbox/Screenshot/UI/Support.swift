@@ -117,7 +117,7 @@ enum SaveFolder {
     static var url: URL { ToolboxStorage.screenshotSaveDirectory }
 
     static func ensureExists() {
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        ToolboxStorage.ensureProtectedDirectory(url)
     }
 
     /// 在 Finder 中显示（不存在则先创建）

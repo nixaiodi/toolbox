@@ -5,6 +5,12 @@
 
 ---
 
+## 2026-09-08 · A-2 数据文件权限收紧（优化阶段 A）
+
+- **问题**：history.db / debug.log / 截图历史实测 0644，多用户与备份可读（安全审计 V2）。
+- **做法**：`ToolboxStorage.protectPrivate/ensureProtectedDirectory`（目录 700 / 文件 600）；接线 ClipboardStore（库+WAL+Images）、HistoryStore（本地 helper，Kit 不引宿主）、Logger（目录+debug.log+归档）、截图保存目录。记录策略不变（李工确认继续全量记录含密码）。
+- **验证**：SelfTest 96/0、F4 迁移 18/18、全量编译通过。
+
 ## 2026-09-08 · A-3 HistoryStore 损坏容灾（优化阶段 A）
 
 - **问题**：`index.json` 解码失败时 `loadAll()` 返回 `[]`，下一次 `record` 会覆盖索引并 `prune` 删光全部历史 PNG（数据丢失级）。

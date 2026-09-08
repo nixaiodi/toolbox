@@ -49,6 +49,8 @@ enum Logger {
     let dir = URL(fileURLWithPath: NSHomeDirectory())
       .appendingPathComponent("Library/Logs/Toolbox")
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    // A-2：日志可能含窗口标题等元数据，目录 700
+    try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
     return dir
   }()
 
@@ -129,6 +131,7 @@ enum Logger {
         if !FileManager.default.fileExists(atPath: url.path) {
           ensureLogDirectory()
           try? data.write(to: url, options: .atomic)
+          protectLogFile(url)
         } else {
           appendData(data, to: url)
         }
@@ -142,9 +145,16 @@ enum Logger {
     guard let dir = logDir else { return }
     var isDir: ObjCBool = false
     if FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue {
+      try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
       return
     }
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+  }
+
+  /// 日志文件 600（A-2）。写路径首次创建与轮转归档后各调用一次。
+  private static func protectLogFile(_ url: URL) {
+    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
   }
 
   // MARK: - 日志轮转
@@ -168,6 +178,7 @@ enum Logger {
     let archiveURL = dir.appendingPathComponent(archiveName)
 
     try? FileManager.default.moveItem(at: url, to: archiveURL)
+    protectLogFile(archiveURL)
     cleanOldArchives()
   }
 

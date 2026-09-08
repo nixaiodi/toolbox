@@ -64,6 +64,7 @@ public enum HistoryStore {
         guard target.standardizedFileURL != legacy.standardizedFileURL else { return }
         do {
             try fm.createDirectory(at: target, withIntermediateDirectories: true)
+            protectPrivate(target, isDirectory: true)
         } catch {
             NSLog("⚠️ 截图历史迁移中止：目标目录创建失败 \(error)")
             return
@@ -110,16 +111,24 @@ public enum HistoryStore {
     private static var indexURL: URL { dir.appendingPathComponent("index.json") }
     private static var backupURL: URL { dir.appendingPathComponent("index.json.bak") }
 
+    /// Kit 纯净：不引用宿主 ToolboxStorage，本地收紧权限（A-2）。
+    private static func protectPrivate(_ url: URL, isDirectory: Bool = false) {
+        let perms: NSNumber = isDirectory ? 0o700 : 0o600
+        try? FileManager.default.setAttributes([.posixPermissions: perms], ofItemAtPath: url.path)
+    }
+
     /// 记录一次截图。写文件 + 追加索引（单次小 IO）。
     @discardableResult
     public static func record(png: Data, width: Int, height: Int) -> HistoryEntry? {
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            protectPrivate(dir, isDirectory: true)
             let entry = HistoryEntry(id: UUID(),
                                      created: Date(),
                                      file: "\(UUID().uuidString).png",
                                      width: width, height: height)
             try png.write(to: entry.imageURL, options: .atomic)
+            protectPrivate(entry.imageURL)
             let loaded = loadAll()
             var list = loaded.entries
             list.insert(entry, at: 0)
@@ -278,9 +287,11 @@ public enum HistoryStore {
         if fm.fileExists(atPath: indexURL.path) {
             try? fm.removeItem(at: backupURL)
             try? fm.copyItem(at: indexURL, to: backupURL)
+            protectPrivate(backupURL)
         }
         do {
             try data.write(to: indexURL, options: .atomic)
+            protectPrivate(indexURL)
         } catch {
             NSLog("⚠️ 截图历史索引写入失败: \(error)")
         }
