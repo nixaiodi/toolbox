@@ -76,6 +76,9 @@ final class ScreenshotModule {
         if coordinator.isActive {
             coordinator.teardown()
         }
+        // 权限引导链必须一起断开：否则停用后用户补授权，0.75s 轮询仍会
+        // 重试原操作（全屏路径没有 active 检查，会真的截图并写剪贴板）。
+        permission.cancelOnboarding()
         Logger.info("截图模块已停用", module: "Screenshot")
     }
 

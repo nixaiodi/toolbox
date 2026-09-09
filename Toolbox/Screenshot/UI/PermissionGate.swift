@@ -4,11 +4,17 @@ import CoreGraphics
 /// 屏幕录制权限引导（better-shot/macshot 成熟模式）：
 /// preflight 失败 → 图示引导窗 + 0.75s 临时轮询 Timer；
 /// 授权达成立即 invalidate 并回调重试原操作 —— 这是全应用唯一合法的临时轮询（铁律①例外项，已注明归属会话）。
+///
+/// 生命周期约定（2026-09-09 P1-3）：引导窗是 `.closable` 的，用户点 × 必须
+/// 等同于 teardown——否则 `onboardingWindow` 永不为 nil，`guard onboardingWindow == nil`
+/// 会把此后所有引导请求静默吞掉（按热键毫无反馈），0.75s 轮询也会一直跑下去。
 @MainActor
 final class PermissionGate: NSObject {
 
     private var pollTimer: Timer?
     private var onboardingWindow: NSWindow?
+    /// 用户关闭引导窗的通知观察者（teardown 时一并注销）
+    private var closeObserver: NSObjectProtocol?
 
     /// 返回当前是否已授权；未授权时弹引导窗并在授权后自动调用 onGranted。
     @discardableResult
@@ -67,6 +73,14 @@ final class PermissionGate: NSObject {
         NSApp.activate(ignoringOtherApps: true)
         onboardingWindow = window
 
+        // 用户点 ×（或 ⌘W）关闭引导窗 = 放弃本次引导：必须 teardown，
+        // 否则引用不清空 → 后续所有引导请求被 guard 吞掉、轮询永不停止。
+        closeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: window, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.teardown() }
+        }
+
         // —— 唯一合法的临时轮询：0.75s，tolerance 10%，授权即销毁 ——
         let timer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -85,10 +99,23 @@ final class PermissionGate: NSObject {
         }
     }
 
+    /// 模块停用时由宿主调用：收掉引导窗与轮询，断开授权回调链。
+    /// 不这么做的话，用户在「关闭截图功能」之后补授权，旧回调仍会重试原操作
+    /// （2026-09-09 P1-3 第三点）。
+    func cancelOnboarding() {
+        teardown()
+    }
+
+    /// 幂等收尾：先摘观察者再关窗，避免 close() 触发 willClose 递归回到这里。
     private func teardown() {
         pollTimer?.invalidate()
         pollTimer = nil
-        onboardingWindow?.close()
+        if let observer = closeObserver {
+            NotificationCenter.default.removeObserver(observer)
+            closeObserver = nil
+        }
+        let window = onboardingWindow
         onboardingWindow = nil
+        window?.close()
     }
 }

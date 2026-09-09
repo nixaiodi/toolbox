@@ -109,9 +109,13 @@ final class SessionCoordinator {
 
     func start(mode: Mode) {
         Self.perfStart = CFAbsoluteTime()
+        // 任何新会话开始前先收尾旧会话（2026-09-09 P1-4）：区域会话的覆盖层
+        // 铺满屏幕，此时按 ⌥F/⌥D 会把覆盖层与工具栏一起拍进图里
+        // （OverlayPanel 未设 sharingType = .none），旧会话面板也不会回收。
+        // 原先只有 .region 分支做了 teardown。
+        if active { teardown() }
         switch mode {
         case .region:
-            if active { teardown() }
             active = true
             onPermissionRequest? { [weak self] in self?.beginRegionSession() }
         case .fullScreen:
