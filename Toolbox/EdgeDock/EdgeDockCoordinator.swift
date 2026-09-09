@@ -684,7 +684,13 @@ class EdgeDockCoordinator {
     Logger.info("Session locked: \(session.appName)", module: "EdgeDock")
   }
   
-  private func unlockSession(sessionID: String) {
+  /// 解除锁定。
+  /// - Parameter hideBack: 是否把窗口先隐藏回边缘。
+  ///   仅 `toggleLock`（⌃⌥ 取消钉住）需要为 true；点击线条取回时调用方紧接着
+  ///   就会 `performUndock` → `restoreWindowToVisible` 写最终坐标，中间的
+  ///   隐藏是纯多余 AX 写入（对可见的镜像窗口还会触发可见区保护争抢），
+  ///   正是未锁定分支注释里明令跳过的步骤（2026-09-09 P1-1）。
+  private func unlockSession(sessionID: String, hideBack: Bool = true) {
     guard let session = sessions[sessionID], session.isLocked else { return }
 
     session.isLocked = false
@@ -706,13 +712,15 @@ class EdgeDockCoordinator {
     // Use hideWindow() (same 3-step strategy as initial dock) instead of
     // animateSmoothX(). Special windows like phone-mirror can lag behind
     // during rapid AX position changes in animation, leaving ~40px visible.
-    if let screen = screenForSession(session) {
-      let axSavedPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
-      hideWindow(axElement: session.axElement, windowID: session.windowID,
-                 edge: session.edge, windowWidth: session.savedFrame.width,
-                 axY: axSavedPos.y, screen: screen, bundleID: session.bundleID)
-    } else {
-      Logger.warning("unlockSession: 无可用屏幕，跳过隐藏回边缘", module: "EdgeDock")
+    if hideBack {
+      if let screen = screenForSession(session) {
+        let axSavedPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
+        hideWindow(axElement: session.axElement, windowID: session.windowID,
+                   edge: session.edge, windowWidth: session.savedFrame.width,
+                   axY: axSavedPos.y, screen: screen, bundleID: session.bundleID)
+      } else {
+        Logger.warning("unlockSession: 无可用屏幕，跳过隐藏回边缘", module: "EdgeDock")
+      }
     }
     
     // Defer overlay rebuild to avoid showLineStrip() triggering mouseEntered
@@ -1794,7 +1802,8 @@ class EdgeDockCoordinator {
     
     if entry.isLocked {
       Logger.info("Line clicked (locked): unlocking and undocking \(entry.appName)", module: "EdgeDock")
-      unlockSession(sessionID: key)
+      // 与未锁定分支同样跳过"先隐藏回边缘"：performUndock 马上会写最终坐标（P1-1）
+      unlockSession(sessionID: key, hideBack: false)
       performUndock(key: key)
     } else {
       Logger.info("Line clicked: \(entry.appName) key=\(key)", module: "EdgeDock")
