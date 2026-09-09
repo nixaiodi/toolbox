@@ -131,6 +131,19 @@ class EdgeDockOverlayWindow: NSWindow {
   }
 
   private func handleBarClickTap(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+    // 系统在回调超时/用户输入时会禁用 tap，并**以这个事件类型回调**（不受
+    // eventsOfInterest 掩码影响）。必须在这里重新启用，否则条带点击会一直
+    // 失灵——bar 是吸附窗口的静止态，用户点不动就无法自救（P1-6）。
+    // 对齐 EventTapManager:195-205 的既有恢复模式。
+    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+      if let tap = barClickTap { CGEvent.tapEnable(tap: tap, enable: true) }
+      Logger.warning(
+        "EdgeDock bar click tap disabled by system (\(type.rawValue)) — re-enabled",
+        module: "EdgeDockUI"
+      )
+      return Unmanaged.passUnretained(event)
+    }
+    guard type == .leftMouseDown else { return Unmanaged.passUnretained(event) }
     guard isOverlayVisible, currentMode == .bar else { return Unmanaged.passUnretained(event) }
 
     let primaryH = NSScreen.screens.first?.frame.height ?? 1080

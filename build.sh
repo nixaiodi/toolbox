@@ -59,6 +59,26 @@ swiftc \
 "$AX_HELPERS_TEST_BINARY"
 rm -f "$AX_HELPERS_TEST_BINARY"
 
+# Run the color index allocation check. 同一边缘内索引必须唯一（P1-9：
+# 旧实现用「现有会话个数」当索引，取回中间会话后新窗口会撞号同色）。
+COLOR_INDEX_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-colorindex-tests"
+swiftc \
+  "$SRC_DIR/EdgeDock/EdgeDockColorIndex.swift" \
+  "$BUILD_DIR/Tests/EdgeDockColorIndexTests.swift" \
+  -o "$COLOR_INDEX_TEST_BINARY"
+"$COLOR_INDEX_TEST_BINARY"
+rm -f "$COLOR_INDEX_TEST_BINARY"
+
+# Run the persistence schema check. 旧版本写入的吸附记录必须仍能整份解码
+# （新增字段必须保持 Optional，否则升级后首次启动一个窗口都不恢复）。
+PERSIST_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-persisted-session-tests"
+swiftc \
+  "$SRC_DIR/EdgeDock/EdgeDockPersistedSession.swift" \
+  "$BUILD_DIR/Tests/EdgeDockPersistedSessionTests.swift" \
+  -o "$PERSIST_TEST_BINARY"
+"$PERSIST_TEST_BINARY"
+rm -f "$PERSIST_TEST_BINARY"
+
 # ============================================================
 # 截图模块回归门禁（F3，原轻截图 SelfTest 并入）：
 # 96 个像素级/坐标语义用例（外接屏基准、渲染方向、橡皮擦时序、序号回收等

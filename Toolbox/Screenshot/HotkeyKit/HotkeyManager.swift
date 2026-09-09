@@ -41,11 +41,20 @@ public final class HotkeyManager {
 
     // MARK: - 注册 / 注销
 
-    /// 注册单个动作；返回冲突或系统错误。已存在的同动作注册会先被替换。
+    /// 注册单个动作；返回冲突或系统错误。已存在的同动作注册会被新组合替换。
+    ///
+    /// 失败必须**不破坏原有热键**（2026-09-09 P1-8）：原实现开头就 `unregister(action)`，
+    /// 于是用户在设置页选到被占用的组合时会静默丢掉旧热键（面板仍显示旧组合，
+    /// 因为 HotkeyStore 只在成功时写入、失败时也不 refresh）。现在改为
+    /// 「先注册新的 → 成功后再注销旧的」；组合相同时直接幂等返回
+    /// （Carbon 不允许同进程重复注册同一组合，必须先判断，否则会自己撞自己）。
     @discardableResult
     public func register(_ action: HotkeyAction, combo: HotkeyCombo? = nil) throws -> HotkeyCombo {
         let combo = combo ?? action.defaultCombo
-        unregister(action)
+
+        if let existing = registrations[action], existing.combo == combo {
+            return combo   // 幂等：该动作已经是这个组合
+        }
 
         var hotKeyRef: EventHotKeyRef?
         let hotKeyID = EventHotKeyID(signature: Self.signature, id: UInt32(action.idValue))
@@ -60,11 +69,23 @@ public final class HotkeyManager {
 
         guard status == noErr else {
             // -9878 errEventNotHandled 等通常意味着组合键被占用
+            // 此时旧注册仍原样生效，用户不会丢功能
             if status == Int32(-9878) { throw HotkeyError.conflict(action: action.rawValue, combo: combo) }
             throw HotkeyError.systemFailure(status)
         }
+        do {
+            try installHandlerIfNeeded()
+        } catch {
+            // 事件处理器安装失败：回滚刚注册的热键，避免"已注册但无人分发"的僵尸态
+            if let ref = hotKeyRef { UnregisterEventHotKey(ref) }
+            throw error
+        }
+
+        // 新组合已生效，这时才注销旧注册
+        if let old = registrations[action], let oldRef = old.ref {
+            UnregisterEventHotKey(oldRef)
+        }
         registrations[action] = Registration(action: action, combo: combo, ref: hotKeyRef)
-        try installHandlerIfNeeded()
         return combo
     }
 

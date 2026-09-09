@@ -35,21 +35,7 @@ private struct IdentifiedWindow {
 }
 
 // MARK: - Persisted Session
-
-private struct PersistedSession: Codable {
-  let pid: pid_t
-  let windowID: CGWindowID
-  let bundleID: String
-  let appName: String
-  let windowTitle: String
-  let savedFrameX: CGFloat
-  let savedFrameY: CGFloat
-  let savedFrameW: CGFloat
-  let savedFrameH: CGFloat
-  let edge: String
-  let screenID: String
-  let colorIndex: Int
-}
+// 记录结构已拆到 EdgeDockPersistedSession.swift（便于对"旧记录可解码"做回归测试）。
 
 // MARK: - Coordinator
 
@@ -126,6 +112,14 @@ class EdgeDockCoordinator {
   private let deepHideOffset: CGFloat = 20000
   private var hideSettleWork: [CGWindowID: DispatchWorkItem] = [:]
   private var hideSettleGeneration: [CGWindowID: UInt] = [:]
+  /// 吸附顺序计数器（P1-9）：colorIndex 会回收复用，不能用来判断"最新"。
+  private var dockSequenceCounter: UInt64 = 0
+
+  /// 分配下一个吸附序号（进程内单调递增；重启恢复时按持久化顺序依次分配）
+  private func nextDockSequence() -> UInt64 {
+    dockSequenceCounter &+= 1
+    return dockSequenceCounter
+  }
 
   // MARK: - Init
 
@@ -897,8 +891,9 @@ class EdgeDockCoordinator {
       if let axPos = getAXPosition(identified.axElement),
          let axSize = getAXSize(identified.axElement) {
         let nsPos = axToNSScreenPosition(axPos, windowSize: axSize)
-        preDockFrame = NSRect(origin: nsPos, size: axSize)
-        Logger.debug("Pre-dock frame captured: \(identified.appName) \(preDockFrame!)", module: "EdgeDock")
+        let frame = NSRect(origin: nsPos, size: axSize)
+        preDockFrame = frame
+        Logger.debug("Pre-dock frame captured: \(identified.appName) \(frame)", module: "EdgeDock")
       }
     }
 
@@ -1228,7 +1223,9 @@ class EdgeDockCoordinator {
     }
 
     let edgeSessions = sessions.values.filter { $0.edge == edge && $0.isSnapped }
-    let colorIndex = edgeSessions.count
+    // P1-9：取"最小未占用索引"而不是"现有会话个数"——后者在解除吸附中间
+    // 一个会话后会撞号（同边缘两条线同色）。
+    let colorIndex = EdgeDockColorIndex.next(used: Set(edgeSessions.map(\.colorIndex)))
 
     let session = EdgeDockSession(
       pid: identified.pid, windowID: identified.windowID,
@@ -1238,6 +1235,7 @@ class EdgeDockCoordinator {
       edge: edge, screenID: screen.localizedName,
       screenInfo: screenInfo, colorIndex: colorIndex
     )
+    session.dockSequence = nextDockSequence()
     sessions[session.id] = session
 
     // Hide window using SideBar approach
@@ -1513,6 +1511,13 @@ class EdgeDockCoordinator {
       return
     }
 
+    // 让上一轮隐藏的 settle 回调彻底失效（2026-09-09 P1-2）。
+    // hideWindow 的最终坐标校验是异步的（0.1/0.3/0.6/1.0s 重试链）；若用户在
+    // 隐藏后 2 秒内再次悬停同一条线，旧回调会把刚 peek 出来的窗口重新写回
+    // 屏幕外，并在重试耗尽后误弹"窗口吸附异常"。cancelHideSettle 的注释
+    // 早已写明这是必须设防的场景，此前只有 restore/拖拽解锁接线，peek 漏了。
+    cancelHideSettle(windowID: session.windowID)
+
     // Instantly hide any previously peeked window (no animation — must not coexist)
     // But skip if the previous session is locked — keep it visible
     if let prevKey = peekedSessionID, prevKey != key,
@@ -1660,7 +1665,9 @@ class EdgeDockCoordinator {
       return
     }
 
-    let newest = edgeSessions.max { $0.colorIndex < $1.colorIndex }!
+    // 取"最新吸附"的会话决定 overlay 落屏：用 dockSequence 而不是 colorIndex
+    // （后者会回收复用，最大值未必是最新会话，见 P1-9）。
+    let newest = edgeSessions.max { $0.dockSequence < $1.dockSequence }!
     // 三级兜底全部可空：无可用屏幕时隐藏 overlay（后续 showLineStrip 依赖
     // associatedScreen，宁可什么都不显示，也不要强解包崩溃）。
     guard let screen = NSScreen.screens.first(where: { $0.localizedName == newest.screenID })
@@ -1840,11 +1847,15 @@ class EdgeDockCoordinator {
 
   private func savePersistence() {
     let entries = sessions.values.filter { $0.isSnapped }.map { s in
-      PersistedSession(pid: s.pid, windowID: s.windowID, bundleID: s.bundleID,
+      EdgeDockPersistedSession(pid: s.pid, windowID: s.windowID, bundleID: s.bundleID,
                        appName: s.appName, windowTitle: s.windowTitle,
                        savedFrameX: s.savedFrame.origin.x, savedFrameY: s.savedFrame.origin.y,
                        savedFrameW: s.savedFrame.width, savedFrameH: s.savedFrame.height,
-                       edge: s.edge, screenID: s.screenID, colorIndex: s.colorIndex)
+                       edge: s.edge, screenID: s.screenID, colorIndex: s.colorIndex,
+                       preDockFrameX: s.preDockFrame?.origin.x,
+                       preDockFrameY: s.preDockFrame?.origin.y,
+                       preDockFrameW: s.preDockFrame?.width,
+                       preDockFrameH: s.preDockFrame?.height)
     }
     if let data = try? JSONEncoder().encode(entries) {
       UserDefaults.standard.set(data, forKey: persistenceKey)
@@ -1854,10 +1865,10 @@ class EdgeDockCoordinator {
   private func recoverPersistedSessions() {
     assertOnMainThread()
     guard let data = UserDefaults.standard.data(forKey: persistenceKey),
-          let entries = try? JSONDecoder().decode([PersistedSession].self, from: data),
+          let entries = try? JSONDecoder().decode([EdgeDockPersistedSession].self, from: data),
           !entries.isEmpty else { return }
 
-    var survivingEntries: [PersistedSession] = []
+    var survivingEntries: [EdgeDockPersistedSession] = []
 
     for entry in entries {
       // P0-7 红线修复：必须按持久化的 windowID 在目标进程的 AX 窗口列表中
@@ -1888,10 +1899,12 @@ class EdgeDockCoordinator {
       let session = EdgeDockSession(
         pid: entry.pid, windowID: entry.windowID, axElement: axWindow,
         bundleID: entry.bundleID, appName: entry.appName, windowTitle: entry.windowTitle,
-        savedFrame: savedFrame, preDockFrame: nil,
+        savedFrame: savedFrame, preDockFrame: entry.preDockFrame,
         edge: entry.edge, screenID: entry.screenID,
         screenInfo: screenInfo, colorIndex: entry.colorIndex
       )
+      // 恢复顺序即"吸附顺序"（持久化数组顺序），后恢复的更晚
+      session.dockSequence = nextDockSequence()
       sessions[session.id] = session
 
       // Re-hide using SideBar approach

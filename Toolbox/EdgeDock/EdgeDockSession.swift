@@ -54,6 +54,11 @@ class EdgeDockSession {
   let screenInfo: ScreenInfo
   let colorIndex: Int
 
+  /// 吸附顺序（进程内单调递增，不持久化）。
+  /// updateOverlayForEdge 用它挑"最新吸附"的会话来决定 overlay 落在哪块屏：
+  /// colorIndex 会因回收复用而小于更早的会话，不能当"最新"用（P1-9）。
+  var dockSequence: UInt64 = 0
+
   // State flags
   var isSnapped: Bool = false
   var isPeeking: Bool = false
