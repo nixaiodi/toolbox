@@ -239,6 +239,9 @@ class EdgeDockCoordinator {
     stopPolling()
     stopAutoHideTimer()
     cancelPeekAnimation()
+    // 合盖瞬间若正在拖拽，isDragging/draggedWindow/preDockFrame 会残留到唤醒后
+    // （2026-09-09 交互瑕疵）。这里一并复位，避免唤醒后按旧状态判定吸附。
+    resetDragState(hideIndicator: false)
     dragIndicator.hide(animated: false)
     if let monitor = eventMonitor {
       NSEvent.removeMonitor(monitor)

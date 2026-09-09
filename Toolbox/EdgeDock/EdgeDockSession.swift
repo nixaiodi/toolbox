@@ -117,9 +117,14 @@ class EdgeDockSession {
   func startPeekLeaveTimer(callback: @escaping () -> Void) {
     stopPeekLeaveTimer()
     onPeekLeave = callback
-    peekLeaveTimer = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: false) { [weak self] _ in
+    // 必须挂到 .common modes：scheduledTimer 只进 .default，菜单追踪/拖拽
+    // 期间（.eventTracking）不会触发，预览会一直挂在屏幕上不收回
+    // （2026-09-09 交互瑕疵；EdgeDockAnimator 已是同一写法）。
+    let timer = Timer(timeInterval: 0.18, repeats: false) { [weak self] _ in
       self?.onPeekLeave?()
     }
+    RunLoop.main.add(timer, forMode: .common)
+    peekLeaveTimer = timer
   }
 
   func stopPeekLeaveTimer() {
