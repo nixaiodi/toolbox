@@ -215,7 +215,8 @@ class WindowArrangementManager: NSObject {
           if dx > 5 || dy > 5 {
             hasWindowMoved = true
             ignoredWindowFeedbackDone = true
-            ToastHUD.show("该窗口不支持排列")
+            // 跟随操作所在屏（副屏拖拽时提示不落到主屏）
+            ToastHUD.show("该窗口不支持排列", on: findScreenForCursor())
             Logger.info("Arrange: ignored window drag feedback WID=\(windowID)", module: "Arrange")
           }
         }

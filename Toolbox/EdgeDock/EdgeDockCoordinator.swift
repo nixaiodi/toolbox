@@ -616,11 +616,11 @@ class EdgeDockCoordinator {
     if performDock(edge: edgeInfo.edge, screen: edgeInfo.screen) {
       dragIndicator.confirmAndHide()
       dragIndicator.showEdgeRipple(edge: edgeInfo.edge, screen: edgeInfo.screen)
-      showDockTutorialIfNeeded()
+      showDockTutorialIfNeeded(on: edgeInfo.screen)
     } else {
       dragIndicator.hide()
       // B-1：吸附失败不再哑剧
-      ToastHUD.show("吸附失败，请重试")
+      ToastHUD.show("吸附失败，请重试", on: edgeInfo.screen)
     }
   }
   
@@ -1147,7 +1147,7 @@ class EdgeDockCoordinator {
         self.hideSettleWork.removeValue(forKey: windowID)
         self.hideSettleGeneration.removeValue(forKey: windowID)
         // B-1：隐藏未收敛用户可感知（窗口可能仍半露）
-        ToastHUD.show("窗口吸附异常，请重试")
+        ToastHUD.show("窗口吸附异常，请重试", on: screen)
         return
       }
 
@@ -1185,13 +1185,14 @@ class EdgeDockCoordinator {
   // MARK: - Perform Dock
 
   /// B-2：首次吸附成功后展示一次教学卡（UserDefaults 记一次）
-  private func showDockTutorialIfNeeded() {
+  private func showDockTutorialIfNeeded(on screen: NSScreen) {
     let defaults = UserDefaults.standard
     guard !defaults.bool(forKey: AppSettings.hasShownDockTutorial) else { return }
     defaults.set(true, forKey: AppSettings.hasShownDockTutorial)
     ToastHUD.show(
       "悬停线条=预览 · 单击=取回\n⌃⌥=钉住 · 拖离边缘=解除",
-      duration: 6
+      duration: 6,
+      on: screen
     )
   }
 

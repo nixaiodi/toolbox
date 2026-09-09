@@ -18,12 +18,22 @@ enum ToastHUD {
   /// 权限类提示常驻：不自动消失，直到 hideSticky() 或新 toast 顶掉
   private static var isSticky = false
 
-  /// 屏幕下方居中 toast。
+  /// 文字区内边距——必须与 ToastHUDView.draw 使用同一组常量，
+  /// 否则 panel 高度与绘制 rect 不一致会裁掉字形底部（2026-09-09 用户实机反馈）。
+  static let padH: CGFloat = 16
+  static let padV: CGFloat = 12
+
+  /// 显示 toast。
   /// - Parameters:
   ///   - text: 单行或含 \n 的多行文案（纯中文）
   ///   - duration: 停留秒数；传 0 表示 sticky（权限类），需手动 hideSticky
-  static func show(_ text: String, duration: TimeInterval = 1.8) {
-    let work = { showOnMain(text, duration: duration) }
+  ///   - screen: 目标屏幕；nil 时落在光标所在屏，再回退主屏
+  static func show(
+    _ text: String,
+    duration: TimeInterval = 1.8,
+    on screen: NSScreen? = nil
+  ) {
+    let work = { showOnMain(text, duration: duration, screen: screen) }
     if Thread.isMainThread {
       work()
     } else {
@@ -41,36 +51,56 @@ enum ToastHUD {
     }
   }
 
-  private static func showOnMain(_ text: String, duration: TimeInterval) {
+  private static func preferredScreen(_ explicit: NSScreen?) -> NSScreen? {
+    if let explicit { return explicit }
+    let mouse = NSEvent.mouseLocation
+    return NSScreen.screens.first { $0.frame.contains(mouse) }
+      ?? NSScreen.main
+      ?? NSScreen.screens.first
+  }
+
+  private static func showOnMain(
+    _ text: String,
+    duration: TimeInterval,
+    screen explicitScreen: NSScreen?
+  ) {
     task?.cancel()
     task = nil
     window?.close()
     window = nil
     isSticky = duration <= 0
 
-    let screens = NSScreen.screens
-    let mainFrame = screens.first?.frame ?? .zero
-    guard mainFrame.width > 0 else { return }
+    guard let screen = preferredScreen(explicitScreen) else { return }
+    let screenFrame = screen.frame
+    guard screenFrame.width > 0 else { return }
 
     let paragraph = NSMutableParagraphStyle()
     paragraph.alignment = .center
-    paragraph.lineSpacing = 3
+    paragraph.lineSpacing = 2
     let attrs: [NSAttributedString.Key: Any] = [
-      .font: NSFont.systemFont(ofSize: 12, weight: .medium),
-      .foregroundColor: NSColor.white.withAlphaComponent(0.92),
+      .font: NSFont.systemFont(ofSize: 13, weight: .medium),
+      .foregroundColor: NSColor.white.withAlphaComponent(0.94),
       .paragraphStyle: paragraph,
     ]
     let attributed = NSAttributedString(string: text, attributes: attrs)
+    let maxTextWidth = max(screenFrame.width * 0.55, 160)
     let textSize = attributed.boundingRect(
-      with: NSSize(width: mainFrame.width * 0.55, height: 200),
+      with: NSSize(width: maxTextWidth, height: 400),
       options: [.usesLineFragmentOrigin, .usesFontLeading]
     ).size
-    let width = min(max(ceil(textSize.width) + 32, 200), mainFrame.width * 0.7)
-    let height = min(max(ceil(textSize.height) + 22, 40), 120)
-    // 屏幕下方居中（AppKit y 向上：靠近 bottom）
+    // panel 尺寸 = 文字尺寸 + 与 draw 同步的内边距（保证字形不被裁切）
+    let width = min(
+      max(ceil(textSize.width) + padH * 2, 180),
+      screenFrame.width * 0.72
+    )
+    let height = min(
+      max(ceil(textSize.height) + padV * 2, 36),
+      160
+    )
+    // 目标屏幕下方居中（AppKit y 向上：靠近 bottom）
     let origin = NSPoint(
-      x: mainFrame.midX - width / 2,
-      y: mainFrame.minY + 72
+      x: screenFrame.midX - width / 2,
+      y: screenFrame.minY + 56
     )
 
     let panel = NSPanel(
@@ -146,17 +176,18 @@ final class ToastHUDView: NSView {
 
   override func draw(_ dirtyRect: NSRect) {
     let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 12, yRadius: 12)
-    NSColor(calibratedWhite: 0.08, alpha: 0.88).setFill()
+    NSColor(calibratedWhite: 0.08, alpha: 0.9).setFill()
     path.fill()
-    NSColor.white.withAlphaComponent(0.12).setStroke()
+    NSColor.white.withAlphaComponent(0.14).setStroke()
     path.lineWidth = 0.5
     path.stroke()
 
-    let pad: CGFloat = 14
+    let padH = ToastHUD.padH
+    let padV = ToastHUD.padV
     let rect = NSRect(
-      x: pad, y: pad,
-      width: bounds.width - pad * 2,
-      height: bounds.height - pad * 2
+      x: padH, y: padV,
+      width: bounds.width - padH * 2,
+      height: bounds.height - padV * 2
     )
     text.draw(with: rect, options: [.usesLineFragmentOrigin, .usesFontLeading])
   }

@@ -5,6 +5,16 @@
 
 ---
 
+## 2026-09-09 · B-1-fix ToastHUD 字形裁切与多显示器定位（李工实机反馈）
+
+- **问题**：
+  1. panel 高度 = `textHeight+22`，绘制 rect 却再 inset `padV×2=28` → 可绘高度比字形矮 6pt，中文字形底部被裁（背景显大、字被吞）；
+  2. 位置写死 `NSScreen.screens.first`，副屏拖拽访达时提示仍弹在主屏。
+- **修复**（`Overlay/ToastHUD.swift` + 调用点）：
+  1. 高度/宽度与 `ToastHUDView.draw` 共用 `padH/padV` 常量，panel = 文字尺寸 + 2×pad，字形完整；字号 12→13，内边距收紧；
+  2. `show(_:duration:on:)` 新增 `on screen:`，nil 时光标所在屏→主屏；访达排列反馈传 `findScreenForCursor()`，吸附失败/隐藏未收敛/教学卡传各自 `edgeInfo.screen` / `screen`。
+- **验证**：`./build.sh` 三道门禁全绿；已装机 `09091405`。
+
 ## 2026-09-08 · 阶段 B：失败可见与可发现（B-1~B-5）
 
 - **B-1 ToastHUD**（`Overlay/ToastHUD.swift`）：屏幕下方居中、Task.sleep 淡出、无常驻资源。
