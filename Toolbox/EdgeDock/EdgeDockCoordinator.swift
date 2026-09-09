@@ -213,9 +213,16 @@ class EdgeDockCoordinator {
       eventMonitor = nil
     }
 
-    // Restore all docked windows
+    // Restore all docked windows.
+    // 退出路径必须是「同步 + 无动画」：animated 版会把窗口先写到屏幕外动画
+    // 起点（slideStartX，见 :992）再靠 RunLoop 上的 Timer 滑回，而
+    // applicationWillTerminate 返回后进程立即退出，Timer 一帧都不会跑——
+    // 窗口会永久停在屏幕外且持久化记录已被删除（2026-09-09 P0-1）。
+    // synchronous 进一步保证小米互联的 jump 分支也同步写完（该分支原本
+    // 走 DispatchQueue.global().async + [weak self]，而调用方紧接着就会
+    // 释放 coordinator，任务必然被 guard let self 丢弃）。
     for session in sessions.values where session.isSnapped {
-      restoreWindowToVisible(session: session)
+      restoreWindowToVisible(session: session, animated: false, synchronous: true)
     }
     sessions.removeAll()
 
@@ -251,7 +258,7 @@ class EdgeDockCoordinator {
     activate()
     // 重新隐藏所有已吸附的窗口（防止合盖期间系统将窗口移回屏幕内）
     for session in sessions.values where session.isSnapped {
-      let screen = screenForSession(session)
+      guard let screen = screenForSession(session) else { continue }
       let axPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
       hideWindow(axElement: session.axElement, windowID: session.windowID,
                  edge: session.edge, windowWidth: session.savedFrame.width,
@@ -705,11 +712,14 @@ class EdgeDockCoordinator {
     // Use hideWindow() (same 3-step strategy as initial dock) instead of
     // animateSmoothX(). Special windows like phone-mirror can lag behind
     // during rapid AX position changes in animation, leaving ~40px visible.
-    let screen = screenForSession(session)
-    let axSavedPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
-    hideWindow(axElement: session.axElement, windowID: session.windowID,
-               edge: session.edge, windowWidth: session.savedFrame.width,
-               axY: axSavedPos.y, screen: screen, bundleID: session.bundleID)
+    if let screen = screenForSession(session) {
+      let axSavedPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
+      hideWindow(axElement: session.axElement, windowID: session.windowID,
+                 edge: session.edge, windowWidth: session.savedFrame.width,
+                 axY: axSavedPos.y, screen: screen, bundleID: session.bundleID)
+    } else {
+      Logger.warning("unlockSession: 无可用屏幕，跳过隐藏回边缘", module: "EdgeDock")
+    }
     
     // Defer overlay rebuild to avoid showLineStrip() triggering mouseEntered
     // which would re-peek the window via handleLineHover → peekWindow.
@@ -1309,13 +1319,16 @@ class EdgeDockCoordinator {
       cancelPeekAnimation()
 
       // Hide back to docked position (alpha=0.01 + visualHidden)
-      let screen = screenForSession(session)
-      let axPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
-      let hideX = visualHiddenX(edge: session.edge, windowWidth: session.savedFrame.width, screen: screen)
-      let cid = CGSMainConnectionID()
-      _ = CGSSetWindowAlpha(cid, CInt(session.windowID), 0.01)
-      setAXPosition(session.axElement, position: CGPoint(x: hideX, y: axPos.y))
-      Logger.debug("performUndock: hid peeked \(session.appName) → x=\(hideX)", module: "EdgeDock")
+      if let screen = screenForSession(session) {
+        let axPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
+        let hideX = visualHiddenX(edge: session.edge, windowWidth: session.savedFrame.width, screen: screen)
+        let cid = CGSMainConnectionID()
+        _ = CGSSetWindowAlpha(cid, CInt(session.windowID), 0.01)
+        setAXPosition(session.axElement, position: CGPoint(x: hideX, y: axPos.y))
+        Logger.debug("performUndock: hid peeked \(session.appName) → x=\(hideX)", module: "EdgeDock")
+      } else {
+        Logger.warning("performUndock: 无可用屏幕，跳过隐藏 peek 窗口", module: "EdgeDock")
+      }
     }
     
     cancelPeekAnimation()
@@ -1338,7 +1351,20 @@ class EdgeDockCoordinator {
     Logger.info("Undocked: \(session.appName) (\(session.windowID)) 耗时\(elapsedMs)ms", module: "EdgeDock")
   }
 
-  private func restoreWindowToVisible(session: EdgeDockSession, animated: Bool = true) {
+  /// 把吸附窗口恢复到可见位置。
+  /// - Parameters:
+  ///   - animated: 普通解除吸附走 0.4s 滑入动画；退出路径必须传 `false`，
+  ///     否则窗口会先被写到屏幕外动画起点（`slideStartX`），而进程退出后
+  ///     驱动动画的 Timer 不会被执行（2026-09-09 P0-1）。
+  ///   - synchronous: 退出路径必须传 `true`。小米互联的 jump 恢复原本走
+  ///     `DispatchQueue.global().async + [weak self]`，而调用方 `uninstall()`
+  ///     紧接着就释放 coordinator，异步任务必然被 `guard let self` 丢弃，
+  ///     窗口既不会恢复 alpha 也不会回位。
+  private func restoreWindowToVisible(
+    session: EdgeDockSession,
+    animated: Bool = true,
+    synchronous: Bool = false
+  ) {
     // Cancel any pending hide settle — prevents async setAXPosition(visX) from
     // firing during the restore animation and pulling the window back off-screen
     hideSettleWork[session.windowID]?.cancel()
@@ -1348,14 +1374,20 @@ class EdgeDockCoordinator {
     // Determine restore target:
     //    - Prefer preDockFrame (position before drag) if available
     //    - Otherwise center the window on the associated screen
+    //
+    // 屏幕必须先解析成功：NSScreen.main 是可空属性（唤醒/拔屏瞬间可能为 nil），
+    // 无屏幕时直接放弃本次恢复并记日志——绝不强解包。
+    guard let restoreScreen = screenForSession(session) else {
+      Logger.warning("restoreWindowToVisible: 无可用屏幕，跳过恢复 \(session.appName)", module: "EdgeDock")
+      return
+    }
     let targetFrame: NSRect
     if let preDock = session.preDockFrame, preDock.width > 0, preDock.height > 0 {
       targetFrame = preDock
       Logger.debug("Restoring to pre-dock position: \(preDock)", module: "EdgeDock")
     } else {
       // Center on the screen where the window was docked
-      let screen = NSScreen.screens.first { $0.localizedName == session.screenID } ?? NSScreen.main!
-      let sf = screen.visibleFrame
+      let sf = restoreScreen.visibleFrame
       let w = session.savedFrame.width
       let h = session.savedFrame.height
       let cx = sf.midX - w / 2
@@ -1365,7 +1397,6 @@ class EdgeDockCoordinator {
     }
 
     // Clamp target position to visible screen area
-    let restoreScreen = screenForSession(session)
     let vf = restoreScreen.visibleFrame
     let w = targetFrame.width
     let h = targetFrame.height
@@ -1388,21 +1419,35 @@ class EdgeDockCoordinator {
       let element = session.axElement
       let windowID = session.windowID
       let target = axTarget
-      DispatchQueue.global(qos: .userInteractive).async { [weak self] in
-        guard let self = self else { return }
+      if synchronous {
+        // 退出路径：同步写完再返回。进程随后立即退出，后台队列上的任务
+        // 不会被调度；而「单次写入最终坐标」本身不构成 60fps 突发，
+        // 不会触发小米的可见区保护争抢（争抢来自连续写入，不是这一次）。
         let t0 = CFAbsoluteTimeGetCurrent()
-        self.setAXPosition(element, position: target)
-        let t1 = CFAbsoluteTimeGetCurrent()
-        self.showWindow(axElement: element, windowID: windowID)
-        let t2 = CFAbsoluteTimeGetCurrent()
+        setAXPosition(element, position: target)
+        showWindow(axElement: element, windowID: windowID)
         AXUIElementPerformAction(element, kAXRaiseAction as CFString)
-        let t3 = CFAbsoluteTimeGetCurrent()
         Logger.info(
-          "Jump restore: pos=\(Int((t1 - t0) * 1000))ms alpha=\(Int((t2 - t1) * 1000))ms raise=\(Int((t3 - t2) * 1000))ms",
+          "Jump restore(sync): \(Int((CFAbsoluteTimeGetCurrent() - t0) * 1000))ms → \(target)",
           module: "EdgeDock"
         )
+      } else {
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+          guard let self = self else { return }
+          let t0 = CFAbsoluteTimeGetCurrent()
+          self.setAXPosition(element, position: target)
+          let t1 = CFAbsoluteTimeGetCurrent()
+          self.showWindow(axElement: element, windowID: windowID)
+          let t2 = CFAbsoluteTimeGetCurrent()
+          AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+          let t3 = CFAbsoluteTimeGetCurrent()
+          Logger.info(
+            "Jump restore: pos=\(Int((t1 - t0) * 1000))ms alpha=\(Int((t2 - t1) * 1000))ms raise=\(Int((t3 - t2) * 1000))ms",
+            module: "EdgeDock"
+          )
+        }
       }
-      Logger.info("Restoring \(session.appName) jump(async) → \(axTarget)", module: "EdgeDock")
+      Logger.info("Restoring \(session.appName) jump(sync=\(synchronous)) → \(axTarget)", module: "EdgeDock")
       return
     }
 
@@ -1447,25 +1492,38 @@ class EdgeDockCoordinator {
 
   // MARK: - Peek
 
-  /// Resolve the NSScreen associated with a session's screenID
-  private func screenForSession(_ session: EdgeDockSession) -> NSScreen {
-    return NSScreen.screens.first { $0.localizedName == session.screenID } ?? NSScreen.main!
+  /// 解析会话关联的屏幕。
+  ///
+  /// 返回可选值：`NSScreen.main` 是**可空**属性（唤醒瞬间 / 显示器重配置期间
+  /// 可能为 nil），`NSScreen.screens` 也可能为空（全部显示器被拔掉）。
+  /// 调用方必须降级处理，禁止再写 `?? NSScreen.main!`。
+  private func screenForSession(_ session: EdgeDockSession) -> NSScreen? {
+    return NSScreen.screens.first { $0.localizedName == session.screenID }
+      ?? NSScreen.main
+      ?? NSScreen.screens.first
   }
 
   private func peekWindow(key: String) {
     assertOnMainThread()
     guard let session = sessions[key] else { return }
+    // 屏幕在改动任何状态之前解析：无屏幕时直接放弃本次 peek，
+    // 避免出现「已标记 isPeeking 但窗口没被摆位」的半截状态。
+    guard let screen = screenForSession(session) else {
+      Logger.warning("peekWindow: 无可用屏幕，跳过预览 \(session.appName)", module: "EdgeDock")
+      return
+    }
 
     // Instantly hide any previously peeked window (no animation — must not coexist)
     // But skip if the previous session is locked — keep it visible
     if let prevKey = peekedSessionID, prevKey != key,
        let prevSession = sessions[prevKey], prevSession.isPeeking, !prevSession.isLocked {
       prevSession.isPeeking = false
-      let prevScreen = screenForSession(prevSession)
-      let prevAxY = nsscreenToAXPosition(prevSession.savedFrame.origin, windowSize: prevSession.savedFrame.size).y
-      hideWindow(axElement: prevSession.axElement, windowID: prevSession.windowID,
-                 edge: prevSession.edge, windowWidth: prevSession.savedFrame.width,
-                 axY: prevAxY, screen: prevScreen, bundleID: prevSession.bundleID)
+      if let prevScreen = screenForSession(prevSession) {
+        let prevAxY = nsscreenToAXPosition(prevSession.savedFrame.origin, windowSize: prevSession.savedFrame.size).y
+        hideWindow(axElement: prevSession.axElement, windowID: prevSession.windowID,
+                   edge: prevSession.edge, windowWidth: prevSession.savedFrame.width,
+                   axY: prevAxY, screen: prevScreen, bundleID: prevSession.bundleID)
+      }
       Logger.debug("Instant hide previous peek: \(prevSession.appName)", module: "EdgeDock")
     }
 
@@ -1484,7 +1542,6 @@ class EdgeDockCoordinator {
     showWindow(axElement: session.axElement, windowID: session.windowID)
     setAXSize(session.axElement, size: session.savedFrame.size)
 
-    let screen = screenForSession(session)
     let axSavedPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
     let startX = slideStartX(edge: session.edge, windowWidth: session.savedFrame.width, screen: screen)
 
@@ -1545,18 +1602,19 @@ class EdgeDockCoordinator {
     session.isPeeking = false
 
     let screen = screenForSession(session)
-    let axSavedPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
-
-    if hideBack {
+    if hideBack, let screen {
+      let axSavedPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
       // Use hideWindow() directly — same proven 3-step strategy as initial dock.
       hideWindow(axElement: session.axElement, windowID: session.windowID,
                  edge: session.edge, windowWidth: session.savedFrame.width,
                  axY: axSavedPos.y, screen: screen, bundleID: session.bundleID)
+    } else if hideBack {
+      Logger.warning("unpeekWindow: 无可用屏幕，跳过隐藏回边缘", module: "EdgeDock")
     }
 
     peekedSessionID = nil
 
-    Logger.debug("Unpeek: \(session.appName) → hideBack=\(hideBack) edge=\(session.edge) screen=\(screen.localizedName)", module: "EdgeDock")
+    Logger.debug("Unpeek: \(session.appName) → hideBack=\(hideBack) edge=\(session.edge) screen=\(screen?.localizedName ?? "nil")", module: "EdgeDock")
   }
 
   private func cancelPeekAnimation() {
@@ -1603,9 +1661,17 @@ class EdgeDockCoordinator {
     }
 
     let newest = edgeSessions.max { $0.colorIndex < $1.colorIndex }!
-    let screen = NSScreen.screens.first { $0.localizedName == newest.screenID }
-      ?? NSScreen.screens.first { $0.frame.contains(NSPoint(x: newest.savedFrame.midX, y: newest.savedFrame.midY)) }
-      ?? NSScreen.main!
+    // 三级兜底全部可空：无可用屏幕时隐藏 overlay（后续 showLineStrip 依赖
+    // associatedScreen，宁可什么都不显示，也不要强解包崩溃）。
+    guard let screen = NSScreen.screens.first(where: { $0.localizedName == newest.screenID })
+        ?? NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: newest.savedFrame.midX, y: newest.savedFrame.midY)) })
+        ?? NSScreen.main
+        ?? NSScreen.screens.first else {
+      Logger.warning("updateOverlayForEdge: 无可用屏幕，隐藏 overlay", module: "EdgeDock")
+      ov.hideOverlay()
+      stopAutoHideTimer()
+      return
+    }
 
     ov.associatedScreen = screen
     ov.associatedEdge = edge
@@ -1803,11 +1869,18 @@ class EdgeDockCoordinator {
         Logger.info("Recovery skipped (window gone): \(entry.appName) WID=\(entry.windowID)", module: "EdgeDock")
         continue
       }
+      // 屏幕解析失败（无显示器）时同样放弃该条目：既不能算位置，也不该把
+      // 窗口留在隐藏态。放在 append 之前，保证失败条目随后被剪除。
+      guard let screen = NSScreen.screens.first(where: { $0.localizedName == entry.screenID })
+              ?? NSScreen.main
+              ?? NSScreen.screens.first else {
+        Logger.warning("Recovery skipped (no screen): \(entry.appName)", module: "EdgeDock")
+        continue
+      }
       survivingEntries.append(entry)
 
       let savedFrame = NSRect(x: entry.savedFrameX, y: entry.savedFrameY,
                               width: entry.savedFrameW, height: entry.savedFrameH)
-      let screen = NSScreen.screens.first { $0.localizedName == entry.screenID } ?? NSScreen.main!
       let screenInfo = ScreenInfo(screenID: entry.screenID, frame: screen.frame,
                                   visibleFrame: screen.visibleFrame,
                                   isPrimary: screen == NSScreen.screens.first)
@@ -1883,22 +1956,27 @@ class EdgeDockCoordinator {
           continue
         }
         let tol: CGFloat = 10
-        // cgBounds.origin 和 AX kAXPositionAttribute 都是 CG 坐标系，直接比较
+        // cgBounds.origin 和 AX kAXPositionAttribute 都是 CG 坐标系，直接比较。
+        // 坐标/尺寸读不到（值不是 AXValue）时视为不匹配——绝不拿 (0,0) 参与比较。
         if let match = axWindows.first(where: { axw in
-          var pos = CGPoint.zero; var posRef: AnyObject?
-          AXUIElementCopyAttributeValue(axw, kAXPositionAttribute as CFString, &posRef)
-          if let v = posRef { AXValueGetValue(v as! AXValue, .cgPoint, &pos) }
-          var size = CGSize.zero; var sizeRef: AnyObject?
-          AXUIElementCopyAttributeValue(axw, kAXSizeAttribute as CFString, &sizeRef)
-          if let v = sizeRef { AXValueGetValue(v as! AXValue, .cgSize, &size) }
+          guard let pos = getAXPosition(axw), let size = getAXSize(axw) else { return false }
           return abs(pos.x - cgBounds.origin.x) < tol && abs(pos.y - cgBounds.origin.y) < tol &&
                  abs(size.width - cgBounds.width) < tol && abs(size.height - cgBounds.height) < tol
         }) {
           if !isResizable(match) { continue }
           return IdentifiedWindow(pid: pid, windowID: windowID, axElement: match, bundleID: bundleID, appName: appName, windowTitle: title)
         }
-        if !isResizable(axWindows[0]) { continue }
-        return IdentifiedWindow(pid: pid, windowID: windowID, axElement: axWindows[0], bundleID: bundleID, appName: appName, windowTitle: title)
+        // 兜底只在「该应用恰好只有一个 AX 窗口」时成立：此时不存在错配对象。
+        // 多窗口下按顺序取 axWindows[0] 会造成 windowID（取自鼠标下的 CG 窗口）
+        // 与 axElement（另一个窗口）错配——alpha 打在 A 窗口、位置写给 B 窗口，
+        // 即 P0-7 红线注释定义的"窗口凭空消失级事故"。匹配不到宁可不动作。
+        if axWindows.count == 1, isResizable(axWindows[0]) {
+          return IdentifiedWindow(pid: pid, windowID: windowID, axElement: axWindows[0], bundleID: bundleID, appName: appName, windowTitle: title)
+        }
+        Logger.debug(
+          "identifyWindow: \(appName) 有 \(axWindows.count) 个 AX 窗口，均未匹配 CG bounds \(cgBounds) — 放弃本次吸附",
+          module: "EdgeDock"
+        )
       }
     }
     return nil
@@ -1927,14 +2005,16 @@ class EdgeDockCoordinator {
 
   func getAXPosition(_ ax: AXUIElement) -> CGPoint? {
     var value: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(ax, kAXPositionAttribute as CFString, &value) == .success, let v = value else { return nil }
-    var p = CGPoint.zero; AXValueGetValue(v as! AXValue, .cgPoint, &p); return p
+    guard AXUIElementCopyAttributeValue(ax, kAXPositionAttribute as CFString, &value) == .success else { return nil }
+    // 值不是 AXValue 时返回 nil（此前会返回 (0,0) 伪坐标，被当成真实位置参与判定）
+    return AXValueHelpers.point(from: value)
   }
 
   func getAXSize(_ ax: AXUIElement) -> CGSize? {
     var value: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(ax, kAXSizeAttribute as CFString, &value) == .success, let v = value else { return nil }
-    var s = CGSize.zero; AXValueGetValue(v as! AXValue, .cgSize, &s); return s
+    guard AXUIElementCopyAttributeValue(ax, kAXSizeAttribute as CFString, &value) == .success else { return nil }
+    // 值不是 AXValue 时返回 nil（此前会返回 0×0 伪尺寸）
+    return AXValueHelpers.size(from: value)
   }
 
   func setAXPosition(_ ax: AXUIElement, position: CGPoint) {

@@ -48,9 +48,20 @@ swiftc \
 "$COMPATIBILITY_TEST_BINARY"
 rm -f "$COMPATIBILITY_TEST_BINARY"
 
+# Run the AX value safety check. AXUIElementCopyAttributeValue 返回 .success
+# 不等于值是 AXValue；类型不符时必须返回 nil，而不是返回 (0,0)/0×0 伪值
+# 继续参与窗口匹配（2026-09-09 P0-3/P1-7 的修复资产）。
+AX_HELPERS_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-axvaluehelpers-tests"
+swiftc \
+  "$SRC_DIR/Utils/AXValueHelpers.swift" \
+  "$BUILD_DIR/Tests/AXValueHelpersTests.swift" \
+  -o "$AX_HELPERS_TEST_BINARY"
+"$AX_HELPERS_TEST_BINARY"
+rm -f "$AX_HELPERS_TEST_BINARY"
+
 # ============================================================
 # 截图模块回归门禁（F3，原轻截图 SelfTest 并入）：
-# 59 个像素级/坐标语义用例（外接屏基准、渲染方向、橡皮擦时序、序号回收等
+# 96 个像素级/坐标语义用例（外接屏基准、渲染方向、橡皮擦时序、序号回收等
 # 五次坐标修正的守护资产）。Kit 源码 + 自测运行器独立编译运行，
 # 任一失败即构建失败——防止截图几何回归静默入库。
 # ============================================================

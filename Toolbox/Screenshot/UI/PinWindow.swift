@@ -204,7 +204,8 @@ final class PinView: NSView {
         guard let win = window else { return }
         let newW = round(win.frame.width * factor)
         let newH = round(win.frame.height * factor)
-        let screen = win.screen?.visibleFrame ?? NSScreen.main!.visibleFrame
+        // NSScreen.main 可空（唤醒/拔屏瞬间）；三级兜底失败时放弃本次缩放
+        guard let screen = win.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSScreen.screens.first?.visibleFrame else { return }
         guard newW >= 60, newH >= 40, newW <= screen.width * 4, newH <= screen.height * 4 else { return }
         var origin = win.frame.origin
         // 光标锚定：缩放前后光标下的内容不动

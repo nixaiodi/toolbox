@@ -447,19 +447,15 @@ class DockAXInspector {
 
   private func getPointAttribute(_ element: AXUIElement, _ attribute: String) -> CGPoint? {
     var ref: AnyObject?
-    guard AXUIElementCopyAttributeValue(element, attribute as CFString, &ref) == .success,
-          let value = ref else { return nil }
-    var point = CGPoint.zero
-    AXValueGetValue(value as! AXValue, .cgPoint, &point)
-    return point
+    guard AXUIElementCopyAttributeValue(element, attribute as CFString, &ref) == .success else { return nil }
+    // 值不是 AXValue 时返回 nil——不再返回 (0,0) 伪坐标去参与面积/位置判定
+    return AXValueHelpers.point(from: ref)
   }
 
   private func getSizeAttribute(_ element: AXUIElement, _ attribute: String) -> CGSize? {
     var ref: AnyObject?
-    guard AXUIElementCopyAttributeValue(element, attribute as CFString, &ref) == .success,
-          let value = ref else { return nil }
-    var size = CGSize.zero
-    AXValueGetValue(value as! AXValue, .cgSize, &size)
-    return size
+    guard AXUIElementCopyAttributeValue(element, attribute as CFString, &ref) == .success else { return nil }
+    // 值不是 AXValue 时返回 nil——不再返回 0×0 伪尺寸
+    return AXValueHelpers.size(from: ref)
   }
 }

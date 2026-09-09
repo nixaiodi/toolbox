@@ -199,9 +199,11 @@ final class SessionCoordinator {
         view.onStateChanged = { [weak self] in self?.refreshToolbarState() }
         view.onSelectionRectChanged = { [weak self, weak view] rect in
             guard let self, let view, let window = view.window,
-                  let bar = self.auxPanels.compactMap({ $0 as? ToolbarPanel }).first else { return }
+                  let bar = self.auxPanels.compactMap({ $0 as? ToolbarPanel }).first,
+                  // NSScreen.main 可空（唤醒/拔屏瞬间）；拿不到屏幕就本轮不吸附工具栏
+                  let screenFrame = window.screen?.frame ?? NSScreen.main?.frame ?? NSScreen.screens.first?.frame else { return }
             bar.snapTo(selectionGlobalRect: Self.globalRect(fromViewRect: rect, in: window),
-                       screenFrame: window.screen?.frame ?? NSScreen.main!.frame)
+                       screenFrame: screenFrame)
         }
         // 双击空白=复制到剪贴板（2026-08-24 用户裁定：高频去向是粘贴而非存档）
         view.onRequestSaveFile = { [weak self] in self?.exportActive(.clipboard) }
@@ -251,8 +253,10 @@ final class SessionCoordinator {
 
         let panel = ToolbarPanel(contentView: barView)
         let globalSel = Self.globalRect(fromViewRect: viewRect, in: window)
-        panel.snapTo(selectionGlobalRect: globalSel,
-                     screenFrame: window.screen?.frame ?? NSScreen.main!.frame)
+        // NSScreen.main 可空（唤醒/拔屏瞬间）；拿不到屏幕就不吸附（面板用默认位置）
+        if let screenFrame = window.screen?.frame ?? NSScreen.main?.frame ?? NSScreen.screens.first?.frame {
+            panel.snapTo(selectionGlobalRect: globalSel, screenFrame: screenFrame)
+        }
         keyPanel?.addChildWindow(panel, ordered: .above)
         panel.orderFrontRegardless()
         // 新交互模型可发现性提示（进程生命周期内仅首会话一次）

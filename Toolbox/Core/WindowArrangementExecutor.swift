@@ -111,20 +111,14 @@ class WindowArrangementExecutor {
 
   private func getAXPosition(_ element: AXUIElement) -> CGPoint? {
     var ref: AnyObject?
-    guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &ref) == .success,
-          let value = ref else { return nil }
-    var point = CGPoint.zero
-    AXValueGetValue(value as! AXValue, .cgPoint, &point)
-    return point
+    guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &ref) == .success else { return nil }
+    return AXValueHelpers.point(from: ref)
   }
 
   private func getAXSize(_ element: AXUIElement) -> CGSize? {
     var ref: AnyObject?
-    guard AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &ref) == .success,
-          let value = ref else { return nil }
-    var size = CGSize.zero
-    AXValueGetValue(value as! AXValue, .cgSize, &size)
-    return size
+    guard AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &ref) == .success else { return nil }
+    return AXValueHelpers.size(from: ref)
   }
 
   private func setAXPosition(_ element: AXUIElement, position: CGPoint) {

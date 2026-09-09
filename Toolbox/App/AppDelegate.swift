@@ -77,12 +77,23 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     sharedEdgeDock?.dockedWindowCount ?? 0
   }
 
+  /// SIGTERM 的 DispatchSource（必须持有，否则会被立即取消）
+  private var signalSource: DispatchSourceSignal?
+
   private func setupSignalHandlers() {
-    signal(SIGTERM) { _ in
+    // 用 DispatchSourceSignal 而非 signal() 处理函数：后者在信号上下文里调用
+    // AppKit / Accessibility 既非异步信号安全，也会因 uninstall() 的
+    // assertOnMainThread() 在非主线程直接 trap（表现为 SIGABRT 而非正常退出）。
+    signal(SIGTERM, SIG_IGN)
+    let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+    source.setEventHandler {
       AppDelegate.sharedEdgeDock?.uninstall()
+      AppDelegate.sharedEdgeDock = nil
       AppDelegate.restoreNativeWindowTilingIfDisabled()
       exit(0)
     }
+    source.resume()
+    signalSource = source
   }
 
   // MARK: - NSApplicationDelegate
@@ -215,9 +226,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   func applicationWillTerminate(_ notification: Notification) {
-    // Restore all hidden docked windows before exit
+    // Restore all hidden docked windows before exit.
+    // 必须在进程退出前同步完成：applicationWillTerminate 返回后 AppKit 立即
+    // exit，任何挂在 RunLoop / 后台队列上的恢复任务都不会被执行
+    // （2026-09-09 P0-1：退出后吸附窗口永久停在屏幕外且持久化记录已删除）。
     edgeDockCoordinator?.uninstall()
     edgeDockCoordinator = nil
+    AppDelegate.sharedEdgeDock = nil
     clipboardCoordinator?.stop()
     clipboardCoordinator = nil
     screenshotModule?.stop()

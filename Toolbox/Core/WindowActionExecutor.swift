@@ -50,13 +50,12 @@ class WindowActionExecutor {
 
       var posRef: AnyObject?
       AXUIElementCopyAttributeValue(w, kAXPositionAttribute as CFString, &posRef)
-      var pos = CGPoint.zero
-      if let val = posRef { AXValueGetValue(val as! AXValue, .cgPoint, &pos) }
+      // 读不到坐标时用 .zero：该窗口不会命中坐标/比例匹配，但仍可参与标题匹配
+      let pos = AXValueHelpers.point(from: posRef) ?? .zero
 
       var sizeRef: AnyObject?
       AXUIElementCopyAttributeValue(w, kAXSizeAttribute as CFString, &sizeRef)
-      var size = CGSize.zero
-      if let val = sizeRef { AXValueGetValue(val as! AXValue, .cgSize, &size) }
+      let size = AXValueHelpers.size(from: sizeRef) ?? .zero
 
       windowInfos.append(AXWindowInfo(element: w, title: title, position: pos, size: size))
       Logger.debug("  AX Win: title='\(title)' pos=(\(Int(pos.x)),\(Int(pos.y))) size=(\(Int(size.width)),\(Int(size.height))) aspect=\(String(format: "%.2f", size.width / max(size.height, 1)))", module: "ActionExec")
@@ -229,8 +228,7 @@ class WindowActionExecutor {
   private func pressCloseButton(for window: AXUIElement) -> Bool {
     var closeButton: AnyObject?
     let closeResult = AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &closeButton)
-    if closeResult == .success, let btn = closeButton {
-      let btnElement = btn as! AXUIElement
+    if closeResult == .success, let btnElement = AXValueHelpers.element(from: closeButton) {
       AXUIElementPerformAction(btnElement, kAXPressAction as CFString)
       Logger.info("AXUIElement: Pressed close button", module: "ActionExec")
       return true
@@ -265,8 +263,7 @@ class WindowActionExecutor {
   private func pressButton(for window: AXUIElement, attribute: String, actionName: String) -> Bool {
     var buttonRef: AnyObject?
     let result = AXUIElementCopyAttributeValue(window, attribute as CFString, &buttonRef)
-    if result == .success, let btn = buttonRef {
-      let btnElement = btn as! AXUIElement
+    if result == .success, let btnElement = AXValueHelpers.element(from: buttonRef) {
       AXUIElementPerformAction(btnElement, kAXPressAction as CFString)
       Logger.info("AXUIElement: Pressed \(actionName) button", module: "ActionExec")
       return true
@@ -298,8 +295,9 @@ class WindowActionExecutor {
       AXUIElementCopyAttributeValue(w, kAXPositionAttribute as CFString, &posRef)
       var sizeRef: AnyObject?
       AXUIElementCopyAttributeValue(w, kAXSizeAttribute as CFString, &sizeRef)
-      var pos = CGPoint.zero; if let v = posRef { AXValueGetValue(v as! AXValue, .cgPoint, &pos) }
-      var size = CGSize.zero; if let v = sizeRef { AXValueGetValue(v as! AXValue, .cgSize, &size) }
+      // 读不到坐标/尺寸时用 .zero：该窗口不会命中坐标/比例匹配，但仍可参与标题匹配
+      let pos = AXValueHelpers.point(from: posRef) ?? .zero
+      let size = AXValueHelpers.size(from: sizeRef) ?? .zero
       infos.append(AXWinInfo(element: w, title: titleRef as? String ?? "", position: pos, size: size))
     }
 

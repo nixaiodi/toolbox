@@ -475,22 +475,31 @@ class WindowArrangementManager: NSObject {
         }
 
         let tol: CGFloat = 10
-        // bounds.origin 和 AX kAXPositionAttribute 都是 CG 坐标系，直接比较
+        // bounds.origin 和 AX kAXPositionAttribute 都是 CG 坐标系，直接比较。
+        // 坐标/尺寸读不到（值不是 AXValue）时视为不匹配——绝不拿 (0,0) 参与比较。
         if let match = axWindows.first(where: { axw in
-          var pos = CGPoint.zero; var posRef: AnyObject?
+          var posRef: AnyObject?
           AXUIElementCopyAttributeValue(axw, kAXPositionAttribute as CFString, &posRef)
-          if let v = posRef { AXValueGetValue(v as! AXValue, .cgPoint, &pos) }
-          var size = CGSize.zero; var sizeRef: AnyObject?
+          var sizeRef: AnyObject?
           AXUIElementCopyAttributeValue(axw, kAXSizeAttribute as CFString, &sizeRef)
-          if let v = sizeRef { AXValueGetValue(v as! AXValue, .cgSize, &size) }
+          guard let pos = AXValueHelpers.point(from: posRef),
+                let size = AXValueHelpers.size(from: sizeRef) else { return false }
           return abs(pos.x - bounds.origin.x) < tol && abs(pos.y - bounds.origin.y) < tol &&
                  abs(size.width - bounds.width) < tol && abs(size.height - bounds.height) < tol
         }) {
           if !isResizable(match) { continue }
           return (pid, wid, match)
         }
-        if !isResizable(axWindows[0]) { continue }
-        return (pid, wid, axWindows[0])
+        // 兜底只在「该应用恰好只有一个 AX 窗口」时成立：此时不存在错配对象。
+        // 多窗口下按顺序取 axWindows[0] 会把无关窗口当成目标，造成
+        // "无关窗口被甩出屏幕"级事故（同 EdgeDock 的 P0-7 红线）。
+        if axWindows.count == 1, isResizable(axWindows[0]) {
+          return (pid, wid, axWindows[0])
+        }
+        Logger.debug(
+          "identifyWindow: \(axWindows.count) AX windows, none matched CG bounds \(bounds) — 放弃本次操作",
+          module: "Arrangement"
+        )
       }
     }
     return nil
