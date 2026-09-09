@@ -39,7 +39,8 @@ struct ScreenshotSettingsView: View {
     }
     .onAppear { refresh() }
     .onDisappear { stopRecording() }
-    .onChange(of: settingsService.enableScreenshot) { _ in refresh() }
+    // 两参数闭包：macOS 14 起单参数 onChange(of:perform:) 已废弃（2026-09-09 P2-3）
+    .onChange(of: settingsService.enableScreenshot) { _, _ in refresh() }
   }
 
   // MARK: - 功能开关卡片
@@ -160,7 +161,8 @@ struct ScreenshotSettingsView: View {
       .padding(.horizontal, 16)
       .padding(.vertical, 12)
     }
-    .onChange(of: historyKeep) { newValue in
+    // 两参数闭包：macOS 14 起单参数 onChange(of:perform:) 已废弃（2026-09-09 P2-3）
+    .onChange(of: historyKeep) { _, newValue in
       HistoryStore.customKeep = max(10, min(100, newValue))
       HistoryStore.prune()
     }

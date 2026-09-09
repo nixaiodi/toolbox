@@ -128,12 +128,13 @@ enum ToastHUD {
     window = panel
 
     guard duration > 0 else { return }
-    task = Task { [weak panel] in
+    // 闭包标注 @MainActor：NSPanel 是主 actor 隔离类型，未隔离的并发闭包捕获它
+    // 在 Swift 6 语言模式下是编译错误（2026-09-09 P2-1）。标注后既消警告，
+    // 也免去内部的 MainActor.run 跳转。
+    task = Task { @MainActor [weak panel] in
       try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
       guard !Task.isCancelled else { return }
-      await MainActor.run {
-        Self.fadeOut(panel)
-      }
+      Self.fadeOut(panel)
     }
   }
 

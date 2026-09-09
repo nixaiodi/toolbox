@@ -240,7 +240,9 @@ struct ClipboardSettingsView: View {
   }
 
   private var storageStatusColor: Color {
-    if let message = migrationMessage, migrationFailed { return Color.red.opacity(0.9) }
+    // 保留 migrationMessage != nil 判定：语义与上方 storageStatusText 一致
+    // （只有"有迁移消息且失败"才标红），去掉未使用的绑定即可。
+    if migrationMessage != nil, migrationFailed { return Color.red.opacity(0.9) }
     if ToolboxStorage.rootLooksCloudSynced { return Color.orange.opacity(0.95) }
     return .white.opacity(0.5)
   }

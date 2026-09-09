@@ -59,6 +59,8 @@ class ScrollWheelFlipper: EventHandler {
     }
   }
 
+  /// 返回值仅表示安装是否成功；调用点（AppDelegate 启停/唤醒）有意忽略它
+  @discardableResult
   func install() -> Bool {
     guard let manager = eventTapManager else {
       Logger.error("ScrollWheelFlipper: EventTapManager not set", module: "ScrollFlip")

@@ -90,7 +90,7 @@ final class ScreenshotModule {
         settings.$toolboxStorageRoot
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
+            .sink { _ in
                 HistoryStore.relocate(to: ToolboxStorage.screenshotHistoryDirectory)
             }
             .store(in: &cancellables)

@@ -72,7 +72,7 @@ class WindowArrangementExecutor {
       )
     }
 
-    Logger.info("Arrangement: target=\(targetFrame) axPos=\(axPos) isPrimary=\(isPrimary) screen='\(screen.localizedName ?? "?")'", module: "Arrangement")
+    Logger.info("Arrangement: target=\(targetFrame) axPos=\(axPos) isPrimary=\(isPrimary) screen='\(screen.localizedName)'", module: "Arrangement")
 
     setAXPosition(axElement, position: axPos)
     setAXSize(axElement, size: targetFrame.size)

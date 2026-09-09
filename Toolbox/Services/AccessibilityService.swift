@@ -36,6 +36,9 @@ class AccessibilityService: NSObject, ObservableObject {
     isSleeping = false
   }
 
+  /// 立即查询辅助功能授权；返回值供需要同步判断的调用点使用，
+  /// 启停/轮询等"只关心状态回写"的调用点有意忽略它（2026-09-09 P2-2）。
+  @discardableResult
   func checkAccessibilityPermission() -> Bool {
     let trusted = AXIsProcessTrusted()
     DispatchQueue.main.async { [weak self] in
@@ -46,6 +49,9 @@ class AccessibilityService: NSObject, ObservableObject {
     return trusted
   }
 
+  /// 立即查询屏幕录制授权；返回值供需要同步判断的调用点使用，
+  /// 启停/轮询等"只关心状态回写"的调用点有意忽略它（2026-09-09 P2-2）。
+  @discardableResult
   func checkScreenRecordingPermission() -> Bool {
     let granted: Bool
     if #available(macOS 10.15, *) {
