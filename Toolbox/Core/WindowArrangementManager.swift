@@ -205,21 +205,14 @@ class WindowArrangementManager: NSObject {
   private func handleMouseDragged(_ loc: CGPoint) {
     guard isDragging else { return }
 
-    // 忽略窗口（访达等）：真实拖动后提示一次，不启动排列轮询
+    // 忽略窗口（访达等）：仅在顶边进入排列触发区时提示一次（与正常排列同热区）
+    // ——普通拖动不弹，避免「一拖就提示」的噪音（2026-09-09 李工反馈）
     if draggedAXElement == nil {
-      if !hasWindowMoved, !ignoredWindowFeedbackDone,
-         let windowID = draggedWindowID, let initialPos = initialWindowPosition {
-        if let currentBounds = getCGWindowBounds(windowID: windowID) {
-          let dx = abs(currentBounds.origin.x - initialPos.x)
-          let dy = abs(currentBounds.origin.y - initialPos.y)
-          if dx > 5 || dy > 5 {
-            hasWindowMoved = true
-            ignoredWindowFeedbackDone = true
-            // 跟随操作所在屏（副屏拖拽时提示不落到主屏）
-            ToastHUD.show("该窗口不支持排列", on: findScreenForCursor())
-            Logger.info("Arrange: ignored window drag feedback WID=\(windowID)", module: "Arrange")
-          }
-        }
+      if !ignoredWindowFeedbackDone, let windowID = draggedWindowID,
+         let screen = showZoneScreen(forWindowID: windowID) {
+        ignoredWindowFeedbackDone = true
+        ToastHUD.show("该窗口不支持排列", on: screen)
+        Logger.info("Arrange: ignored window entered show zone WID=\(windowID)", module: "Arrange")
       }
       return
     }
@@ -348,6 +341,20 @@ class WindowArrangementManager: NSObject {
       }
       updateHoveredOption(cursorCG: cursorCG)
     }
+  }
+
+  /// 窗口顶边是否落入排列触发热区；是则返回所在屏（与 evaluateState 同一几何）。
+  private func showZoneScreen(forWindowID windowID: CGWindowID) -> NSScreen? {
+    guard let screen = findScreenForCursor(),
+          let cgBounds = getCGWindowBounds(windowID: windowID),
+          let did = getDisplayID(for: screen) else { return nil }
+    let displayBounds = CGDisplayBounds(did)
+    let menuBarH = screen.frame.maxY - screen.visibleFrame.maxY
+    let visibleTopCG = displayBounds.origin.y + menuBarH
+    let distToTop = cgBounds.origin.y - visibleTopCG
+    let showZoneHeight = displayBounds.size.height * showFraction
+    guard distToTop >= -showZoneHeight && distToTop <= showZoneHeight else { return nil }
+    return screen
   }
 
   private func updateHoveredOption(cursorCG: CGPoint) {
