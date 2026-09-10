@@ -89,7 +89,9 @@ class EdgeDockOverlayWindow: NSWindow {
     let screenH = screen.frame.height
     let barY = (screenH - barH) / 2
     let screenX = (associatedEdge == "left") ? screen.frame.minX : (screen.frame.maxX - w)
-    setFrame(NSRect(x: screenX, y: screen.frame.minY + barY, width: w, height: barH), display: true)
+    setFrame(NSRect(x: screenX, y: screen.frame.minY + barY, width: w, height: barH), display: false)
+    WindowBackingScale.apply(self, for: screen)
+    display()
   }
 
   private func resizeForLineStripMode(_ screen: NSScreen) {
@@ -198,7 +200,11 @@ class EdgeDockOverlayWindow: NSWindow {
     let f = screen.frame
     let w = EdgeDockOverlayWindow.overlayWidth
     let x = (edge == "left") ? f.minX : (f.maxX - w)
-    setFrame(NSRect(x: x, y: f.minY, width: w, height: f.height), display: true)
+    setFrame(NSRect(x: x, y: f.minY, width: w, height: f.height), display: false)
+    // 先同步 layer 渲染倍率再重绘：跨屏移动后 AppKit 不更新 contentsScale，
+    // 在 1x 外接屏上会把 3px 线条与磨砂条画成"2 倍渲染再缩回"的发虚效果
+    WindowBackingScale.apply(self, for: screen)
+    display()
   }
 
   // MARK: - Dock Animation (colored lines → frosted bar)

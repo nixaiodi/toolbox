@@ -391,7 +391,11 @@ class WindowArrangementManager: NSObject {
 
   private func showOverlay(on screen: NSScreen) {
     let frame = overlayFrame(for: screen)
-    overlayWindow.setFrame(frame, display: true)
+    // 顺序很重要：先移动（不重绘）→ 同步 layer 渲染倍率 → 再重绘。
+    // 若先 display 再改倍率，会先用上一块屏的倍率画一帧（1x 外接屏上表现为发虚）。
+    overlayWindow.setFrame(frame, display: false)
+    WindowBackingScale.apply(overlayWindow, for: screen)
+    overlayWindow.display()
     overlayWindow.snapLayoutsView?.hoveredOption = nil
 
     if !overlayVisible {

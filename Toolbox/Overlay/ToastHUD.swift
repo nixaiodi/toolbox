@@ -119,6 +119,9 @@ enum ToastHUD {
 
     let view = ToastHUDView(frame: NSRect(origin: .zero, size: panel.frame.size), text: attributed)
     panel.contentView = view
+    // 面板每次新建，AppKit 会用"当前主屏"的倍率初始化 layer——在 1x 外接屏上
+    // 会把文字按 2 倍渲染再缩回，视觉上发虚（见 WindowBackingScale 说明）
+    WindowBackingScale.apply(panel, for: screen)
     panel.alphaValue = 0
     panel.orderFrontRegardless()
     NSAnimationContext.runAnimationGroup { ctx in
