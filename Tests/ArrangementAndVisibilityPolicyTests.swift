@@ -130,5 +130,56 @@ struct ArrangementAndVisibilityPolicyTests {
       WindowVisibilityPolicy.rescueOrigin(windowFrame: parked, visibleFrames: []) == nil,
       "无屏幕时必须返回 nil"
     )
+
+    // 9. 落点策略：显示器变化 → 最近屏幕**居中**
+    guard let centered = WindowVisibilityPolicy.rescueOrigin(
+      windowFrame: parked, visibleFrames: frames, placement: .centerOnNearestScreen
+    ) else { fatalError("居中救援必须能算出位置") }
+    precondition(centered.x == 1710 + (1920 - 1904) / 2, "居中 X 必须落在 Redmi 中央：\(centered)")
+    precondition(centered.y == (redmi.midY - 929 / 2).rounded(), "居中 Y 必须落在 Redmi 中央：\(centered)")
+    precondition(
+      !WindowVisibilityPolicy.isEffectivelyOffscreen(
+        windowFrame: CGRect(origin: centered, size: parked.size), screenFrames: frames
+      ),
+      "居中后的位置必须可见"
+    )
+
+    // 10. 落点策略：解除吸附 → 优先回到"原恢复位置"（只要它可见）
+    // 用一个两块屏都放得下的窗口（被钳制的超大窗口会失去 X 自由度，不用于本用例）
+    let parkedFitting = CGRect(x: 3629, y: 900, width: 900, height: 700)
+    let remembered = CGPoint(x: 100, y: 300)
+    let preferred = WindowVisibilityPolicy.rescueOrigin(
+      windowFrame: parkedFitting, visibleFrames: frames,
+      placement: .clampIntoNearestScreen, preferredOrigin: remembered
+    )
+    precondition(preferred == remembered, "原恢复位置可见时必须原样使用：\(String(describing: preferred))")
+
+    // 11. 原恢复位置已不可见（例如目标屏已拔掉）→ 仍要钳进当前屏幕的可见区
+    let staleTarget = CGPoint(x: 3000, y: 1200)
+    guard let stale = WindowVisibilityPolicy.rescueOrigin(
+      windowFrame: parkedFitting, visibleFrames: [builtIn],
+      placement: .clampIntoNearestScreen, preferredOrigin: staleTarget
+    ) else { fatalError("陈旧目标必须能算出位置") }
+    precondition(stale.x <= builtIn.maxX - parkedFitting.width && stale.y <= builtIn.maxY - parkedFitting.height,
+                 "陈旧目标必须被钳进当前屏幕可见区：\(stale)")
+
+    // 12. 返回原点必须是整点（像素对齐）
+    for point in [centered, parkedTarget, stale, hugeTarget] {
+      precondition(point.x == point.x.rounded() && point.y == point.y.rounded(),
+                   "救援原点必须取整：\(point)")
+    }
+
+    // 13. 记得"它本该在哪块屏"时，居中要落到那块屏（而不是窗口此刻被丢到的那块）
+    let rememberedOnBuiltIn = CGPoint(x: 400, y: 300)
+    guard let centeredOnBuiltIn = WindowVisibilityPolicy.rescueOrigin(
+      windowFrame: parkedFitting, visibleFrames: frames,
+      placement: .centerOnNearestScreen, preferredOrigin: rememberedOnBuiltIn
+    ) else { fatalError("带记忆的居中必须能算出位置") }
+    precondition(
+      centeredOnBuiltIn == CGPoint(x: (builtIn.width - parkedFitting.width) / 2,
+                                   y: ((builtIn.height - parkedFitting.height) / 2).rounded()),
+      "记忆在主屏时必须居中到主屏：\(centeredOnBuiltIn)"
+    )
+    precondition(centeredOnBuiltIn.x < builtIn.maxX, "落点必须在主屏范围内")
   }
 }

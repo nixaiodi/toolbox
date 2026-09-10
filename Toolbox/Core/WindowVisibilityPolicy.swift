@@ -33,20 +33,63 @@ enum WindowVisibilityPolicy {
     return true
   }
 
+  /// 救援落点策略。
+  enum Placement: Equatable {
+    /// 居中放到最近屏幕的可见区中央。
+    /// 用于「显示器配置变化」：窗口是被系统搬走的，没有"它本该在的位置"，
+    /// 居中最好找、也最不像又贴回边缘（2026-09-10 用户明确要求）。
+    case centerOnNearestScreen
+    /// 尽量钳进最近屏幕的可见区（保留原坐标，仅保证可见）。
+    /// 用于「解除吸附恢复之后」：此时窗口本来就该在恢复目标位置，
+    /// 只是可能被动画打断留在了屏幕外，钳回原位比居中更符合预期。
+    case clampIntoNearestScreen
+  }
+
   /// 把窗口拉回"最近屏幕"的可见区，返回新的原点（尺寸不变）。
   /// - 选择与窗口中心最近的屏幕（用点到矩形的距离，窗口跨越两块屏时取更近的那块）；
-  /// - 原点钳制进该屏的 visibleFrame；窗口比屏幕还大时钳到左上角，保证标题栏可达。
-  static func rescueOrigin(windowFrame: CGRect, visibleFrames: [CGRect]) -> CGPoint? {
+  /// - `preferredOrigin` 非空时优先作为落点（解除吸附路径传入"原恢复位置"），
+  ///   但它同样会被钳进可见区，保证不会又落到屏幕外；
+  /// - 窗口比屏幕还大时钳到左上角，保证标题栏可达。
+  static func rescueOrigin(
+    windowFrame: CGRect,
+    visibleFrames: [CGRect],
+    placement: Placement = .clampIntoNearestScreen,
+    preferredOrigin: CGPoint? = nil
+  ) -> CGPoint? {
     guard !visibleFrames.isEmpty else { return nil }
-    let center = CGPoint(x: windowFrame.midX, y: windowFrame.midY)
-    guard let vf = visibleFrames.min(by: { distance(from: $0, to: center) < distance(from: $1, to: center) }) else {
+    // 参考点决定"哪块屏是最近的"：
+    //  - 有 `preferredOrigin`（我们记得它本该在的位置）时按它选屏——即使窗口
+    //    此刻被系统丢到了另一块屏的边缘，也放回它原属的那块屏；
+    //  - 没有时按窗口当前位置选屏。
+    let reference: CGPoint
+    if let preferredOrigin {
+      reference = preferredOrigin
+    } else {
+      switch placement {
+      case .centerOnNearestScreen:
+        reference = CGPoint(x: windowFrame.midX, y: windowFrame.midY)
+      case .clampIntoNearestScreen:
+        reference = windowFrame.origin
+      }
+    }
+    guard let vf = visibleFrames.min(by: { distance(from: $0, to: reference) < distance(from: $1, to: reference) }) else {
       return nil
     }
     let w = min(windowFrame.width, vf.width)
     let h = min(windowFrame.height, vf.height)
-    let x = max(vf.minX, min(windowFrame.origin.x, vf.maxX - w))
-    let y = max(vf.minY, min(windowFrame.origin.y, vf.maxY - h))
-    return CGPoint(x: x, y: y)
+
+    let desired: CGPoint
+    switch placement {
+    case .centerOnNearestScreen:
+      desired = CGPoint(x: vf.midX - w / 2, y: vf.midY - h / 2)
+    case .clampIntoNearestScreen:
+      desired = preferredOrigin ?? windowFrame.origin
+    }
+
+    let x = max(vf.minX, min(desired.x, vf.maxX - w))
+    let y = max(vf.minY, min(desired.y, vf.maxY - h))
+    // 取整：窗口原点落在整点上，1x/2x 屏都能像素对齐（居中时差值常是 .5）
+    return CGPoint(x: x.rounded(), y: y.rounded())
   }
 
   /// 点到矩形的最短距离（点在矩形内为 0）

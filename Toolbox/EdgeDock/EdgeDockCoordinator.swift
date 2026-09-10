@@ -877,11 +877,9 @@ class EdgeDockCoordinator {
     // 屏外救援：显示器变化后，macOS 可能把"已解除吸附但曾被我们停放"的窗口
     // 还原到它记住的停放位置（屏幕外/只剩 1pt）。本方法只处理 session，
     // 那些窗口要靠停放台账兜底（2026-09-10 用户实测）。
-    rescueParkedWindowsIfNeeded(reason: "display-change")
-    // WindowServer 的窗口重排有时晚于我们的 300ms 处理，再补一次
-    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-      self?.rescueParkedWindowsIfNeeded(reason: "display-change-followup")
-    }
+    // 落点用"居中"：这些窗口是被系统搬走的，没有"本该在的位置"，
+    // 居中既显眼又不会再贴回边缘。
+    startScreenChangeRescueWatch()
   }
 
   // MARK: - Polling
@@ -1225,6 +1223,30 @@ class EdgeDockCoordinator {
   private var parkedWindowRecords: [String: ParkedWindowRecord] = [:]
   private static let parkedWindowRecordLimit = 8
 
+  /// 最近一次"解除吸附恢复"的目标位置（AppKit 坐标，键 = windowID）。
+  /// 救援时优先回到这里——用户的心智是"我在主屏解除了吸附，窗口就该在那儿"，
+  /// 而不是被居中到别的屏幕。有界 + 30s 过期，避免无限累积与陈旧目标。
+  private struct RestoreTargetRecord {
+    let origin: CGPoint
+    let at: Date
+  }
+  private var recentRestoreTargets: [CGWindowID: RestoreTargetRecord] = [:]
+  private static let restoreTargetTTL: TimeInterval = 30
+  /// 显示器变化救援时，"它本该在哪块屏"的记忆可以更久——用户拔屏→解除吸附→
+  /// 再插屏之间可能隔几分钟，10 分钟内都按"回原属屏幕中央"处理。
+  private static let displayChangeMemoryTTL: TimeInterval = 600
+
+  /// 显示器变化后的观察时刻（秒）：系统搬窗口可能晚于我们第一次检查
+  private static let screenChangeRescueDelays: [TimeInterval] = [0.3, 1.0, 2.0, 4.0, 7.0]
+
+  private func recordRestoreTarget(windowID: CGWindowID, origin: CGPoint) {
+    recentRestoreTargets[windowID] = RestoreTargetRecord(origin: origin, at: Date())
+    if recentRestoreTargets.count > Self.parkedWindowRecordLimit,
+       let oldest = recentRestoreTargets.min(by: { $0.value.at < $1.value.at }) {
+      recentRestoreTargets.removeValue(forKey: oldest.key)
+    }
+  }
+
   private func recordParkedWindow(pid: pid_t, windowID: CGWindowID) {
     let key = "\(pid)_\(windowID)"
     let appName = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "Unknown"
@@ -1239,9 +1261,13 @@ class EdgeDockCoordinator {
 
   /// 屏外救援：把"我们停放过的、现在事实上看不见的"窗口拉回可见区。
   ///
-  /// 触发点：显示器配置变化（reconcileScreens 内 + 1.5s 补一次）与解除吸附恢复之后。
+  /// 触发点：显示器配置变化（见 startScreenChangeRescueWatch）与解除吸附恢复之后。
   /// 跳过仍处于吸附态的窗口（停在边缘是设计状态，有线条可点）。
-  private func rescueParkedWindowsIfNeeded(reason: String) {
+  private func rescueParkedWindowsIfNeeded(
+    reason: String,
+    placement: WindowVisibilityPolicy.Placement,
+    preferredTTL: TimeInterval = EdgeDockCoordinator.restoreTargetTTL
+  ) {
     assertOnMainThread()
     guard !parkedWindowRecords.isEmpty else { return }
     guard !settingsService.isPaused, settingsService.enableEdgeDock else { return }
@@ -1251,19 +1277,40 @@ class EdgeDockCoordinator {
       if let session = sessions[key], session.isSnapped { continue }
       rescueWindowIfOffscreen(
         pid: record.pid, windowID: record.windowID,
-        appName: record.appName, axElement: nil, reason: reason
+        appName: record.appName, axElement: nil,
+        placement: placement, preferredTTL: preferredTTL, reason: reason
       )
     }
   }
 
+  /// 显示器配置变化后的**有界观察**：系统（WindowServer / 应用自身）把窗口搬回
+  /// 旧显示器可能发生在我们第一次检查之后，因此按递增间隔看几次，直到窗口不再
+  /// 处于屏外或次数用尽。台账为空时直接返回，不产生任何常驻开销。
+  private func startScreenChangeRescueWatch() {
+    assertOnMainThread()
+    guard !parkedWindowRecords.isEmpty else { return }
+    for delay in Self.screenChangeRescueDelays {
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+        self?.rescueParkedWindowsIfNeeded(
+          reason: "display-change+\(delay)s",
+          placement: .centerOnNearestScreen,
+          preferredTTL: Self.displayChangeMemoryTTL
+        )
+      }
+    }
+  }
+
   /// 单个窗口的屏外救援。命中时恢复 alpha 并拉回最近屏幕的可见区。
-  /// - Parameter axElement: 调用方已持有 AX 元素时直接传入，避免重复解析
-  ///   （解除吸附路径只查这一个窗口，不做整本台账遍历）。
+  /// - Parameters:
+  ///   - axElement: 调用方已持有 AX 元素时直接传入，避免重复解析
+  ///     （解除吸附路径只查这一个窗口，不做整本台账遍历）。
+  ///   - placement: 落点策略。显示器变化用"居中"，解除吸附后用"回原恢复位置"。
   /// - Returns: 是否执行了救援。
   @discardableResult
   private func rescueWindowIfOffscreen(
     pid: pid_t, windowID: CGWindowID, appName: String,
-    axElement: AXUIElement?, reason: String
+    axElement: AXUIElement?, placement: WindowVisibilityPolicy.Placement,
+    preferredTTL: TimeInterval = EdgeDockCoordinator.restoreTargetTTL, reason: String
   ) -> Bool {
     assertOnMainThread()
     guard !settingsService.isPaused, settingsService.enableEdgeDock else { return false }
@@ -1289,8 +1336,15 @@ class EdgeDockCoordinator {
       width: axSize.width,
       height: axSize.height
     )
+    // 解除吸附路径优先回到"它本该恢复到的位置"（30s 内有效）
+    let preferred = recentRestoreTargets[windowID].flatMap { record -> CGPoint? in
+      Date().timeIntervalSince(record.at) <= preferredTTL ? record.origin : nil
+    }
     guard WindowVisibilityPolicy.isEffectivelyOffscreen(windowFrame: frame, screenFrames: visibleFrames),
-          let target = WindowVisibilityPolicy.rescueOrigin(windowFrame: frame, visibleFrames: visibleFrames) else {
+          let target = WindowVisibilityPolicy.rescueOrigin(
+            windowFrame: frame, visibleFrames: visibleFrames,
+            placement: placement, preferredOrigin: preferred
+          ) else {
       return false
     }
 
@@ -1509,7 +1563,8 @@ class EdgeDockCoordinator {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
       self?.rescueWindowIfOffscreen(
         pid: session.pid, windowID: session.windowID,
-        appName: session.appName, axElement: session.axElement, reason: "after-undock"
+        appName: session.appName, axElement: session.axElement,
+        placement: .clampIntoNearestScreen, reason: "after-undock"
       )
     }
   }
@@ -1569,6 +1624,9 @@ class EdgeDockCoordinator {
 
     // Position window
     let axTarget = nsscreenToAXPosition(clampedFrame.origin, windowSize: clampedFrame.size)
+    // 记住"这个窗口解除吸附时本该回到哪里"（AppKit 坐标）：动画被打断时
+    // 救援优先回到这里，而不是把窗口居中到别的屏幕（2026-09-10 用户要求）
+    recordRestoreTarget(windowID: session.windowID, origin: clampedFrame.origin)
 
     // 小米互联红线（restoreMotion == .jump）：解除吸附必须单次写最终坐标。
     // 禁止写尺寸、禁止写屏幕外动画起点、禁止 60fps 滑入——对可见状态的
