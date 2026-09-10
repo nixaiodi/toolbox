@@ -259,7 +259,7 @@ class EdgeDockCoordinator {
       let axPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
       hideWindow(axElement: session.axElement, windowID: session.windowID,
                  edge: session.edge, windowWidth: session.savedFrame.width,
-                 axY: axPos.y, screen: screen, bundleID: session.bundleID)
+                 axY: axPos.y, screen: screen, bundleID: session.bundleID, pid: session.pid)
     }
     Logger.info("EdgeDock resumed (\(sessions.count) docked windows re-hidden)", module: "EdgeDock")
   }
@@ -720,7 +720,7 @@ class EdgeDockCoordinator {
         let axSavedPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
         hideWindow(axElement: session.axElement, windowID: session.windowID,
                    edge: session.edge, windowWidth: session.savedFrame.width,
-                   axY: axSavedPos.y, screen: screen, bundleID: session.bundleID)
+                   axY: axSavedPos.y, screen: screen, bundleID: session.bundleID, pid: session.pid)
       } else {
         Logger.warning("unlockSession: 无可用屏幕，跳过隐藏回边缘", module: "EdgeDock")
       }
@@ -853,7 +853,7 @@ class EdgeDockCoordinator {
       hideWindow(
         axElement: session.axElement, windowID: session.windowID,
         edge: session.edge, windowWidth: session.savedFrame.width,
-        axY: axPos.y, screen: targetScreen, bundleID: session.bundleID
+        axY: axPos.y, screen: targetScreen, bundleID: session.bundleID, pid: session.pid
       )
     }
 
@@ -872,6 +872,15 @@ class EdgeDockCoordinator {
         "Screen reconcile: migrated=\(migratedCount) updated=\(updatedCount) screens=\(currentScreens.map { $0.localizedName })",
         module: "EdgeDock"
       )
+    }
+
+    // 屏外救援：显示器变化后，macOS 可能把"已解除吸附但曾被我们停放"的窗口
+    // 还原到它记住的停放位置（屏幕外/只剩 1pt）。本方法只处理 session，
+    // 那些窗口要靠停放台账兜底（2026-09-10 用户实测）。
+    rescueParkedWindowsIfNeeded(reason: "display-change")
+    // WindowServer 的窗口重排有时晚于我们的 300ms 处理，再补一次
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+      self?.rescueParkedWindowsIfNeeded(reason: "display-change-followup")
     }
   }
 
@@ -1017,7 +1026,8 @@ class EdgeDockCoordinator {
   /// 小米互联镜像窗口的隐藏走 1.1.1 已验证的简单三步策略，不做宽度防御、
   /// 不做 generation 防串扰、不做 settle 有限重试。后续升级的增强仅用于
   /// 普通窗口，避免对特殊窗口引入新的隐藏回归。
-  private func hideWindow(axElement: AXUIElement, windowID: CGWindowID, edge: String, windowWidth: CGFloat, axY: CGFloat, screen: NSScreen, bundleID: String? = nil) {
+  private func hideWindow(axElement: AXUIElement, windowID: CGWindowID, edge: String, windowWidth: CGFloat, axY: CGFloat, screen: NSScreen, bundleID: String? = nil, pid: pid_t? = nil) {
+    if let pid { recordParkedWindow(pid: pid, windowID: windowID) }
     if EdgeDockWindowCompatibility.hideMotion(bundleID: bundleID) == .directVisual {
       hideWindowLegacy(axElement: axElement, windowID: windowID, edge: edge, windowWidth: windowWidth, axY: axY, screen: screen)
       return
@@ -1198,6 +1208,139 @@ class EdgeDockCoordinator {
     )
   }
 
+  // MARK: - 停放台账 / 屏外救援
+
+  /// EdgeDock 停放（隐藏到屏幕外）过的窗口台账，键 = "pid_windowID"。
+  ///
+  /// 用途：显示器配置变化后，macOS 可能把窗口"还原"到它记住的停放位置
+  /// （外接屏右边缘之外），而那时窗口可能已经没有 session——既不在屏幕上、
+  /// 也没有线条可点。台账让我们仍能认出这类窗口并把它拉回可见区。
+  /// 有界（最多 8 条，淘汰最旧），窗口关闭即清除。
+  private struct ParkedWindowRecord {
+    let pid: pid_t
+    let windowID: CGWindowID
+    var appName: String
+    var lastParkedAt: Date
+  }
+  private var parkedWindowRecords: [String: ParkedWindowRecord] = [:]
+  private static let parkedWindowRecordLimit = 8
+
+  private func recordParkedWindow(pid: pid_t, windowID: CGWindowID) {
+    let key = "\(pid)_\(windowID)"
+    let appName = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "Unknown"
+    parkedWindowRecords[key] = ParkedWindowRecord(
+      pid: pid, windowID: windowID, appName: appName, lastParkedAt: Date()
+    )
+    if parkedWindowRecords.count > Self.parkedWindowRecordLimit,
+       let oldest = parkedWindowRecords.min(by: { $0.value.lastParkedAt < $1.value.lastParkedAt }) {
+      parkedWindowRecords.removeValue(forKey: oldest.key)
+    }
+  }
+
+  /// 屏外救援：把"我们停放过的、现在事实上看不见的"窗口拉回可见区。
+  ///
+  /// 触发点：显示器配置变化（reconcileScreens 内 + 1.5s 补一次）与解除吸附恢复之后。
+  /// 跳过仍处于吸附态的窗口（停在边缘是设计状态，有线条可点）。
+  private func rescueParkedWindowsIfNeeded(reason: String) {
+    assertOnMainThread()
+    guard !parkedWindowRecords.isEmpty else { return }
+    guard !settingsService.isPaused, settingsService.enableEdgeDock else { return }
+
+    for (key, record) in parkedWindowRecords {
+      // 仍被吸附：停在边缘是设计状态，不介入
+      if let session = sessions[key], session.isSnapped { continue }
+      rescueWindowIfOffscreen(
+        pid: record.pid, windowID: record.windowID,
+        appName: record.appName, axElement: nil, reason: reason
+      )
+    }
+  }
+
+  /// 单个窗口的屏外救援。命中时恢复 alpha 并拉回最近屏幕的可见区。
+  /// - Parameter axElement: 调用方已持有 AX 元素时直接传入，避免重复解析
+  ///   （解除吸附路径只查这一个窗口，不做整本台账遍历）。
+  /// - Returns: 是否执行了救援。
+  @discardableResult
+  private func rescueWindowIfOffscreen(
+    pid: pid_t, windowID: CGWindowID, appName: String,
+    axElement: AXUIElement?, reason: String
+  ) -> Bool {
+    assertOnMainThread()
+    guard !settingsService.isPaused, settingsService.enableEdgeDock else { return false }
+
+    let screens = NSScreen.screens
+    guard !screens.isEmpty else { return false }
+    let key = "\(pid)_\(windowID)"
+
+    guard NSRunningApplication(processIdentifier: pid) != nil,
+          let axWindow = axElement ?? matchAXWindow(pid: pid, windowID: windowID),
+          let axPos = getAXPosition(axWindow),
+          let axSize = getAXSize(axWindow) else {
+      parkedWindowRecords.removeValue(forKey: key)   // 窗口已关闭 → 清台账
+      return false
+    }
+
+    let visibleFrames = screens.map(\.visibleFrame)
+    let primaryH = screens.first?.frame.height ?? 1080
+    // AX（左上原点、y 向下）→ AppKit（左下原点、y 向上）
+    let frame = NSRect(
+      x: axPos.x,
+      y: primaryH - axPos.y - axSize.height,
+      width: axSize.width,
+      height: axSize.height
+    )
+    guard WindowVisibilityPolicy.isEffectivelyOffscreen(windowFrame: frame, screenFrames: visibleFrames),
+          let target = WindowVisibilityPolicy.rescueOrigin(windowFrame: frame, visibleFrames: visibleFrames) else {
+      return false
+    }
+
+    // 先让旧的隐藏 settle 彻底失效：否则它可能紧接着再把这个窗口写回屏幕外
+    cancelHideSettle(windowID: windowID)
+    let axTarget = nsscreenToAXPosition(target, windowSize: axSize)
+    // 恢复 alpha：窗口可能仍是 CGSSetWindowAlpha(0.01) 的隐形态，
+    // 只挪位置用户依然看不到
+    showWindow(axElement: axWindow, windowID: windowID)
+    setAXPosition(axWindow, position: axTarget)
+    scheduleRestoreVerify(axElement: axWindow, windowID: windowID, target: axTarget, attempt: 0)
+    Logger.warning(
+      "Rescued parked window (\(reason)): \(appName) WID=\(windowID) "
+        + "from=(\(Int(frame.origin.x)),\(Int(frame.origin.y))) to=(\(Int(target.x)),\(Int(target.y)))",
+      module: "EdgeDock"
+    )
+    return true
+  }
+
+  /// 恢复后的坐标校验（读回 + 必要时补写，最多 3 次）。仅用于救援/恢复路径，
+  /// 不引入常驻轮询。目标位置已由 WindowVisibilityPolicy 保证可见，这里只确认
+  /// 写入是否生效（AX 写入偶发丢帧），不做可见性重算。
+  private func scheduleRestoreVerify(axElement: AXUIElement, windowID: CGWindowID, target: CGPoint, attempt: Int) {
+    let work = DispatchWorkItem { [weak self] in
+      guard let self = self else { return }
+      self.hideSettleWork.removeValue(forKey: windowID)
+      let current = self.getAXPosition(axElement)
+      let dx = current.map { abs($0.x - target.x) }
+      let dy = current.map { abs($0.y - target.y) }
+      let converged = (dx ?? .infinity) <= 2 && (dy ?? .infinity) <= 2
+      if converged {
+        if attempt > 0 {
+          Logger.info("Restore verify converged WID=\(windowID) attempt=\(attempt)", module: "EdgeDock")
+        }
+        return
+      }
+      guard attempt < 2 else {
+        Logger.warning(
+          "Restore verify did not converge WID=\(windowID) current=\(String(describing: current)) target=\(target)",
+          module: "EdgeDock"
+        )
+        return
+      }
+      self.setAXPosition(axElement, position: target)
+      self.scheduleRestoreVerify(axElement: axElement, windowID: windowID, target: target, attempt: attempt + 1)
+    }
+    hideSettleWork[windowID] = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+  }
+
   // MARK: - Perform Dock
 
   /// B-2：首次吸附成功后展示一次教学卡（UserDefaults 记一次）
@@ -1252,7 +1395,7 @@ class EdgeDockCoordinator {
     // Hide window using SideBar approach
     hideWindow(axElement: identified.axElement, windowID: identified.windowID,
                edge: edge, windowWidth: axSize.width, axY: axPos.y, screen: screen,
-               bundleID: identified.bundleID)
+               bundleID: identified.bundleID, pid: identified.pid)
 
     session.snap()
     savePersistence()
@@ -1358,6 +1501,17 @@ class EdgeDockCoordinator {
     NSRunningApplication(processIdentifier: session.pid)?.activate()
     let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - undockStart) * 1000)
     Logger.info("Undocked: \(session.appName) (\(session.windowID)) 耗时\(elapsedMs)ms", module: "EdgeDock")
+
+    // 恢复后的保底校验：动画路径会先把窗口写到屏幕外起点（slideStartX =
+    // 屏幕边缘 +300），一旦动画被打断，窗口就留在屏幕外了。0.7s（动画 0.4s）
+    // 后确认它确实落在某个屏幕的可见区，否则拉回来。
+    // 只查这一个窗口（AX 元素已在手），不遍历整本停放台账。
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+      self?.rescueWindowIfOffscreen(
+        pid: session.pid, windowID: session.windowID,
+        appName: session.appName, axElement: session.axElement, reason: "after-undock"
+      )
+    }
   }
 
   /// 把吸附窗口恢复到可见位置。
@@ -1538,7 +1692,7 @@ class EdgeDockCoordinator {
         let prevAxY = nsscreenToAXPosition(prevSession.savedFrame.origin, windowSize: prevSession.savedFrame.size).y
         hideWindow(axElement: prevSession.axElement, windowID: prevSession.windowID,
                    edge: prevSession.edge, windowWidth: prevSession.savedFrame.width,
-                   axY: prevAxY, screen: prevScreen, bundleID: prevSession.bundleID)
+                   axY: prevAxY, screen: prevScreen, bundleID: prevSession.bundleID, pid: prevSession.pid)
       }
       Logger.debug("Instant hide previous peek: \(prevSession.appName)", module: "EdgeDock")
     }
@@ -1623,7 +1777,7 @@ class EdgeDockCoordinator {
       // Use hideWindow() directly — same proven 3-step strategy as initial dock.
       hideWindow(axElement: session.axElement, windowID: session.windowID,
                  edge: session.edge, windowWidth: session.savedFrame.width,
-                 axY: axSavedPos.y, screen: screen, bundleID: session.bundleID)
+                 axY: axSavedPos.y, screen: screen, bundleID: session.bundleID, pid: session.pid)
     } else if hideBack {
       Logger.warning("unpeekWindow: 无可用屏幕，跳过隐藏回边缘", module: "EdgeDock")
     }
@@ -1923,7 +2077,7 @@ class EdgeDockCoordinator {
       let axPos = nsscreenToAXPosition(savedFrame.origin, windowSize: savedFrame.size)
       hideWindow(axElement: axWindow, windowID: entry.windowID,
                  edge: entry.edge, windowWidth: savedFrame.width, axY: axPos.y, screen: screen,
-                 bundleID: entry.bundleID)
+                 bundleID: entry.bundleID, pid: entry.pid)
       session.snap()
       Logger.info("Recovered: \(entry.appName) → \(entry.edge) edge", module: "EdgeDock")
     }
