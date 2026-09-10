@@ -6,6 +6,9 @@ class WindowArrangementExecutor {
     let position: CGPoint
     let size: CGSize
     let timestamp: Date
+    /// 上次排列到的区段（0=左半屏 1=全屏 2=右半屏）。
+    /// 撤销只在"再次 Snap 到同一区段"时生效（见 ArrangementUndoPolicy）。
+    let zone: Int
   }
 
   private var savedStates: [Int: SavedState] = [:]
@@ -41,13 +44,21 @@ class WindowArrangementExecutor {
     // 此前用 ObjectIdentifier(axElement).hashValue，但 AXUIElement 实例在每次拖拽手势中
     // 都经 AXUIElementCreateApplication 重建（Manager.identifyWindow），键值必然不同
     // → 恢复分支自交付起不可达，INTERACTIONS §4 承诺的「120s 内再次 Snap 即还原」从未生效。
+    //
+    // 2026-09-10 修正：撤销只在"同区段且未过期"时生效。原实现不记录区段，
+    // 任何第二次 Snap 都被当成撤销——用户"拖到左线条再拖右线条"时第二次
+    // 会被吞掉（实机日志 09:19 连续三次 zone=2 走 restored 分支）。
     let undoKey: Int? = windowID.map { Int($0) }
 
-    if let key = undoKey, let saved = savedStates[key] {
+    if let key = undoKey, let saved = savedStates[key],
+       ArrangementUndoPolicy.decide(
+         savedZone: saved.zone, savedAt: saved.timestamp, now: Date(),
+         requestedZone: zone, ttl: savedStateTTL
+       ) == .undo {
       setAXPosition(axElement, position: saved.position)
       setAXSize(axElement, size: saved.size)
       savedStates.removeValue(forKey: key)
-      Logger.info("Arrangement: restored pos=\(saved.position) size=\(saved.size)", module: "Arrangement")
+      Logger.info("Arrangement: undone (zone=\(zone) again) → restored pos=\(saved.position) size=\(saved.size)", module: "Arrangement")
       return
     }
 
@@ -55,7 +66,17 @@ class WindowArrangementExecutor {
     let currentSize = getAXSize(axElement) ?? .zero
     if let key = undoKey {
       pruneExpiredSavedStates()
-      savedStates[key] = SavedState(position: currentPos, size: currentSize, timestamp: Date())
+      if let existing = savedStates[key] {
+        // 已有未过期的原始状态（说明这是"换区段"的第二次排列）：
+        // 保留最初的位置与时间戳，只把区段更新为本次目标，
+        // 这样"再拖回同一区段"仍可撤销到排列前状态。
+        savedStates[key] = SavedState(position: existing.position, size: existing.size,
+                                      timestamp: existing.timestamp, zone: zone)
+        Logger.info("Arrangement: re-arrange zone=\(zone) (keeping undo state of original frame)", module: "Arrangement")
+      } else {
+        savedStates[key] = SavedState(position: currentPos, size: currentSize,
+                                      timestamp: Date(), zone: zone)
+      }
     } else {
       Logger.warning("Arrangement: no windowID, undo state not saved", module: "Arrangement")
     }
