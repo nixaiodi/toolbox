@@ -19,13 +19,13 @@ class SnapLayoutsOverlayView: NSView {
 
   // MARK: - 尺寸配置
 
-  private let segmentWidth: CGFloat = 80      // 默认宽度（缩小）
-  private let segmentGap: CGFloat = 28
-  private let segmentHeight: CGFloat = 6
+  /// 几何唯一来源（绘制与命中检测共用，见 SnapLayoutGeometry）
+  private let metrics = SnapLayoutGeometry.Metrics.standard
   private let cornerRadius: CGFloat = 3
-  private let extendTarget: CGFloat = 1.6     // 悬停时宽度倍率（80→128）
-  private let shrinkTarget: CGFloat = 0.75    // 非活动条宽度倍率（80→60）
-  private let hoverAnimDuration: CFTimeInterval = 0.6  // 悬停延伸动画时长
+  /// 悬停放大动画时长（视觉反馈，要快）
+  private let extendAnimDuration: CFTimeInterval = 0.22
+  /// 悬停"确认"时长（决定是否真的排列，交互基线 INTERACTIONS §4 = 0.6s）
+  private let snapValidationDuration: CFTimeInterval = 0.6
 
   // MARK: - 动画状态
 
@@ -35,9 +35,25 @@ class SnapLayoutsOverlayView: NSView {
   private struct BarAnimState {
     var opacity: CGFloat = 1        // 出现动画
     var appearScale: CGFloat = 1    // 出现缩放
-    var extendProgress: CGFloat = 0  // 悬停延伸进度 0~1
+    var extendProgress: CGFloat = 0  // 悬停延伸进度 0~1（线性时间进度，缓动在几何里施加）
   }
   private var barAnimStates = [BarAnimState(), BarAnimState(), BarAnimState()]
+
+  /// 当前动画状态 → 共享几何输入
+  private func geometryStates() -> [SnapLayoutGeometry.BarState] {
+    barAnimStates.map { SnapLayoutGeometry.BarState(appearScale: $0.appearScale, extendProgress: $0.extendProgress) }
+  }
+
+  /// 当前三条线条的实际矩形（绘制与命中检测都用它）
+  private func currentFrames() -> [CGRect] {
+    SnapLayoutGeometry.frames(
+      containerWidth: bounds.width,
+      containerHeight: bounds.height,
+      states: geometryStates(),
+      hovered: hoveredOption,
+      metrics: metrics
+    )
+  }
 
   // MARK: - Init / Deinit
 
@@ -92,7 +108,7 @@ class SnapLayoutsOverlayView: NSView {
       let appearElapsed = now - animStartTime - stagger
       if appearElapsed >= 0 {
         let t = min(CGFloat(appearElapsed / 0.25), 1.0)
-        let eased = easeOutCubic(t)
+        let eased = SnapLayoutGeometry.easeOutCubic(t)
         state.opacity = eased
         state.appearScale = 0.6 + 0.4 * eased
         if t < 1.0 { allDone = false }
@@ -102,10 +118,10 @@ class SnapLayoutsOverlayView: NSView {
         allDone = false
       }
 
-      // 悬停延伸动画
+      // 悬停延伸动画（视觉反馈用快曲线；"是否真的排列"的确认时长另算）
       let isActive = (hoveredOption == i)
       let target: CGFloat = isActive ? 1.0 : 0.0
-      let speed = CGFloat(1.0 / hoverAnimDuration / 60.0)  // 每帧进度增量
+      let speed = CGFloat(1.0 / extendAnimDuration / 60.0)  // 每帧进度增量
 
       if state.extendProgress < target {
         state.extendProgress = min(state.extendProgress + speed, target)
@@ -135,70 +151,23 @@ class SnapLayoutsOverlayView: NSView {
     needsDisplay = false
   }
 
-  private func easeOutCubic(_ t: CGFloat) -> CGFloat {
-    return 1.0 - pow(1.0 - t, 3)
-  }
-
-  /// 悬停延伸动画时长（外部用于 snap 延迟）
-  var hoverDuration: CFTimeInterval { hoverAnimDuration }
-
-  /// 当前最大的延伸进度（活动条的进度）
-  private func maxExtendProgress() -> CGFloat {
-    return barAnimStates.map(\.extendProgress).max() ?? 0
-  }
+  /// 悬停"确认"时长：外部（WindowArrangementManager）用它决定松手后需要保持多久
+  /// 才算真的排列。它与放大动画时长**解耦**：动画是反馈（0.22s 够快），
+  /// 确认是交互基线（INTERACTIONS §4 = 0.6s，保持不变）。
+  var hoverDuration: CFTimeInterval { snapValidationDuration }
 
   // MARK: - Draw
 
   override func draw(_ dirtyRect: NSRect) {
     guard let ctx = NSGraphicsContext.current?.cgContext else { return }
 
-    let totalContentWidth = 3 * segmentWidth + 2 * segmentGap
-    let startX = (bounds.width - totalContentWidth) / 2
-    let y = (bounds.height - segmentHeight) / 2
+    // 几何来自共享实现：绘制与命中检测不会再各写一套公式（2026-09-10 问题1-C）
+    let frames = currentFrames()
 
-    for i in 0..<3 {
+    for (i, frame) in frames.enumerated() {
       let isActive = (hoveredOption == i)
       let anim = barAnimStates[i]
-
-      // 宽度计算
-      let widthScale: CGFloat
-      if hoveredOption != nil {
-        if isActive {
-          widthScale = 1.0 + (extendTarget - 1.0) * anim.extendProgress
-        } else {
-          widthScale = 1.0 - (1.0 - shrinkTarget) * maxExtendProgress()
-        }
-      } else {
-        widthScale = shrinkTarget + (1.0 - shrinkTarget) * (1.0 - anim.extendProgress)
-      }
-
-      let barW = max(round(segmentWidth * widthScale * anim.appearScale), 2)
-      let barH = max(round(segmentHeight * anim.appearScale), 1)
-
-      // 默认中心位置
-      let defaultCenterX = startX + CGFloat(i) * (segmentWidth + segmentGap) + segmentWidth / 2
-
-      // 等距偏移：活动条延伸 E 像素时，其他条偏移 E/2 保持间距相等
-      let activeExtend = maxExtendProgress()
-      let extendPixels = segmentWidth * (extendTarget - 1.0) * activeExtend * anim.appearScale
-      let shift: CGFloat
-      if let hovered = hoveredOption {
-        if i == hovered {
-          shift = 0
-        } else if i < hovered {
-          shift = -extendPixels / 2
-        } else {
-          shift = extendPixels / 2
-        }
-      } else {
-        shift = 0
-      }
-
-      let finalCenterX = round(defaultCenterX + shift)
-      let rectX = round(finalCenterX - barW / 2)
-      let rectY = round(y + (segmentHeight - barH) / 2)
-
-      let rect = NSRect(x: rectX, y: rectY, width: barW, height: barH)
+      let rect = frame
 
       // 颜色
       let color: CGColor
@@ -211,17 +180,17 @@ class SnapLayoutsOverlayView: NSView {
       }
 
       // 绘制
+      let path = CGPath(roundedRect: rect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
       if isActive {
+        // 立体感由这里绘制的蓝色辉光提供（窗口自身阴影已关闭，见 ArrangementOverlayWindow）
         ctx.saveGState()
         ctx.setShadow(offset: .zero, blur: 8,
                       color: CGColor(red: 0.3, green: 0.55, blue: 1.0, alpha: 0.7 * Double(anim.opacity)))
-        let path = CGPath(roundedRect: rect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
         ctx.addPath(path)
         ctx.setFillColor(color)
         ctx.fillPath()
         ctx.restoreGState()
       } else {
-        let path = CGPath(roundedRect: rect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
         ctx.setFillColor(color)
         ctx.addPath(path)
         ctx.fillPath()
@@ -231,19 +200,15 @@ class SnapLayoutsOverlayView: NSView {
 
   // MARK: - Hit Test
 
+  /// 命中检测使用**当前动画几何**：条放大后命中区跟着一起变，
+  /// 不再出现"悬停放大条两端却跳到邻线 / 判成空白导致抖动"（问题1-C）。
   func optionAtPoint(_ point: NSPoint) -> Int? {
-    let totalContentWidth = 3 * segmentWidth + 2 * segmentGap
-    let startX = (bounds.width - totalContentWidth) / 2
-    let y = (bounds.height - segmentHeight) / 2
-
-    for index in 0..<3 {
-      let x = startX + CGFloat(index) * (segmentWidth + segmentGap)
-      let rect = NSRect(x: x - 10, y: y - 10, width: segmentWidth + 20, height: segmentHeight + 20)
-      if rect.contains(point) {
-        return index
-      }
-    }
-    return nil
+    SnapLayoutGeometry.hitIndex(
+      point: point,
+      frames: currentFrames(),
+      currentHover: hoveredOption,
+      metrics: metrics
+    )
   }
 
   override func viewDidChangeEffectiveAppearance() {

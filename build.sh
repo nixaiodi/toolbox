@@ -91,6 +91,16 @@ swiftc \
 "$POLICY_TEST_BINARY"
 rm -f "$POLICY_TEST_BINARY"
 
+# Run the snap layout geometry check. 绘制与命中检测共用同一套几何：
+# 悬停放大后命中区必须跟着变（旧实现固定命中矩形，条两端会判成邻线或空白）。
+GEOMETRY_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-snaplayout-tests"
+swiftc \
+  "$SRC_DIR/Overlay/SnapLayoutGeometry.swift" \
+  "$BUILD_DIR/Tests/SnapLayoutGeometryTests.swift" \
+  -o "$GEOMETRY_TEST_BINARY"
+"$GEOMETRY_TEST_BINARY"
+rm -f "$GEOMETRY_TEST_BINARY"
+
 # ============================================================
 # 截图模块回归门禁（F3，原轻截图 SelfTest 并入）：
 # 96 个像素级/坐标语义用例（外接屏基准、渲染方向、橡皮擦时序、序号回收等
