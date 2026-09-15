@@ -130,26 +130,7 @@ enum SaveFolder {
     static var displayPath: String { ToolboxStorage.displayPath(url) }
 }
 
-// MARK: - 上次区域（归一化存储，跨分辨率/跨屏幕复用）
-
-struct LastRegion: Codable {
-    let displayID: CGDirectDisplayID
-    let normalized: CGRect   // 0...1，相对所在屏幕 frame
-}
-
-enum LastRegionStore {
-    private static let key = "fs.lastRegion.v1"
-
-    static func save(_ region: LastRegion) {
-        guard let data = try? JSONEncoder().encode(region) else { return }
-        UserDefaults.standard.set(data, forKey: key)
-    }
-
-    static func load() -> LastRegion? {
-        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(LastRegion.self, from: data)
-    }
-}
+// F-1：上次区域（LastRegion/LastRegionStore）已随「上次区域截图」功能整删
 
 // MARK: - 小扩展
 

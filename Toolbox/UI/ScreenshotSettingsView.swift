@@ -50,7 +50,7 @@ struct ScreenshotSettingsView: View {
       settingRow(
         icon: "camera.viewfinder",
         label: "启用截图",
-        subtitle: "区域 / 全屏 / 上次区域 / 贴图"
+        subtitle: "区域 / 贴图"
       ) {
         GlassToggle(isOn: $settingsService.enableScreenshot)
       }
@@ -63,8 +63,6 @@ struct ScreenshotSettingsView: View {
     glassCard("快捷截图") {
       HStack(spacing: 8) {
         actionButton("区域", systemImage: "crop") { ScreenshotModule.active?.captureRegion() }
-        actionButton("全屏", systemImage: "display") { ScreenshotModule.active?.captureFullScreen() }
-        actionButton("上次区域", systemImage: "arrow.counterclockwise") { ScreenshotModule.active?.captureLastRegion() }
       }
       .padding(.horizontal, 16)
       .padding(.top, 4)

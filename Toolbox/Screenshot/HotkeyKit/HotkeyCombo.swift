@@ -22,16 +22,12 @@ public struct HotkeyCombo: Equatable, Hashable, Sendable, Codable {
 
 /// 热键动作集合。后续里程碑在此扩展，不改动注册机制。
 public enum HotkeyAction: String, Sendable, CaseIterable {
-    case region         // ⌥A 区域截图
-    case fullScreen     // ⌥F 全屏截图
-    case lastRegion     // ⌥D 上次区域重截
+    case region         // ⌥A 区域截图（F-1：全屏/上次区域已按用户裁定整功能删除）
     case pin            // ⌥T 贴图（截图会话中钉住当前选区；设置页可改，如 ⌘T）
 
     var defaultCombo: HotkeyCombo {
         switch self {
         case .region:     return HotkeyCombo(keyCode: 0x00, modifiers: HotkeyCombo.option) // A
-        case .fullScreen: return HotkeyCombo(keyCode: 0x03, modifiers: HotkeyCombo.option) // F
-        case .lastRegion: return HotkeyCombo(keyCode: 0x02, modifiers: HotkeyCombo.option) // D
         case .pin:        return HotkeyCombo(keyCode: 0x11, modifiers: HotkeyCombo.option) // T
         }
     }
@@ -51,8 +47,6 @@ public enum HotkeyAction: String, Sendable, CaseIterable {
     public var displayName: String {
         switch self {
         case .region: return "区域截图"
-        case .fullScreen: return "全屏截图"
-        case .lastRegion: return "上次区域"
         case .pin: return "贴图"
         }
     }
@@ -61,8 +55,6 @@ public enum HotkeyAction: String, Sendable, CaseIterable {
     public var displayLetter: String {
         switch self {
         case .region: return "A"
-        case .fullScreen: return "F"
-        case .lastRegion: return "D"
         case .pin: return "T"
         }
     }

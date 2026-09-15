@@ -112,17 +112,13 @@ final class ScreenshotModule {
         // 单行低频日志（同 [FSBAR] 先例）：验证签名过滤后路由正确性的现场证据
         Logger.info("截图动作触发: \(action.rawValue)", module: "Screenshot")
         switch action {
-        case .region:     coordinator.start(mode: .region)
-        case .fullScreen: coordinator.start(mode: .fullScreen)
-        case .lastRegion: coordinator.start(mode: .lastRegion)
+        case .region:     coordinator.start()
         case .pin:        coordinator.pinActiveSelection()
         }
     }
 
     /// 菜单栏右键菜单入口（target-action 需 @objc；动作时点统一走 handle 的暂停检查）
     @objc func captureRegion()     { handle(.region) }
-    @objc func captureFullScreen() { handle(.fullScreen) }
-    @objc func captureLastRegion() { handle(.lastRegion) }
 
     // MARK: - 热键设置（面板「截图」页行内录制调用）
 

@@ -5,8 +5,6 @@ import AppKit
 @MainActor
 final class SessionCoordinator {
 
-    enum Mode { case region, fullScreen, lastRegion }
-
     /// 由 App 壳注入：发起权限引导，授权后回调继续
     var onPermissionRequest: ((@escaping @MainActor () -> Void) -> Void)?
 
@@ -99,30 +97,20 @@ final class SessionCoordinator {
     /// 是否有进行中的截图会话（宿主停用模块时判断是否需要收尾）
     var isActive: Bool { active }
 
-    private(set) var lastRegion: LastRegion?
-
     // MARK: - 入口
 
     /// 性能埋点（能耗验收报告用；发布无副作用）
     nonisolated(unsafe) static var perfStart: CFAbsoluteTime = 0
     nonisolated(unsafe) static var perfExportStart: CFAbsoluteTime = 0
 
-    func start(mode: Mode) {
+    func start() {
         Self.perfStart = CFAbsoluteTime()
         // 任何新会话开始前先收尾旧会话（2026-09-09 P1-4）：区域会话的覆盖层
-        // 铺满屏幕，此时按 ⌥F/⌥D 会把覆盖层与工具栏一起拍进图里
+        // 铺满屏幕，此时再次触发截图会把覆盖层与工具栏一起拍进图里
         // （OverlayPanel 未设 sharingType = .none），旧会话面板也不会回收。
-        // 原先只有 .region 分支做了 teardown。
         if active { teardown() }
-        switch mode {
-        case .region:
-            active = true
-            onPermissionRequest? { [weak self] in self?.beginRegionSession() }
-        case .fullScreen:
-            onPermissionRequest? { [weak self] in self?.runFullScreen() }
-        case .lastRegion:
-            runLastRegion()
-        }
+        active = true
+        onPermissionRequest? { [weak self] in self?.beginRegionSession() }
     }
 
     // MARK: - 区域会话
@@ -329,14 +317,9 @@ final class SessionCoordinator {
         guard let view = activeView, let snap = view.exportSnapshot() else {
             teardown(); return
         }
-        // 记录"上次区域"与贴图落位（归一化 & 全局矩形）
+        // 贴图落位（全局矩形；F-1："上次区域"台账已随功能删除）
         let global = CoordinateMapper.globalRect(fromPixel: snap.pixelRectInFrame,
                                                  geometry: snap.geometry)
-        if let normalized = CoordinateMapper.normalizedRegion(global: global, on: snap.geometry) {
-            let region = LastRegion(displayID: snap.displayID, normalized: normalized)
-            lastRegion = region
-            LastRegionStore.save(region)
-        }
         let pinRect = global
         teardown()
 
@@ -497,60 +480,7 @@ final class SessionCoordinator {
         }
     }
 
-    // MARK: - 全屏 / 上次区域（M0 流程不变）
-
-    private func runFullScreen() {
-        Task { @MainActor in
-            do {
-                guard let screen = NSScreen.screenContainingMouse() ?? NSScreen.main else { return }
-                let frame = try await self.captor.freeze(screen: screen)
-                let png = await Task.detached(priority: .userInitiated) {
-                    ScreenCaptor.pngData(frame.image)
-                }.value
-                guard let png else { return }
-                Clipboard.write(png)
-                _ = HistoryStore.record(png: png, width: frame.image.width, height: frame.image.height)
-                HUD.show("✓ 已复制全屏 (\(frame.image.width)×\(frame.image.height))")
-            } catch {
-                NSLog("❌ 全屏截图失败: \(error)")
-                HUD.show("截图失败：\(error.localizedDescription)")
-            }
-        }
-    }
-
-    private func runLastRegion() {
-        let stored = lastRegion ?? LastRegionStore.load()
-        guard let region = stored else {
-            HUD.show("暂无上次区域")
-            return
-        }
-        onPermissionRequest? { [weak self] in self?.performLastRegion(region) }
-    }
-
-    private func performLastRegion(_ region: LastRegion) {
-        Task { @MainActor in
-            do {
-                let target = NSScreen.screens.first { $0.displayID == region.displayID } ?? NSScreen.main
-                guard let screen = target else { return }
-                let frame = try await self.captor.freeze(screen: screen)
-                let size = CGSize(width: frame.image.width, height: frame.image.height)
-                let n = region.normalized
-                let pixel = CGRect(x: floor(n.minX * size.width), y: floor(n.minY * size.height),
-                                   width: floor(n.width * size.width), height: floor(n.height * size.height))
-                guard let cropped = ScreenCaptor.crop(frame.image, pixelRect: pixel) else { return }
-                let png = await Task.detached(priority: .userInitiated) {
-                    ScreenCaptor.pngData(cropped)
-                }.value
-                guard let png else { return }
-                Clipboard.write(png)
-                _ = HistoryStore.record(png: png, width: cropped.width, height: cropped.height)
-                HUD.show("✓ 已复制上次区域")
-            } catch {
-                NSLog("❌ 上次区域截图失败: \(error)")
-                HUD.show("截图失败：\(error.localizedDescription)")
-            }
-        }
-    }
+    // F-1：全屏 / 上次区域流程已按用户裁定整功能删除（热键、按钮、菜单、模式代码一并移除）
 
     // MARK: - 会话收尾（幂等）
 
