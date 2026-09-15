@@ -344,6 +344,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     AppDelegate.sharedEdgeDock = self.edgeDockCoordinator
     setupSignalHandlers()
 
+    // --- F-5：剪切板热键兜底挂到统一 EventTapManager（Carbon 被抢派发的界面保证呼出） ---
+    self.clipboardCoordinator?.register(with: tapManager)
+
     // --- 鼠标滚轮翻转功能 ---
     self.scrollWheelFlipper = ScrollWheelFlipper(settingsService: settings)
     self.scrollWheelFlipper?.register(with: tapManager)

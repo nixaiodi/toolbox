@@ -19,6 +19,12 @@ final class ClipboardCoordinator {
   private let hotkeyManager = ClipboardHotkeyManager()
   private let settingsService: SettingsService
 
+  /// F-5：热键兜底挂到统一 EventTapManager（AppDelegate 创建 tap 后注入；
+  /// 键盘 keyDown 已在统一 tap 掩码内，不新增 tap、不新增唤醒源）
+  func register(with manager: EventTapManager) {
+    hotkeyManager.register(with: manager)
+  }
+
   /// 面板懒创建：首次呼出才构建窗口
   private var panelController: ClipboardPanelController?
 
