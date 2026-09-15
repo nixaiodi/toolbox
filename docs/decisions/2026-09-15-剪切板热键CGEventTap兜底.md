@@ -17,7 +17,11 @@ Carbon `RegisterEventHotKey` 的事件在「输入法激活态 / 对方 App 装�
 - **Tap 掩码只听 `keyDown`**：加 `flagsChanged` 会让每次按修饰键也唤醒回调；组合键的 keyDown 自带修饰位，无需 flagsChanged。
 - **非匹配键必须放行**（`.passthrough`）：否则整个系统键盘被吞。
 - **tap 被系统禁用的恢复由 EventTapManager 统一处理**（`.tapDisabledByTimeout/.tapDisabledByUserInput` → 重新使能），handler 侧不得自行重建。
-- **双路去重（0.15s）必须有**：个别竞态下 Carbon 与 Tap 都可能触发，不去重 = 面板开合抖动。
+- **双路去重（0.15s）必须有，但计时必须用 `CFAbsoluteTimeGetCurrent()`**：
+  ⚠ 2026-09-15 实测踩坑——`CFAbsoluteTime` 是 CoreFoundation 的**类型别名**（= Double），
+  `CFAbsoluteTime()` 在 Swift 里是 `Double()` = **0.0**，delta 恒 0 → 去重把唯一一次触发全部拦掉 → **热键完全失效**（当日用户报修）。
+  全仓库同类误用 6 处已一并修复（含截图性能埋点一直在上报 0ms 的假数据）。
+  EdgeDock 模块一直用的是正确的 `CFAbsoluteTimeGetCurrent()`，新代码照它写。
 
 ## 能耗权衡（红线①的显式豁免）
 

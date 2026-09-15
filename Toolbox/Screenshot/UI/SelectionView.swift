@@ -425,7 +425,7 @@ final class SelectionView: NSView {
         phase = .annotating
         overlayDirty = true
         needsDisplay = true
-        SessionCoordinator.perfExportStart = CFAbsoluteTime()
+        SessionCoordinator.perfExportStart = CFAbsoluteTimeGetCurrent()
         onRequestFinish?()
     }
 

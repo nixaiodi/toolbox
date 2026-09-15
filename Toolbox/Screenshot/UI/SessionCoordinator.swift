@@ -104,7 +104,7 @@ final class SessionCoordinator {
     nonisolated(unsafe) static var perfExportStart: CFAbsoluteTime = 0
 
     func start() {
-        Self.perfStart = CFAbsoluteTime()
+        Self.perfStart = CFAbsoluteTimeGetCurrent()
         // 任何新会话开始前先收尾旧会话（2026-09-09 P1-4）：区域会话的覆盖层
         // 铺满屏幕，此时再次触发截图会把覆盖层与工具栏一起拍进图里
         // （OverlayPanel 未设 sharingType = .none），旧会话面板也不会回收。
@@ -138,7 +138,7 @@ final class SessionCoordinator {
                 let wins = WindowScanner.scan(
                     excludingPID: ProcessInfo.processInfo.processIdentifier)
                 FSPerf.mark("overlay,wins=\(wins.count)")
-                FSPerf.mark("latency,ms=\(Int((CFAbsoluteTime()-Self.perfStart)*1000))")
+                FSPerf.mark("latency,ms=\(Int((CFAbsoluteTimeGetCurrent()-Self.perfStart)*1000))")
                 self.presentOverlays(captured, windows: wins)
             } catch {
                 NSLog("❌ 冻结帧捕获失败: \(error)")
@@ -313,7 +313,7 @@ final class SessionCoordinator {
     }
 
     private func exportActive(_ destination: Destination) {
-        Self.perfExportStart = CFAbsoluteTime()
+        Self.perfExportStart = CFAbsoluteTimeGetCurrent()
         guard let view = activeView, let snap = view.exportSnapshot() else {
             teardown(); return
         }
@@ -339,7 +339,7 @@ final class SessionCoordinator {
                 case .clipboard:
                     if let png {
                         Clipboard.write(png)
-                        FSPerf.mark("export,ms=\(Int((CFAbsoluteTime()-Self.perfExportStart)*1000))")
+                        FSPerf.mark("export,ms=\(Int((CFAbsoluteTimeGetCurrent()-Self.perfExportStart)*1000))")
                     }
                     HUD.show("✓ 已复制到剪贴板\(note)", duration: 2.5)
                 case .pin:

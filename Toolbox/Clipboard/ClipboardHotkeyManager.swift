@@ -131,10 +131,12 @@ final class ClipboardHotkeyManager {
 
   /// F-5：Carbon 与 Tap 双路去重——Tap 正常吞掉事件时 Carbon 不会再收到，
   /// 但个别竞态下两路都可能触发；0.15s 内第二次触发忽略，防止面板开合抖动。
+  /// ⚠ 计时必须用 CFAbsoluteTimeGetCurrent()：`CFAbsoluteTime` 是类型别名（=Double），
+  /// `CFAbsoluteTime()` 是 Double() = 0.0——delta 恒 0 会把唯一一次触发全部拦掉（2026-09-15 实测踩坑）。
   private var lastFireTime: TimeInterval = 0
 
   private func fire() {
-    let now = CFAbsoluteTime()
+    let now = CFAbsoluteTimeGetCurrent()
     guard now - lastFireTime > 0.15 else { return }
     lastFireTime = now
     Logger.debug("剪切板热键触发", module: "Clipboard")
@@ -201,11 +203,11 @@ extension ClipboardHotkeyManager: EventHandler {
   /// 匹配注册组合 → 触发并消费；其余键原样放行（能耗 O(1) 键值+修饰位比较）
   func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> EventTapResult {
     guard type == .keyDown else { return .passthrough }
-    guard Int(event.getIntegerValueField(.keyboardEventKeycode)) == currentKeyCode,
-          Self.carbonModifiers(from: NSEvent.ModifierFlags(
-            rawValue: UInt(event.flags.rawValue)
-              & UInt(NSEvent.ModifierFlags.deviceIndependentFlagsMask.rawValue)))
-            == currentModifiers else {
+    let keyCode = Int(event.getIntegerValueField(.keyboardEventKeycode))
+    let mods = Self.carbonModifiers(from: NSEvent.ModifierFlags(
+      rawValue: UInt(event.flags.rawValue)
+        & UInt(NSEvent.ModifierFlags.deviceIndependentFlagsMask.rawValue)))
+    guard keyCode == currentKeyCode, mods == currentModifiers else {
       return .passthrough
     }
     fire()
