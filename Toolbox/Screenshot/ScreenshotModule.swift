@@ -7,7 +7,7 @@
 // - 原独立 App 的 AppDelegate 启动逻辑收拢于此（热键注册、权限门、历史清理、设置窗激活）
 // - 不再自建菜单栏图标与 NSApp 生命周期：入口由 MenuBarController 右键菜单 /
 //   Popover「截图」标签页提供；生命周期随宿主 AppDelegate（启停/暂停）
-// - Kit 层（CaptureKit/HotkeyKit/AnnotateKit/HistoryKit）零改动直接迁移，
+// - Kit 层（CaptureKit/HotkeyKit/AnnotateKit）零改动直接迁移，
 //   仅剥离跨模块 import（同单模块编译）；设置保持 fs.* 键原位；
 //   历史库自 F4-4 起由宿主注入统一数据目录 <root>/ScreenshotHistory（首次启动自动迁移）
 
@@ -51,8 +51,7 @@ final class ScreenshotModule {
             self?.requestScreenPermissionThen(onGranted)
         }
         coordinator.pinController = pins
-        HistoryStore.migrateLegacyIfNeeded()   // F4-4：并入前旧库一次性迁入统一数据目录（幂等，无定时器）
-        HistoryStore.prune()   // 启动时事件驱动清理旧记录（无定时器）
+        // F-4：截图历史归档功能已整删（无查看入口、后台默默写盘，用户裁定不再保留）
 
         hotkeys.onAction = { [weak self] action in
             MainActor.assumeIsolated {
@@ -85,15 +84,6 @@ final class ScreenshotModule {
     /// 订阅设置开关：enableScreenshot 关→stop / 开→start（与剪贴板模块同一模式）
     func bind(settings: SettingsService) {
         self.settings = settings
-        // F4-4：历史库目录注入统一数据目录，存储位置设置变更时即时跟随
-        HistoryStore.relocate(to: ToolboxStorage.screenshotHistoryDirectory)
-        settings.$toolboxStorageRoot
-            .removeDuplicates()
-            .receive(on: DispatchQueue.main)
-            .sink { _ in
-                HistoryStore.relocate(to: ToolboxStorage.screenshotHistoryDirectory)
-            }
-            .store(in: &cancellables)
         settings.$enableScreenshot
             .dropFirst()
             .removeDuplicates()

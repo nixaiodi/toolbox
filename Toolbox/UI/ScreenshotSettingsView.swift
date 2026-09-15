@@ -22,16 +22,12 @@ struct ScreenshotSettingsView: View {
   @State private var recordHint: String?
   @State private var keyMonitor: Any?
 
-  /// 历史保留条数（本地状态镜像 HistoryStore.customKeep）
-  @State private var historyKeep: Int = HistoryStore.customKeep
-
   var body: some View {
     ScrollView(showsIndicators: false) {
       VStack(spacing: 12) {
         enableCard
         if settingsService.enableScreenshot {
           hotkeyCard
-          historyCard
           dataCard
         }
       }
@@ -117,42 +113,7 @@ struct ScreenshotSettingsView: View {
     return c.displayFull   // 实际键名（如 ⌥F1），不再用动作固定字母
   }
 
-  // MARK: - 历史保留卡片
-
-  private var historyCard: some View {
-    glassCard("历史记录") {
-      HStack {
-        HStack(spacing: 10) {
-          rowIcon("clock.arrow.circlepath")
-          VStack(alignment: .leading, spacing: 2) {
-            Text("保留条数")
-              .font(.system(size: 13))
-              .foregroundColor(.white)
-            Text("超出自动清理最旧记录")
-              .font(.system(size: 10))
-              .foregroundColor(.white.opacity(0.6))
-          }
-        }
-        Spacer()
-        Picker("", selection: $historyKeep) {
-          ForEach([10, 20, 30, 40, 50, 60, 70, 80, 90, 100], id: \.self) { n in
-            Text("\(n) 条").tag(n)
-          }
-        }
-        .labelsHidden()
-        .frame(width: 108)
-        .pickerStyle(.menu)
-      }
-      .padding(.horizontal, 16)
-      .padding(.vertical, 12)
-    }
-    // 两参数闭包：macOS 14 起单参数 onChange(of:perform:) 已废弃（2026-09-09 P2-3）
-    .onChange(of: historyKeep) { _, newValue in
-      HistoryStore.customKeep = max(10, min(100, newValue))
-      HistoryStore.prune()
-    }
-  }
-
+  // F-4：「历史记录/保留条数」卡片已随截图历史归档功能整删
   // MARK: - 数据目录卡片
   // F4-4（李工 2026-08-25）：历史库已并入统一数据目录（剪切板存储位置派生），
   // 删除「历史数据目录」行；仅保留动态路径的「截图保存目录」入口。

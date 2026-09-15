@@ -347,63 +347,7 @@ do {
     check(CalloutLayout.dotRadius(fontSize: 999) == 3.5, "红点半径封顶 3.5pt")
 }
 
-print("== HistoryStore 存取 + 损坏容灾 ==")
-do {
-    // A-3：SelfTest 必须 relocate 到临时目录，禁止 clear() 真实用户历史
-    let tmpHistory = URL(fileURLWithPath: NSTemporaryDirectory() + "toolbox-selftest-history-\(UUID().uuidString)", isDirectory: true)
-    HistoryStore.relocate(to: tmpHistory)
-    defer { try? FileManager.default.removeItem(at: tmpHistory) }
-
-    let img = CGContext(data: nil, width: 2, height: 3, bitsPerComponent: 8, bytesPerRow: 0,
-                        space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!.makeImage()!
-    let rep = NSBitmapImageRep(cgImage: img)
-    guard let png = rep.representation(using: .png, properties: [:]) else {
-        check(false, "PNG 编码"); exit(1)
-    }
-
-    guard let e1 = HistoryStore.record(png: png, width: 2, height: 3),
-          let e2 = HistoryStore.record(png: png, width: 2, height: 3) else {
-        check(false, "record 写入失败")
-        exit(1)
-    }
-    var loaded = HistoryStore.loadAll()
-    check(loaded.integrity == .ok, "正常索引 integrity=ok")
-    check(loaded.entries.count == 2 && loaded.entries.first?.id == e2.id, "记录追加到索引头部")
-    check(FileManager.default.fileExists(atPath: e1.imageURL.path), "图片文件落盘")
-    check(HistoryStore.loadImage(e1) != nil, "图像可读回")
-    check(FileManager.default.fileExists(atPath: tmpHistory.appendingPathComponent("index.json.bak").path),
-          "writeIndex 维护 bak")
-
-    // 损坏 index.json → bak 恢复
-    try? Data("not-json{{{".utf8).write(to: tmpHistory.appendingPathComponent("index.json"))
-    loaded = HistoryStore.loadAll()
-    check(loaded.integrity == .recoveredFromBackup, "损坏索引从 bak 恢复")
-    check(loaded.entries.count == 2, "bak 恢复后条目数完整")
-    check(FileManager.default.fileExists(atPath: e1.imageURL.path)
-       && FileManager.default.fileExists(atPath: e2.imageURL.path), "bak 恢复不删除 PNG")
-    let histFiles = (try? FileManager.default.contentsOfDirectory(atPath: tmpHistory.path)) ?? []
-    check(histFiles.contains { $0.hasPrefix("index.json.corrupt-") },
-          "损坏文件已隔离而非静默覆盖")
-
-    // bak 也损坏 → 从 PNG 文件名重建；再 record 不得 prune 掉找回的历史
-    try? Data("bak-also-bad".utf8).write(to: tmpHistory.appendingPathComponent("index.json"))
-    try? Data("bak-also-bad".utf8).write(to: tmpHistory.appendingPathComponent("index.json.bak"))
-    loaded = HistoryStore.loadAll()
-    check({
-        if case .reconstructedFromImages = loaded.integrity { return true }
-        return false
-    }(), "index+bak 双坏时从 PNG 重建")
-    check(loaded.entries.count >= 2, "重建条目覆盖磁盘上的历史 PNG")
-    guard HistoryStore.record(png: png, width: 2, height: 3) != nil else {
-        check(false, "损坏恢复后 record"); exit(1)
-    }
-    check(HistoryStore.loadEntries().contains { $0.file == e1.file }, "损坏恢复后 record 不得 prune 旧历史 PNG")
-    check(FileManager.default.fileExists(atPath: e1.imageURL.path), "旧历史 PNG 文件仍在")
-
-    HistoryStore.clear()
-    check(HistoryStore.loadEntries().isEmpty, "清空后索引为空")
-}
+// F-4：HistoryStore 存取 + 损坏容灾用例块已随截图历史归档功能整删
 
 print("== WindowScanner 实机扫描（探针）==")
 do {

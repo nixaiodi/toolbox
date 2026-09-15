@@ -1,8 +1,9 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
-// F4 存储迁移独立测试工具（F4-3 / F4-4）
-// 编译真实源码 ToolboxStorage + AppSettings + HistoryStore + Logger，
-// 在临时目录模拟家目录，验证三条迁移链路；任一断言失败即非零退出。
+// F4 存储迁移独立测试工具（F4-3）
+// 编译真实源码 ToolboxStorage + AppSettings + Logger，
+// 在临时目录模拟家目录，验证剪切板迁移链路与展示路径；任一断言失败即非零退出。
+// F-4：截图历史归档已删除，HistoryStore 场景一并移除。
 // 运行后清理全部临时产物（不触碰真实用户数据）。
 
 import Foundation
@@ -28,45 +29,7 @@ extension Data {
 }
 
 // ============================================================
-// 场景一：截图历史迁移——旧库 2 条 + 新目录已有 1 条 → 合并且顺序正确
-// ============================================================
-
-do {
-    let base = URL(fileURLWithPath: NSTemporaryDirectory() + "f4mig-\(UUID().uuidString)/Library/Application Support", isDirectory: true)
-    let legacy = base.appendingPathComponent("FeatherSnap/history", isDirectory: true)
-    let target = base.appendingPathComponent("Toolbox/ScreenshotHistory", isDirectory: true)
-
-    struct Entry: Codable { let id: UUID; let created: Date; let file: String; let width: Int; let height: Int }
-    func entry(_ file: String, secondsAgo: Double) -> Entry {
-        Entry(id: UUID(), created: Date(timeIntervalSinceNow: -secondsAgo), file: file, width: 100, height: 80)
-    }
-    // 旧记录更老：e1(3000s) e2(2000s)；新目录已有 n1(1000s)
-    // ⚠ 索引格式契约：新条目在前（与 HistoryStore.record 的 insert(at:0) 一致）
-    let legacyEntries = [entry("e2.png", secondsAgo: 2000), entry("e1.png", secondsAgo: 3000)]
-    let newEntries = [entry("n1.png", secondsAgo: 1000)]
-    writeData(try JSONEncoder().encode(legacyEntries), to: legacy.appendingPathComponent("index.json"))
-    for name in ["e1.png", "e2.png"] { writeData(Data([0x89, 0x50]), to: legacy.appendingPathComponent(name)) }
-    writeData(try JSONEncoder().encode(newEntries), to: target.appendingPathComponent("index.json"))
-    writeData(Data([0x89, 0x50]), to: target.appendingPathComponent("n1.png"))
-
-    HistoryStore.relocate(to: target)
-    HistoryStore.migrateLegacyIfNeeded(baseOverride: base)
-
-    let merged = HistoryStore.loadEntries()
-    check(merged.map(\.file) == ["n1.png", "e2.png", "e1.png"], "场景一 合并顺序：新在前、旧按时间接续")
-    check(fm.fileExists(atPath: target.appendingPathComponent("e1.png").path)
-       && fm.fileExists(atPath: target.appendingPathComponent("e2.png").path), "场景一 旧 PNG 已搬入新目录")
-    check(!fm.fileExists(atPath: legacy.path), "场景一 旧 history 目录已移除")
-    check(!fm.fileExists(atPath: base.appendingPathComponent("FeatherSnap").path), "场景一 空壳 FeatherSnap 目录已移除")
-
-    // 幂等：再次执行无副作用
-    HistoryStore.migrateLegacyIfNeeded(baseOverride: base)
-    check(HistoryStore.loadEntries().count == 3, "场景一 幂等重跑不丢条目")
-
-    try? fm.removeItem(at: base.deletingLastPathComponent().deletingLastPathComponent())
-}
-
-// ============================================================
+// F-4：场景一（截图历史迁移）已随截图历史归档功能整删。
 // 场景二：剪切板旧键分支B——任意自定义目录 → 该目录即新根，库文件下移 Clipboard/
 // ============================================================
 

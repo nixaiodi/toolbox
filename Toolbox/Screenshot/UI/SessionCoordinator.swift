@@ -347,12 +347,7 @@ final class SessionCoordinator {
                     HUD.show("📌 已贴图（双击 / ⌘W 关闭，滚轮缩放）")
                 }
                 NSLog("[FSDBG] 导出耗时占位")
-                // 统一历史入库
-                if let png {
-                    _ = HistoryStore.record(png: png,
-                                            width: final.width,
-                                            height: final.height)
-                }
+                // F-4：截图历史归档已删除，导出只进剪贴板/贴图
             }
         }
     }
@@ -397,7 +392,6 @@ final class SessionCoordinator {
         }
         do {
             try png.write(to: url)
-            _ = HistoryStore.record(png: png, width: pixelWidth, height: pixelHeight)
             HUD.show("✓ 已保存：\(url.path)", duration: 4.0)
         } catch {
             NSLog("❌ 下载保存失败: \(error)")
@@ -412,33 +406,7 @@ final class SessionCoordinator {
         return "工具箱截图-\(fmt.string(from: Date())).png"
     }
 
-    /// 从历史记录复制到剪贴板
-    func copyHistory(_ entry: HistoryEntry) {
-        guard let image = HistoryStore.loadImage(entry),
-              let png = ScreenCaptor.pngData(image) else {
-            HUD.show("该记录已失效"); return
-        }
-        Clipboard.write(png)
-        HUD.show("✓ 已复制历史截图（\(entry.width)×\(entry.height)）")
-    }
-
-    /// 从历史记录重新贴图（贴在鼠标所在屏幕中央）
-    func pinHistory(_ entry: HistoryEntry) {
-        guard let image = HistoryStore.loadImage(entry) else {
-            HUD.show("该记录已失效"); return
-        }
-        let screen = NSScreen.screenContainingMouse() ?? NSScreen.main
-        let frame = screen?.frame ?? .zero
-        let maxW = frame.width * 0.6, maxH = frame.height * 0.6
-        let ratio = min(1, maxW / CGFloat(image.width), maxH / CGFloat(image.height))
-        let size = NSSize(width: CGFloat(image.width) * ratio,
-                          height: CGFloat(image.height) * ratio)
-        let rect = CGRect(x: frame.midX - size.width / 2,
-                          y: frame.midY - size.height / 2,
-                          width: size.width, height: size.height)
-        pinController?.pin(image: image, at: rect)
-        HUD.show("📌 已从历史贴图（双击 / ⌘W 关闭，滚轮缩放）")
-    }
+    // F-4：截图历史归档已整删（copyHistory/pinHistory 为无 UI 调用的死代码，一并移除）
 
     /// 马赛克子模式弹层：画笔 / 方框（再次点击马赛克工具时出现）
     func showMosaicModeMenu() {
