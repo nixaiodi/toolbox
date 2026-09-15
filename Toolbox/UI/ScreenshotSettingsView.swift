@@ -30,7 +30,6 @@ struct ScreenshotSettingsView: View {
       VStack(spacing: 12) {
         enableCard
         if settingsService.enableScreenshot {
-          captureCard
           hotkeyCard
           historyCard
           dataCard
@@ -57,19 +56,7 @@ struct ScreenshotSettingsView: View {
     }
   }
 
-  // MARK: - 快捷入口卡片
-
-  private var captureCard: some View {
-    glassCard("快捷截图") {
-      HStack(spacing: 8) {
-        actionButton("区域", systemImage: "crop") { ScreenshotModule.active?.captureRegion() }
-      }
-      .padding(.horizontal, 16)
-      .padding(.top, 4)
-      .padding(.bottom, 12)
-    }
-  }
-
+  // F-3：「快捷截图」入口卡片已按用户裁定删除（用户只用快捷键截图，不点按钮）
   // MARK: - 热键卡片（一排四项，点格即录——F4-2 紧凑布局，李工 2026-08-25）
   // 原为 4 行纵向列表（约 190pt），压缩为单行等宽单元格（约 80pt）；
   // 点击单元格进入该动作录制态，复用既有行内录制监视器（空闲零开销不变）。
@@ -343,32 +330,5 @@ struct ScreenshotSettingsView: View {
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 12)
-  }
-
-  /// 快捷截图按钮：触发前先收起面板，避免暗幕覆盖层与弹层抢层级
-  private func actionButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
-    Button(action: {
-      NSApp.sendAction(#selector(NSPopover.performClose(_:)), to: nil, from: nil)
-      action()
-    }) {
-      VStack(spacing: 4) {
-        Image(systemName: systemImage)
-          .font(.system(size: 14))
-        Text(title)
-          .font(.system(size: 11, weight: .medium))
-      }
-      .foregroundColor(.white)
-      .frame(maxWidth: .infinity)
-      .padding(.vertical, 9)
-      .background(
-        RoundedRectangle(cornerRadius: 9)
-          .fill(Color.white.opacity(0.08))
-          .overlay(
-            RoundedRectangle(cornerRadius: 9)
-              .stroke(Color.white.opacity(0.1), lineWidth: 0.5)
-          )
-      )
-    }
-    .buttonStyle(.plain)
   }
 }
