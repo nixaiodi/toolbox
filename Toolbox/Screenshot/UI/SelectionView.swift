@@ -521,8 +521,9 @@ final class SelectionView: NSView {
     }
 
     /// 结束行内编辑：committing=false 丢弃；提交非空文本生成文字标注
-    /// （internal：F4-12 优化#2 切工具自动提交，SelectionTools 扩展跨文件调用）
-    func finishTextEditor(committing: Bool) {
+    /// （internal：F4-12 优化#2 切工具自动提交，SelectionTools 扩展跨文件调用；
+    /// F-2：导出路径传 announceSelection=false，静默提交不弹选中 HUD——同注释导出口径）
+    func finishTextEditor(committing: Bool, announceSelection: Bool = true) {
         guard let ed = activeTextEditor else { return }
         activeTextEditor = nil
         notifyInlineEditing()
@@ -540,7 +541,7 @@ final class SelectionView: NSView {
         engine.perform(AddAnnotationCommand(Annotation(
             kind: .text, points: [n], colorIndex: colorIndex,
             width: strokeWidth, text: text)))
-        autoSelectJustDrawn()   // F4-11：文字提交即选中，滚轮调字号无需再点
+        autoSelectJustDrawn(announce: announceSelection)   // F4-11：文字提交即选中（导出路径静默）
         changed()
     }
 
@@ -823,6 +824,10 @@ final class SelectionView: NSView {
     }
     func exportSnapshot() -> ExportSnapshot? {
         // F4-9：未提交的注释随导出落库（工具栏保存不经过画布点击）；F4-11：静默选中，不弹 HUD
+        // F-2：行内文字编辑器一并提交——工具栏是独立子窗口，点击保存不经过本视图的
+        // mouseDown（那里只兜住了画布内点击的提交），编辑器开着直接点 💾/复制/贴图
+        // 时未落库的文字标注会被 exportSnapshot 漏掉（用户报告"保存后文字标注丢失"根因）。
+        finishTextEditor(committing: true, announceSelection: false)
         finishCalloutEditor(committing: true, announceSelection: false)
         guard let sel = confirmedRect else { return nil }
         let pixel = CoordinateMapper.pixelRect(
