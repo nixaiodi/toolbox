@@ -184,8 +184,6 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     if settingsService.enableScreenshot, let screenshot = ScreenshotModule.active {
       menu.addItem(NSMenuItem.separator())
       menu.addItem(screenshotMenuItem("区域截图", action: #selector(ScreenshotModule.captureRegion), module: screenshot))
-      menu.addItem(screenshotMenuItem("全屏截图", action: #selector(ScreenshotModule.captureFullScreen), module: screenshot))
-      menu.addItem(screenshotMenuItem("上次区域截图", action: #selector(ScreenshotModule.captureLastRegion), module: screenshot))
     }
 
     let autoLaunchTitle = AutoLaunchService.shared.isEnabled ? "取消开机自动启动" : "开机自动启动"
