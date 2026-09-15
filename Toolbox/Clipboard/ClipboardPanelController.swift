@@ -17,6 +17,23 @@ final class NonactivatingPanel: NSPanel {
   override var canBecomeMain: Bool { false }
 }
 
+/// 面板内容宿主视图：头部条「剪切板 + N 条」拖动移动窗口（F-6 用户需求）。
+/// 拖动条以外的点击（筛选按钮/列表条目/滚动）原样交给 SwiftUI，互不干扰。
+final class PanelHostingView: NSHostingView<ClipboardPanelView> {
+  /// 头部拖动条高度（headerBar：14pt 顶距 + ~16pt 内容；不含下方分类筛选按钮区）
+  private static let dragHeaderHeight: CGFloat = 30
+
+  override func mouseDown(with event: NSEvent) {
+    let p = convert(event.locationInWindow, from: nil)
+    // NSHostingView 翻转坐标（y 向下）：头部条在顶部
+    if p.y <= Self.dragHeaderHeight, let window = window {
+      window.performDrag(with: event)   // 原生拖动循环：跟手移动，松手即结束
+      return
+    }
+    super.mouseDown(with: event)
+  }
+}
+
 /// 剪切板面板控制器
 final class ClipboardPanelController {
 
@@ -62,7 +79,7 @@ final class ClipboardPanelController {
     let rootView = ClipboardPanelView(viewModel: vm) { [weak self] item in
       self?.pasteAndClose(item: item)
     }
-    panel.contentView = NSHostingView(rootView: rootView)
+    panel.contentView = PanelHostingView(rootView: rootView)
 
     setupObservers()
   }
