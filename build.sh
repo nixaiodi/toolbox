@@ -19,6 +19,11 @@ SRC_DIR="$BUILD_DIR/Toolbox"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 BINARY="$APP_BUNDLE/Contents/MacOS/Toolbox"
 TARGET="arm64-apple-macos14.2"
+# SDK 钉在 MacOSX26.5（2026-09 踩坑）：CLT 6.4 自带的 MacOSX27.0 SDK 把 @State 等
+# SwiftUI 特性改为宏实现，但其宏插件 libSwiftUIMacros.dylib 未随 CLT 分发（打包缺陷），
+# 用 27.0 SDK 编译必炸 50+ 个「SwiftUIMacros plugin not found」连锁错误；
+# 26.5 SDK 仍是传统实现，编译正常。恢复用 SDKROOT 环境变量（xcrun --show-sdk-path 会跟随）。
+export SDKROOT="/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk"
 COMPATIBILITY_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-edgedock-compatibility-tests"
 
 # Dynamically collect all Swift sources under Toolbox/.
@@ -109,7 +114,7 @@ rm -f "$GEOMETRY_TEST_BINARY"
 # ============================================================
 SCREENSHOT_SELFTEST_BIN="${TMPDIR:-/tmp}/toolbox-screenshot-selftest"
 FS_KIT_SOURCES=()
-while IFS= read -r f; do FS_KIT_SOURCES+=("$f"); done < <(find "$SRC_DIR/Screenshot/CaptureKit" "$SRC_DIR/Screenshot/HotkeyKit" "$SRC_DIR/Screenshot/AnnotateKit" "$SRC_DIR/Screenshot/HistoryKit" -name "*.swift" -type f | sort)
+while IFS= read -r f; do FS_KIT_SOURCES+=("$f"); done < <(find "$SRC_DIR/Screenshot/CaptureKit" "$SRC_DIR/Screenshot/HotkeyKit" "$SRC_DIR/Screenshot/AnnotateKit" -name "*.swift" -type f | sort)
 if [[ ${#FS_KIT_SOURCES[@]} -eq 0 ]]; then
   echo "error: no screenshot kit sources found under $SRC_DIR/Screenshot" >&2
   exit 1
