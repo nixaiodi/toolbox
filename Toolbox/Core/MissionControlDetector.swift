@@ -12,6 +12,7 @@ class MissionControlDetector: NSObject, ObservableObject {
     self.dockInspector = dockInspector
     super.init()
     installSleepObservers()
+    installSpaceChangeObserver()
   }
 
   deinit {
@@ -114,9 +115,12 @@ class MissionControlDetector: NSObject, ObservableObject {
         Logger.debug("WM MC layers appeared — activating", module: "MCDetect")
         self.performCheck()
       } else if !layersNow && wasPresent {
-        // MC 刚关闭：立即失活
-        Logger.debug("WM MC layers disappeared — deactivating", module: "MCDetect")
-        self.performCheck()
+        // MC 刚关闭：P-8 即时失活——不再走 performCheck 的 3 轮确认
+        // （deactivationRounds=3 × 350ms ≈ 1.05s，期间 isMCActive 仍为 true，
+        // 悬停轮询会不断重新点亮红点 = 用户看到的"退出后残留"）。
+        // deactivateMissionControl() 做全清理并同步触发 onMissionControlDeactivated。
+        Logger.debug("WM MC layers disappeared — instant deactivation (P-8)", module: "MCDetect")
+        self.deactivateMissionControl()
       } else if layersNow && self.isMissionControlActive {
         // MC 持续打开：跳过 AX 遍历（快照已冻结；关闭后由 invalidateCache 负责刷新）
       } else if !layersNow && !self.isMissionControlActive {
@@ -202,6 +206,7 @@ class MissionControlDetector: NSObject, ObservableObject {
     if isMissionControlActive {
       previousState = false
       setMCActive(false)
+      consecutiveInactiveCount = 0   // P-8：失活即复位，避免影响下一轮激活判定
       dockInspector.clearMCSnapshot()
       hasDetectedThumbnails = false
       previousThumbFrames = []
@@ -254,6 +259,27 @@ class MissionControlDetector: NSObject, ObservableObject {
     isSleeping = false
     installAXObserver()
     installDockRelaunchObserver()
+  }
+
+  // MARK: - P-8：空间切换即时失活（事件驱动，双保险之一）
+
+  /// 进出 MC 历史上都会触发 activeSpaceDidChangeNotification（26+ WM 渲染下待真机核验，
+  /// 故仅作兜底，不作为唯一信号）。仅在"当前已激活"时视为 MC 退出 → 立即失活：
+  /// - MC 打开瞬间：该通知先于我们的激活检测到达（isMCActive=false）→ 无副作用
+  /// - 普通桌面切换：MC 未激活 → 无副作用
+  /// - MC 退出：即刻 deactivateMissionControl()，红点不等 WM 轮询（原路径最多 ~1.05s）
+  private func installSpaceChangeObserver() {
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(activeSpaceDidChange),
+      name: NSWorkspace.activeSpaceDidChangeNotification, object: nil
+    )
+  }
+
+  @objc private func activeSpaceDidChange() {
+    guard !isSleeping else { return }
+    guard isMissionControlActive else { return }
+    Logger.info("Space changed while MC active — instant deactivation (P-8)", module: "MCDetect")
+    deactivateMissionControl()
   }
 
   // MARK: - MC 状态管理
