@@ -139,6 +139,40 @@ enum SnapLayoutGeometry {
     return best?.index
   }
 
+  // MARK: - 方向性填充（F-11，纯函数）
+
+  /// 悬停填充的锚点：填充从锚点向另一端生长。
+  /// 语义：填充流向 = 该条代表的贴靠方向（左条贴左缘→向左填；右条贴右缘→向右填；中条=全屏→对称）。
+  enum FillAnchor {
+    case leading    // 从左端向右填（右条）
+    case trailing   // 从右端向左填（左条）
+    case center     // 从中心向两边（中条）
+  }
+
+  /// 条索引 → 填充锚点（0=左 1=中 2=右）。
+  static func fillAnchor(forBarIndex index: Int) -> FillAnchor {
+    switch index {
+    case 0: return .trailing
+    case 1: return .center
+    default: return .leading
+    }
+  }
+
+  /// 在条矩形内按进度计算填充子矩形（进度钳制到 0...1，进度 0 = 零宽）。
+  /// 只做矩形运算，不关心颜色/辉光；调用方负责 clip 圆角。
+  static func fillRect(in bar: CGRect, anchor: FillAnchor, progress: CGFloat) -> CGRect {
+    let p = clamp01(progress)
+    let w = bar.width * p
+    switch anchor {
+    case .leading:
+      return CGRect(x: bar.minX, y: bar.minY, width: w, height: bar.height)
+    case .trailing:
+      return CGRect(x: bar.maxX - w, y: bar.minY, width: w, height: bar.height)
+    case .center:
+      return CGRect(x: bar.midX - w / 2, y: bar.minY, width: w, height: bar.height)
+    }
+  }
+
   // MARK: - 缓动
 
   static func easeOutCubic(_ t: CGFloat) -> CGFloat {
