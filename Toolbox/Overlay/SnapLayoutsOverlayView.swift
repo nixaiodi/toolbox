@@ -236,6 +236,31 @@ class SnapLayoutsOverlayView: NSView {
           }
           ctx.restoreGState()
         }
+
+        // F-11-补2：目的地端点亮标——左条最左、中条两端、右条最右。
+        // 悬停全程常驻（与填充进度无关），标示"操作的是哪条 + 蓝色流向哪条边"。
+        // 直径 = 条高（6pt），恰与圆角端帽（radius 3）内切，视觉是"发亮的端帽"。
+        ctx.saveGState()
+        ctx.addPath(path)
+        ctx.clip()
+        let dotRadius = rect.height / 2
+        func drawEndpointDot(atEnd centerX: CGFloat) {
+          ctx.setShadow(offset: .zero, blur: 3,
+                        color: CGColor(red: 1, green: 1, blue: 1, alpha: 0.6 * Double(anim.opacity)))
+          ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.95 * Double(anim.opacity)))
+          ctx.fillEllipse(in: CGRect(x: centerX - dotRadius, y: rect.midY - dotRadius,
+                                     width: dotRadius * 2, height: dotRadius * 2))
+        }
+        switch i {
+        case 0:
+          drawEndpointDot(atEnd: rect.minX + dotRadius)   // 左条：最左端
+        case 1:
+          drawEndpointDot(atEnd: rect.minX + dotRadius)   // 中条：两端
+          drawEndpointDot(atEnd: rect.maxX - dotRadius)
+        default:
+          drawEndpointDot(atEnd: rect.maxX - dotRadius)   // 右条：最右端
+        }
+        ctx.restoreGState()
       } else {
         ctx.setFillColor(color)
         ctx.addPath(path)
