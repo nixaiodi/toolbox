@@ -21,6 +21,7 @@ struct SnapLayoutGeometryTests {
     testHitFollowsAnimation()
     testVerticalTolerance()
     testEasing()
+    testDirectionalFill()
     print("SNAP_LAYOUT_GEOMETRY_OK")
   }
 
@@ -136,5 +137,45 @@ struct SnapLayoutGeometryTests {
       SnapLayoutGeometry.followerProgress(0.5, lag: 0.15) < 0.5,
       "滞后进度在中间必须小于主动进度"
     )
+  }
+
+  // MARK: - 6. 方向性填充（F-11）
+
+  /// 被守护的行为：左条从右端向左填、中条从中心向两边、右条从左端向右填；
+  /// 进度钳制 0...1；进度 0 = 零宽；进度 1 = 恰好覆盖整条。
+  private static func testDirectionalFill() {
+    // 锚点映射：0=左→trailing（右端起笔），1=中→center，2=右→leading（左端起笔）
+    precondition(SnapLayoutGeometry.fillAnchor(forBarIndex: 0) == .trailing, "左条必须右→左填")
+    precondition(SnapLayoutGeometry.fillAnchor(forBarIndex: 1) == .center, "中条必须中心向两边")
+    precondition(SnapLayoutGeometry.fillAnchor(forBarIndex: 2) == .leading, "右条必须左→右填")
+
+    let bar = CGRect(x: 100, y: 9, width: 128, height: 6)  // 悬停放大后的典型条
+
+    // 右→左（左条）：填充矩形右缘恒贴条右缘，宽度随进度增长
+    let trailHalf = SnapLayoutGeometry.fillRect(in: bar, anchor: .trailing, progress: 0.5)
+    precondition(trailHalf == CGRect(x: 164, y: 9, width: 64, height: 6), "trailing 半程：右缘贴 maxX=\(bar.maxX)")
+    let trailFull = SnapLayoutGeometry.fillRect(in: bar, anchor: .trailing, progress: 1)
+    precondition(trailFull == bar, "trailing 满进度必须恰好覆盖整条")
+
+    // 左→右（右条）：填充矩形左缘恒贴条左缘
+    let leadHalf = SnapLayoutGeometry.fillRect(in: bar, anchor: .leading, progress: 0.5)
+    precondition(leadHalf == CGRect(x: 100, y: 9, width: 64, height: 6), "leading 半程：左缘贴 minX=\(bar.minX)")
+    let leadFull = SnapLayoutGeometry.fillRect(in: bar, anchor: .leading, progress: 1)
+    precondition(leadFull == bar, "leading 满进度必须恰好覆盖整条")
+
+    // 中心向两边（中条）：中点恒在条中点，两侧对称
+    let centerHalf = SnapLayoutGeometry.fillRect(in: bar, anchor: .center, progress: 0.5)
+    precondition(centerHalf == CGRect(x: 132, y: 9, width: 64, height: 6), "center 半程：中点对齐=\(bar.midX)")
+    precondition(centerHalf.midX == bar.midX, "center 填充中点必须恒等于条中点")
+    let centerFull = SnapLayoutGeometry.fillRect(in: bar, anchor: .center, progress: 1)
+    precondition(centerFull == bar, "center 满进度必须恰好覆盖整条")
+
+    // 钳制与零进度
+    let zero = SnapLayoutGeometry.fillRect(in: bar, anchor: .leading, progress: 0)
+    precondition(zero.width == 0, "进度 0 必须零宽（无蓝块闪现）")
+    let over = SnapLayoutGeometry.fillRect(in: bar, anchor: .center, progress: 7)
+    precondition(over == bar, "进度 >1 必须钳制为整条")
+    let negative = SnapLayoutGeometry.fillRect(in: bar, anchor: .trailing, progress: -3)
+    precondition(negative.width == 0, "负进度必须钳制为零宽")
   }
 }

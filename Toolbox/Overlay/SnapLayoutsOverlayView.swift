@@ -182,14 +182,28 @@ class SnapLayoutsOverlayView: NSView {
       // 绘制
       let path = CGPath(roundedRect: rect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
       if isActive {
-        // 立体感由这里绘制的蓝色辉光提供（窗口自身阴影已关闭，见 ArrangementOverlayWindow）
-        ctx.saveGState()
-        ctx.setShadow(offset: .zero, blur: 8,
-                      color: CGColor(red: 0.3, green: 0.55, blue: 1.0, alpha: 0.7 * Double(anim.opacity)))
+        // F-11 方向性填充：轨道层（整条 footprint）+ 填充层（按锚点方向生长，辉光随填充）。
+        // 几何（放大/退让/命中）不变，只改涂色；填充进度与条宽用同一条 ease-out 曲线。
+        // 轨道层：给"蓝色还没填到"的区域一个 footprint 预期
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.18 * Double(anim.opacity)))
         ctx.addPath(path)
-        ctx.setFillColor(color)
         ctx.fillPath()
-        ctx.restoreGState()
+
+        // 填充层：clip 到圆角路径内，从锚点方向长出来
+        let eased = SnapLayoutGeometry.easeOutCubic(anim.extendProgress)
+        let anchor = SnapLayoutGeometry.fillAnchor(forBarIndex: i)
+        let fillRect = SnapLayoutGeometry.fillRect(in: rect, anchor: anchor, progress: eased)
+        if fillRect.width >= 1 {
+          ctx.saveGState()
+          ctx.addPath(path)
+          ctx.clip()
+          // 立体感由这里绘制的蓝色辉光提供（窗口自身阴影已关闭，见 ArrangementOverlayWindow）
+          ctx.setShadow(offset: .zero, blur: 8,
+                        color: CGColor(red: 0.3, green: 0.55, blue: 1.0, alpha: 0.7 * Double(anim.opacity)))
+          ctx.setFillColor(CGColor(red: 0.35, green: 0.62, blue: 1.0, alpha: 1.0 * Double(anim.opacity)))
+          ctx.fill(fillRect)
+          ctx.restoreGState()
+        }
       } else {
         ctx.setFillColor(color)
         ctx.addPath(path)
