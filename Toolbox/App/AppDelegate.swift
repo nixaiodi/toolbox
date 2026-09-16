@@ -371,6 +371,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     detector.onMissionControlActivated = { [weak tracker, weak arrangementManager, weak self] in
       tracker?.isMCActive = true
       tracker?.startTracking()
+      self?.highlightManager?.beginSession()   // P-7：会话期注册 tap，mouseMoved 即时显点
       arrangementManager?.setMCActive(true)
       self?.edgeDockCoordinator?.setMCActive(true)
       self?.keyboardInterceptor?.activate()
@@ -394,7 +395,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     detector.onMissionControlDeactivated = { [weak tracker, weak arrangementManager, weak self] in
       tracker?.isMCActive = false
       tracker?.stopTracking()
-      self?.highlightManager?.hideHighlight()
+      self?.highlightManager?.endSession()   // P-7：会话期 tap 注销（含视觉隐藏）
       arrangementManager?.setMCActive(false)
       self?.edgeDockCoordinator?.setMCActive(false)
       self?.keyboardInterceptor?.deactivate()
@@ -449,7 +450,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     windowArrangementManager?.uninstall()
     edgeDockCoordinator?.uninstall()
     scrollWheelFlipper?.uninstall()
-    highlightManager?.hideHighlight()
+    highlightManager?.endSession()   // P-7：会话期 tap 一并注销（eventTapManager.uninstall 也会整体拆，双保险）
     missionControlDetector?.stopDetection()
     windowHoverTracker?.stopTracking()
     eventTapManager?.uninstall()

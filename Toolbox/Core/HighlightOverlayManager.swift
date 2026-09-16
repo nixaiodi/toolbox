@@ -37,9 +37,28 @@ class HighlightOverlayManager: EventHandler {
 
   // MARK: - Public Methods
 
-  /// 在指定 bounds 上显示压暗+红点（零动画，直接跳变）
+  /// P-7：MC 会话开始——tap 注册覆盖**整个会话期**（含无高亮时刻），
+  /// mouseMoved 才能从"空白处进入缩略图"的第一刻就被捕获，实现即时显点。
+  /// 会话结束时 endSession() 注销；MC 非激活期 tap 仍为零开销（P-1 语义不变）。
+  func beginSession() {
+    enableBadgeEventTap()
+  }
+
+  /// P-7：MC 会话结束——隐藏高亮并注销 tap（会话期注册的对称收口）。
+  func endSession() {
+    hideHighlight()
+    disableBadgeEventTap()
+  }
+
+  /// 在指定 bounds 上显示红点（零动画，直接跳变）
   func showHighlight(on bounds: CGRect) {
     guard bounds != currentHoverBounds else { return }
+    // P-7：AX 在 MC 内部动画期会报中间态小 frame——太小就不显示，避免"半个红点"
+    guard min(bounds.width, bounds.height) >= 14 else {
+      currentHoverBounds = nil
+      overlayWindow?.orderOut(nil)
+      return
+    }
     currentHoverBounds = bounds
 
     if overlayWindow == nil {
@@ -57,14 +76,15 @@ class HighlightOverlayManager: EventHandler {
     if !wasVisible {
       overlay.orderFrontRegardless()
     }
-
-    enableBadgeEventTap()
+    // P-7：强制整体重绘，确保红点画在新 frame 的正确位置（消灭跳变期裁剪伪影）
+    overlay.contentView?.needsDisplay = true
   }
 
-  /// 隐藏（零动画）
+  /// 隐藏（零动画）。P-7：只隐藏视觉，**不再注销 tap**——
+  /// 会话期内 tap 常驻（beginSession/endSession 管生命周期），
+  /// 鼠标从窗口间空隙穿过时 mouseMoved 仍可即时响应。
   func hideHighlight() {
     currentHoverBounds = nil
-    disableBadgeEventTap()
     overlayWindow?.orderOut(nil)
   }
 
@@ -107,8 +127,18 @@ class HighlightOverlayManager: EventHandler {
 
   // MARK: - EventHandler
 
+  /// P-7：mouseMoved 节流阈值（30ms ≈ 33Hz 上限；AX 缩略图缓存 200ms，多为缓存命中）
+  private var lastHoverUpdateTime: CFAbsoluteTime = 0
+  private let hoverUpdateMinInterval: CFTimeInterval = 0.03
+
   func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> EventTapResult {
     if type == .mouseMoved {
+      // P-7：事件直驱悬停更新——移到 A 即显 A、移到 B 即显 B，无 100ms 轮询跟随
+      let now = CFAbsoluteTimeGetCurrent()   // 坑#9：计时一律 CFAbsoluteTimeGetCurrent
+      if now - lastHoverUpdateTime >= hoverUpdateMinInterval {
+        lastHoverUpdateTime = now
+        hoverTracker?.updateHoverNow()
+      }
       if event.flags.contains(.maskCommand) {
         DispatchQueue.main.async { self.hideHighlight() }
       }
