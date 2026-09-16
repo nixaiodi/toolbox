@@ -308,11 +308,13 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     Logger.info(settingsService.isCleaningModeActive ? "Cleaning mode engaged via menu" : "Cleaning mode dismissed via menu", module: "MenuBar")
   }
 
-  /// 构造菜单栏图标（command.square @ 18pt，尺寸烘焙进符号配置，重绘不丢）
+  /// 构造菜单栏图标（command.square @ 16pt）。
+  /// pointSize 会放大成约 19×18 的图；18pt 会把 button 撑到 ~29.5pt，
+  /// 超过外接屏 22pt 菜单栏导致副屏裁切（2026-09-16 实测）。
   private func makeMenuBarIcon() -> NSImage? {
     let base = NSImage(systemSymbolName: "command.square", accessibilityDescription: "工具箱")
     return base?.withSymbolConfiguration(
-      NSImage.SymbolConfiguration(pointSize: 18, weight: .regular)
+      NSImage.SymbolConfiguration(pointSize: 16, weight: .regular)
     )
   }
 
