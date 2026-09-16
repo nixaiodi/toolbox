@@ -33,9 +33,18 @@ class MissionControlDetector: NSObject, ObservableObject {
   private var pendingAXExposeActivation = false
   private var dockLaunchObserver: NSObjectProtocol?
 
-  /// 安装 AXObserver 监听 Dock 的私有 AXExpose 通知
+  /// 安装检测：macOS 26+ 用 WindowManager 轮询；旧系统用 Dock AXExpose 通知
   private func installAXObserver() {
     guard !axObserverInstalled else { return }
+
+    if DockAXInspector.usesWindowManager {
+      // macOS 26+：Mission Control 由 WindowManager 渲染，Dock AXExpose 通知不再触发。
+      // 改为轮询 WindowManager AX 树（checkMissionControlActive 内部已指向 WM 进程）。
+      Logger.info("Using WindowManager polling for MC detection (macOS 26+)", module: "MCDetect")
+      startWindowManagerPolling()
+      axObserverInstalled = true
+      return
+    }
 
     guard let dockPID = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier else {
       Logger.warning("Dock process not found", module: "MCDetect")
@@ -71,16 +80,65 @@ class MissionControlDetector: NSObject, ObservableObject {
     axObserverInstalled = true
   }
 
-  /// 监听 Dock 进程重启（crash / killall Dock），自动重新安装 AXObserver
+  /// macOS 26+：轮询 WindowManager 检测 MC 开关（无事件通知可用）
+  private var previousMCLayersPresent = false
+
+  /// 轻量检测：WindowManager 是否持有 MC 层窗口（layer 1–19）。
+  /// MC 关闭时 WM 仅剩 Wallpaper（layer≈min）；打开时出现 layer 1–19 的覆盖窗。
+  private func windowManagerHasMCLayers() -> Bool {
+    guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
+      return false
+    }
+    for w in list {
+      guard let owner = w[kCGWindowOwnerName as String] as? String, owner == "WindowManager" else { continue }
+      let layer = w[kCGWindowLayer as String] as? Int ?? 0
+      if layer >= 1 && layer <= 19 { return true }
+    }
+    return false
+  }
+
+  private func startWindowManagerPolling() {
+    stopFallbackPolling()
+    previousMCLayersPresent = false
+    // 350ms 轮询；每 tick 只做廉价 CGWindowList 检查，仅状态切换时才做完整 AX 遍历
+    fallbackTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] _ in
+      guard let self = self, !self.isSleeping else { return }
+      let layersNow = self.windowManagerHasMCLayers()
+      let wasPresent = self.previousMCLayersPresent
+      self.previousMCLayersPresent = layersNow
+
+      if layersNow && !wasPresent {
+        // MC 刚打开：跳过稳定性等待，立即完整检测一次
+        self.pendingAXExposeActivation = true
+        self.firstDetectedTime = Date()
+        Logger.debug("WM MC layers appeared — activating", module: "MCDetect")
+        self.performCheck()
+      } else if !layersNow && wasPresent {
+        // MC 刚关闭：立即失活
+        Logger.debug("WM MC layers disappeared — deactivating", module: "MCDetect")
+        self.performCheck()
+      } else if layersNow && self.isMissionControlActive {
+        // MC 持续打开：跳过 AX 遍历（快照已冻结；关闭后由 invalidateCache 负责刷新）
+      } else if !layersNow && !self.isMissionControlActive {
+        // MC 持续关闭：跳过
+      } else {
+        // 兜底：状态不一致时做一次完整检测
+        self.performCheck()
+      }
+    }
+  }
+
+  /// 监听 MC 宿主进程重启（crash / killall），自动重新安装检测
   private func installDockRelaunchObserver() {
     guard dockLaunchObserver == nil else { return }
+    let hostBundleID = DockAXInspector.usesWindowManager ? "com.apple.WindowManager" : "com.apple.dock"
     dockLaunchObserver = NSWorkspace.shared.notificationCenter.addObserver(
       forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main
     ) { [weak self] notification in
       guard let self = self, !self.isSleeping else { return }
       guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-            app.bundleIdentifier == "com.apple.dock" else { return }
-      Logger.info("Dock relaunched (PID=\(app.processIdentifier)), reinstalling AXObserver", module: "MCDetect")
+            app.bundleIdentifier == hostBundleID else { return }
+      Logger.info("MC host relaunched (\(hostBundleID) PID=\(app.processIdentifier)), reinstalling detection", module: "MCDetect")
       self.uninstallAXObserver()
       self.stopFallbackPolling()
       DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
@@ -89,7 +147,7 @@ class MissionControlDetector: NSObject, ObservableObject {
     }
   }
 
-  /// 卸载 AXObserver
+  /// 卸载 AXObserver / 停止轮询
   private func uninstallAXObserver() {
     if let observer = axObserver {
       CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
@@ -97,6 +155,9 @@ class MissionControlDetector: NSObject, ObservableObject {
     axObserver = nil
     dockElement = nil
     axObserverInstalled = false
+    if DockAXInspector.usesWindowManager {
+      stopFallbackPolling()
+    }
   }
 
   /// 移除 Dock 重启监听器

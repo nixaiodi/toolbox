@@ -322,6 +322,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     let detector = MissionControlDetector(dockInspector: dockInspector)
     let tracker = WindowHoverTracker(dockInspector: dockInspector)
     let executor = WindowActionExecutor()
+    // macOS 27：关闭/最小化窗口后剩余缩略图重排，失效缓存迫使 hover 重新遍历
+    executor.onWindowLayoutChanged = { [weak dockInspector] in
+      dockInspector?.invalidateCache()
+    }
     let highlight = HighlightOverlayManager()
     let interceptor = KeyboardInterceptor(
       missionControlDetector: detector,
