@@ -100,20 +100,31 @@ class MissionControlDetector: NSObject, ObservableObject {
   private func startWindowManagerPolling() {
     stopFallbackPolling()
     previousMCLayersPresent = false
-    // 350ms 平衡响应速度与 AX 遍历开销
+    // 350ms 轮询；每 tick 只做廉价 CGWindowList 检查，仅状态切换时才做完整 AX 遍历
     fallbackTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] _ in
       guard let self = self, !self.isSleeping else { return }
-      // CGWindowList 边沿检测：刚打开 MC 时跳过缩略图稳定性等待，加快激活
       let layersNow = self.windowManagerHasMCLayers()
-      if layersNow && !self.previousMCLayersPresent {
+      let wasPresent = self.previousMCLayersPresent
+      self.previousMCLayersPresent = layersNow
+
+      if layersNow && !wasPresent {
+        // MC 刚打开：跳过稳定性等待，立即完整检测一次
         self.pendingAXExposeActivation = true
         self.firstDetectedTime = Date()
-        Logger.debug("WM MC layers appeared — pending activation", module: "MCDetect")
-      } else if !layersNow && self.previousMCLayersPresent {
-        Logger.debug("WM MC layers disappeared", module: "MCDetect")
+        Logger.debug("WM MC layers appeared — activating", module: "MCDetect")
+        self.performCheck()
+      } else if !layersNow && wasPresent {
+        // MC 刚关闭：立即失活
+        Logger.debug("WM MC layers disappeared — deactivating", module: "MCDetect")
+        self.performCheck()
+      } else if layersNow && self.isMissionControlActive {
+        // MC 持续打开：跳过 AX 遍历（快照已冻结；关闭后由 invalidateCache 负责刷新）
+      } else if !layersNow && !self.isMissionControlActive {
+        // MC 持续关闭：跳过
+      } else {
+        // 兜底：状态不一致时做一次完整检测
+        self.performCheck()
       }
-      self.previousMCLayersPresent = layersNow
-      self.performCheck()
     }
   }
 
