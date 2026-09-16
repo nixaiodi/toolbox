@@ -4,7 +4,7 @@ import AppKit
 /// 「光谱」主题（HTML 评审方案F，用户选定）：高度 50 → 54，给品牌光带留呼吸位。
 let toolbarSize = NSSize(width: 513, height: 54)
 
-/// 工具栏面板：选区确认后出现，吸附选区下缘（空间不足自动翻转到上方）。
+/// 工具栏面板：选区确认后出现，优先吸附选区下缘外部（下方放不下翻上方，上下均放不下进区域内）。
 /// 以 addChildWindow 挂在覆盖层 key 面板下；会话结束即移除。
 final class ToolbarPanel: NSPanel {
 
@@ -27,9 +27,10 @@ final class ToolbarPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     /// 依据选区全局矩形计算吸附位置。
-    /// 两级吸附策略（2026-08-24 用户裁定，冻结交互）：① 恒在选区下方外部；
-    /// ② 下方放不下 → 选区内侧底部。不再翻转到上方——
-    /// 「区域往下拖、工具栏往上跳」即旧三级策略的上翻分支所致。
+    /// 三级吸附策略（2026-09 用户裁定，取代 2026-08-24 两级冻结）：① 恒在选区下方外部；
+    /// ② 下方放不下 → 选区上方外部；③ 上下都放不下 → 选区内侧底部。
+    /// 原则：区域外只要有空间就永远显示在区域外，只有区域外完全没空间才进区域内。
+    /// 全屏截图时选区即整屏，上下均无空间，自然落入 ③ 内侧。
     /// F4-7（2026-08-26）：水平钳位改用约束解算后的真实尺寸——控件栈内容宽 ≈597
     /// 大于设计常量 toolbarSize.width=513，按常量钳位贴右缘时整条溢出屏幕 84pt；
     /// 所在屏改为按选区矩形反推（原 window.screen 传参为 nil 时退主屏，副屏选区会钳错屏）。
@@ -53,15 +54,26 @@ final class ToolbarPanel: NSPanel {
                           min(sel.midX - size.width / 2, sf.maxX - size.width - 8))
         var originY = sel.minY - margin - size.height               // ① 下方外部
         let branch: String
-        if originY < sf.minY + 8 {                                  // ② 选区内侧底部兜底
-            originY = max(sf.minY + 8, sel.minY + margin)
-            branch = "inside"
+        if originY < sf.minY + 8 {                                  // ② 下方放不下 → 上方外部
+            let aboveY = sel.maxY + margin
+            if aboveY + size.height <= sf.maxY - 8 {
+                originY = aboveY
+                branch = "above"
+            } else {                                                // ③ 上下都放不下 → 选区内侧底部
+                originY = max(sf.minY + 8, sel.minY + margin)
+                branch = "inside"
+            }
         } else {
             branch = "below"
         }
         NSLog("[FSBAR] snapTo \(branch): sel=\(sel) size=\(size) screen=\(String(describing: sf)) -> x=\(originX) y=\(originY)")
+        selectionGlobalRect = sel               // 记录选区：二级面板择优方位要用（内侧/上/下分支）
         setFrameOrigin(NSPoint(x: originX, y: originY))
     }
+
+    /// 最近一次吸附的选区全局矩形（snapTo 落定；二级面板据此判断工具栏相对选区的方位）
+    /// internal：ToolbarView.showOptions 经 barWindow as? ToolbarPanel 读取
+    var selectionGlobalRect: CGRect = .zero
 }
 
 // MARK: - 光谱主题色板（与工具箱官网同源：蓝→青→紫）
@@ -409,23 +421,14 @@ final class ToolbarView: NSView {
                                       arrowLine: arrowLine, rectEllipse: rectEllipse,
                                       mosaicRect: mosaicRect, eraserRect: eraserRect)
         if optionsPanel != nil { optionsContent?.sync(state: refreshState) }
-
-        // 2026-09-08 修复：马赛克/橡皮擦子模式变化（面板段选、快捷键等任何路径）→
-        // 异步重建面板。画笔态比框选态多一条大小滑条，sync 救不了「构建时未创建」的行，
-        // 且面板窗口尺寸不会随内容变化，必须整面板重建（异步等状态机/refreshState 先落定）。
-        if optionsPanel != nil, optionsTool != nil,
-           (optionsTool == .mosaic && shownMosaicRect != mosaicRect) ||
-           (optionsTool == .eraser && shownEraserRect != eraserRect) {
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.optionsPanel != nil, let kind = self.optionsTool else { return }
-                self.showOptions(for: kind, state: self.refreshState)
-            }
-        }
+        // 2026-09：马赛克/橡皮擦滑条恒常驻后，面板内容不再随子模式变化，
+        // 原「子模式变化 → 整面板重建」分支删除（sync 即可全覆盖，避免重建闪烁）。
     }
 
     // MARK: 二级选项面板（F4-12）
 
-    /// 在对应工具钮下方展开选项面板（放不下翻上方）；换工具 = 换内容重开
+    /// 在对应工具钮旁展开选项面板（方位择优：背离截图区域的一侧优先，放不下翻另一侧，
+    /// 两侧都放不下钳位兜底）；换工具 = 换内容重开
     func showOptions(for kind: ToolKind, state: ToolPanelState) {
         guard let barWindow = window else { return }
         closeOptions()                                   // 幂等：换内容重开
@@ -454,10 +457,36 @@ final class ToolbarView: NSView {
             ?? barWindow.screen ?? NSScreen.main
         let sf = screen?.frame ?? btnFrame
         let size = panel.frame.size
+
+        // 方位择优（2026-09 用户裁定，与工具栏吸附同原则——能完整显示的一侧永远优先）：
+        // ① 首选「背离截图区域」的一侧：工具栏在选区上方 → 面板朝上；在选区下方/选区内侧 → 朝下。
+        //    该侧不遮挡截图内容，且绝大多数情况在屏幕内。
+        // ② 首选侧放不下 → 翻到「朝向截图区域」的一侧（会覆盖部分截图内容，属唯一可选）。
+        // ③ 两侧都放不下（极矮屏）→ 钳位到屏幕内兜底。
+        let belowY = btnFrame.minY - 6 - size.height
+        let aboveY = btnFrame.maxY + 6
+        let fits: (CGFloat) -> Bool = { $0 >= sf.minY + 8 && $0 + size.height <= sf.maxY - 8 }
+        let sel = (barWindow as? ToolbarPanel)?.selectionGlobalRect ?? .zero
+        let barFrame = barWindow.frame
+        let preferAbove: Bool
+        if sel == .zero {                           // snapTo 未落定（屏幕查询失败的兜底路径）→ 朝下保守
+            preferAbove = false
+        } else if barFrame.minY >= sel.maxY - 1 {   // 工具栏在选区上方 → 面板朝上（背离选区）
+            preferAbove = true
+        } else if barFrame.maxY <= sel.minY + 1 {   // 工具栏在选区下方 → 面板朝下（背离选区）
+            preferAbove = false
+        } else {                                    // 工具栏在选区内侧 → 朝下（贴屏缘，遮挡最小）
+            preferAbove = false
+        }
         var origin = NSPoint(x: btnFrame.midX - size.width / 2,
-                             y: btnFrame.minY - 6 - size.height)        // 默认工具栏下方
-        if origin.y < sf.minY + 8 {
-            origin.y = btnFrame.maxY + 6                                // 下方放不下 → 上方
+                             y: preferAbove ? aboveY : belowY)
+        if !fits(origin.y) {                        // ① 放不下 → ② 试另一侧
+            let flipped = preferAbove ? belowY : aboveY
+            if fits(flipped) {
+                origin.y = flipped
+            } else {                                // ③ 两侧都放不下 → 钳位兜底
+                origin.y = max(sf.minY + 8, min(origin.y, sf.maxY - size.height - 8))
+            }
         }
         origin.x = max(sf.minX + 8, min(origin.x, sf.maxX - size.width - 8))
         panel.setFrameOrigin(origin)

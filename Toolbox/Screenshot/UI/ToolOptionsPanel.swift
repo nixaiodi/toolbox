@@ -75,6 +75,7 @@ final class ToolOptionsContentView: NSView {
 
         switch kind {
         case .arrow:
+            // 2026-09 用户规格：模式切换 + 大小滑条合并一行，压缩面板高度（3 行 → 2 行）
             let row = ShapeSegmentRow(
                 options: [(ToolbarIcons.arrowIcon(), "箭头：拖拽绘制指向箭头"),
                           (ToolbarIcons.lineIcon(), "直线：拖拽绘制（⇧ 锁水平/垂直）")],
@@ -82,8 +83,8 @@ final class ToolOptionsContentView: NSView {
             row.setSelected(state.arrowLine ? 1 : 0)
             row.onSelect = { [weak self] i in self?.setArrowLine(i == 1) }
             shapeRow = row
-            stack.addArrangedSubview(row)
-            addColorAndSlider(to: stack, state: state)
+            stack.addArrangedSubview(combinedShapeSliderRow(shape: row, state: state))
+            addColors(to: stack, state: state)
         case .rectangle:
             let row = ShapeSegmentRow(
                 options: [(ToolbarIcons.rectIcon(), "方框：拖拽框选标注"),
@@ -92,11 +93,13 @@ final class ToolOptionsContentView: NSView {
             row.setSelected(state.rectEllipse ? 1 : 0)
             row.onSelect = { [weak self] i in self?.setRectEllipse(i == 1) }
             shapeRow = row
-            stack.addArrangedSubview(row)
-            addColorAndSlider(to: stack, state: state)
+            stack.addArrangedSubview(combinedShapeSliderRow(shape: row, state: state))
+            addColors(to: stack, state: state)
         case .text, .counter, .callout:
             addColorAndSlider(to: stack, state: state)
         case .mosaic:
+            // 2026-09 用户规格：大小滑条恒常驻（不再要求切到画笔模式才能调），
+            // 与模式切换合并一行；滑条对框选态即边框粗细，语义连续
             let row = ShapeSegmentRow(
                 options: [(toolIcon(.mosaic, rect: true), "方框遮盖：拖拽框选打码区域"),
                           (toolIcon(.mosaic, rect: false), "画笔涂抹：涂抹打码")],
@@ -104,10 +107,7 @@ final class ToolOptionsContentView: NSView {
             row.setSelected(state.mosaicRect ? 0 : 1)
             row.onSelect = { [weak self] i in self?.setMosaicRect(i == 0) }
             shapeRow = row
-            stack.addArrangedSubview(row)
-            if !state.mosaicRect {               // 框选不需要大小，滑条仅画笔模式出现
-                addSlider(to: stack, state: state)   // 画笔粗细与标注工具同控制器（2026-09-07 用户规格）
-            }
+            stack.addArrangedSubview(combinedShapeSliderRow(shape: row, state: state))
         case .eraser:
             let row = ShapeSegmentRow(
                 options: [(toolIcon(.eraser, rect: true), "框选擦除：拖拽框选还原原图"),
@@ -116,10 +116,7 @@ final class ToolOptionsContentView: NSView {
             row.setSelected(state.eraserRect ? 0 : 1)
             row.onSelect = { [weak self] i in self?.setEraserRect(i == 0) }
             shapeRow = row
-            stack.addArrangedSubview(row)
-            if !state.eraserRect {               // 框选不需要大小（2026-09-07 用户规格）
-                addSlider(to: stack, state: state)
-            }
+            stack.addArrangedSubview(combinedShapeSliderRow(shape: row, state: state))
         }
 
         NSLayoutConstraint.activate([
@@ -133,12 +130,33 @@ final class ToolOptionsContentView: NSView {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     private func addColorAndSlider(to stack: NSStackView, state: ToolPanelState) {
+        addColors(to: stack, state: state)
+        addSlider(to: stack, state: state)
+    }
+
+    private func addColors(to stack: NSStackView, state: ToolPanelState) {
         let colors = ColorDotsRow()
         colors.setSelected(state.colorIndex)
         colors.selectColor = { [weak self] i in self?.selectColor(i) }
         colorRow = colors
         stack.addArrangedSubview(colors)
-        addSlider(to: stack, state: state)
+    }
+
+    /// 模式段选 + 大小滑条同行（2026-09 用户规格：压缩二级面板高度；
+    /// 马赛克/橡皮擦滑条恒常驻——框选态调边框粗细，画笔态调涂抹粗细，语义连续）
+    private func combinedShapeSliderRow(shape: NSView, state: ToolPanelState) -> NSView {
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.spacing = 10
+        row.alignment = .centerY
+        row.translatesAutoresizingMaskIntoConstraints = false
+        let slider = SliderRow(value: state.width, showsCaption: false, contentWidth: 90)
+        slider.onLive = { [weak self] v in self?.widthLive(v) }
+        slider.onCommit = { [weak self] in self?.widthCommit() }
+        sliderRow = slider
+        row.addArrangedSubview(shape)
+        row.addArrangedSubview(slider)
+        return row
     }
 
     /// 纯大小滑条行（马赛克/橡皮擦画笔专用：不吃颜色，只调粗细）
@@ -158,11 +176,9 @@ final class ToolOptionsContentView: NSView {
         case .arrow:     shapeRow?.setSelected(state.arrowLine ? 1 : 0)
         case .rectangle: shapeRow?.setSelected(state.rectEllipse ? 1 : 0)
         case .mosaic:
-            shapeRow?.setSelected(state.mosaicRect ? 0 : 1)
-            sliderRow?.isHidden = state.mosaicRect   // 框选无大小概念，滑条仅画笔模式显示
+            shapeRow?.setSelected(state.mosaicRect ? 0 : 1)   // 滑条恒常驻，只切模式
         case .eraser:
             shapeRow?.setSelected(state.eraserRect ? 0 : 1)
-            sliderRow?.isHidden = state.eraserRect
         default: break
         }
     }
@@ -301,7 +317,7 @@ final class SliderRow: NSView {
     private let valueLabel = NSTextField(labelWithString: "12")
     private var tracking = false
 
-    init(value: CGFloat) {
+    init(value: CGFloat, showsCaption: Bool = true, contentWidth: CGFloat = 160) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         slider.minValue = 2
@@ -320,29 +336,36 @@ final class SliderRow: NSView {
         valueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         valueLabel.textColor = NSColor.white.withAlphaComponent(0.85)
 
-        let cap = NSTextField(labelWithString: "大小")
-        cap.font = NSFont.systemFont(ofSize: 11)
-        cap.textColor = NSColor.white.withAlphaComponent(0.6)
-        cap.translatesAutoresizingMaskIntoConstraints = false
-
         addSubview(slider)
         addSubview(valueLabel)
-        addSubview(cap)
-        NSLayoutConstraint.activate([
-            cap.leadingAnchor.constraint(equalTo: leadingAnchor),
-            cap.centerYAnchor.constraint(equalTo: centerYAnchor),
-            slider.leadingAnchor.constraint(equalTo: cap.trailingAnchor, constant: 8),
+        var constraints: [NSLayoutConstraint] = [
             slider.centerYAnchor.constraint(equalTo: centerYAnchor),
             valueLabel.leadingAnchor.constraint(equalTo: slider.trailingAnchor, constant: 8),
             valueLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
             valueLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
             valueLabel.widthAnchor.constraint(equalToConstant: 22),
             heightAnchor.constraint(equalToConstant: 26),
-        ])
+        ]
+        if showsCaption {
+            let cap = NSTextField(labelWithString: "大小")
+            cap.font = NSFont.systemFont(ofSize: 11)
+            cap.textColor = NSColor.white.withAlphaComponent(0.6)
+            cap.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(cap)
+            constraints += [
+                cap.leadingAnchor.constraint(equalTo: leadingAnchor),
+                cap.centerYAnchor.constraint(equalTo: centerYAnchor),
+                slider.leadingAnchor.constraint(equalTo: cap.trailingAnchor, constant: 8),
+            ]
+        } else {
+            // 紧凑模式（与模式段选同行）：省去「大小」标题，靠 toolTip 说明
+            constraints.append(slider.leadingAnchor.constraint(equalTo: leadingAnchor))
+        }
+        NSLayoutConstraint.activate(constraints)
         valueLabel.stringValue = "\(Int(value))"
         // 2026-09-08 修复：宽度对齐六色行（6×20 + 5×8 = 160），否则马赛克/橡皮擦画笔面板
         // 无色板行撑宽，滑条被 NSSlider 固有内容尺寸压得显示不全
-        widthAnchor.constraint(equalToConstant: 160).isActive = true
+        widthAnchor.constraint(equalToConstant: contentWidth).isActive = true
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }

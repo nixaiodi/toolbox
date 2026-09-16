@@ -235,8 +235,11 @@ final class ClipboardMonitor {
           imagePath: path,
           byteSize: pngData.count,
           sourceApp: sourceApp
-        ) { [weak self] item in
-          if let item, let self {
+        ) { item in
+          // 所有权说明：外层 main.async 闭包已强持有 self（guard let self 的强局部），
+          // 此处再标 weak 属冗余且与外层隐式强捕获冲突（SDK 26.5 下报警告）。
+          // 强引用自外层闭包一直存活到回调执行，语义不变。
+          if let item {
             self.onNewItem?(item)
           }
         }
