@@ -84,27 +84,15 @@ swiftc \
 "$PERSIST_TEST_BINARY"
 rm -f "$PERSIST_TEST_BINARY"
 
-# Run the window-management policy check. 两条被实机反馈打回来的契约：
-# 分屏撤销只在"同区段且未过期"时生效（换区段必须真的排列）；
+# Run the window-visibility policy check. EdgeDock 屏外救援契约：
 # 停放窗口在屏外时必须能被判定并算回可见区（显示器热插拔后不留在屏外）。
 POLICY_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-policy-tests"
 swiftc \
-  "$SRC_DIR/Core/ArrangementUndoPolicy.swift" \
   "$SRC_DIR/Core/WindowVisibilityPolicy.swift" \
-  "$BUILD_DIR/Tests/ArrangementAndVisibilityPolicyTests.swift" \
+  "$BUILD_DIR/Tests/WindowVisibilityPolicyTests.swift" \
   -o "$POLICY_TEST_BINARY"
 "$POLICY_TEST_BINARY"
 rm -f "$POLICY_TEST_BINARY"
-
-# Run the snap layout geometry check. 绘制与命中检测共用同一套几何：
-# 悬停放大后命中区必须跟着变（旧实现固定命中矩形，条两端会判成邻线或空白）。
-GEOMETRY_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-snaplayout-tests"
-swiftc \
-  "$SRC_DIR/Overlay/SnapLayoutGeometry.swift" \
-  "$BUILD_DIR/Tests/SnapLayoutGeometryTests.swift" \
-  -o "$GEOMETRY_TEST_BINARY"
-"$GEOMETRY_TEST_BINARY"
-rm -f "$GEOMETRY_TEST_BINARY"
 
 # ============================================================
 # 截图模块回归门禁（F3，原轻截图 SelfTest 并入）：

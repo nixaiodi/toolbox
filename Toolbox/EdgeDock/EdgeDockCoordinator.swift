@@ -94,7 +94,6 @@ class EdgeDockCoordinator {
 
   // MARK: - Mutual Exclusion
   private var isMCActive = false
-  private var isArrangementActive = false
 
   // MARK: - Persistence
   private let persistenceKey = "com.toolbox.edgeDock.v2.sessions"
@@ -230,7 +229,6 @@ class EdgeDockCoordinator {
   // MARK: - Mutual Exclusion
 
   func setMCActive(_ active: Bool) { isMCActive = active; if active { resetDragState() } }
-  func setArrangementActive(_ active: Bool) { isArrangementActive = active }
 
   // MARK: - Suspend / Resume (合盖休眠)
 

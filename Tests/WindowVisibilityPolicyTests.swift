@@ -1,11 +1,9 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
-// ArrangementAndVisibilityPolicyTests.swift
-// 两个纯逻辑策略的回归资产：
-//  1. ArrangementUndoPolicy —— 分屏撤销只在"同区段且未过期"时生效
-//     （2026-09-10 用户反馈：拖到左线条再拖右线条，第二次会被撤销分支吞掉）；
-//  2. WindowVisibilityPolicy —— "窗口事实上不可见"的判定与拉回可见区的目标原点
-//     （2026-09-10 用户反馈：解除吸附后重接外接屏，窗口停在外接屏之外）。
+// WindowVisibilityPolicyTests.swift
+// EdgeDock 屏外救援策略回归资产：
+// WindowVisibilityPolicy —— "窗口事实上不可见"的判定与拉回可见区的目标原点
+// （2026-09-10 用户反馈：解除吸附后重接外接屏，窗口停在外接屏之外）。
 //
 // 坐标约定：与 EdgeDockCoordinator 调用点一致，使用 AppKit 全局坐标
 // （左下原点、y 向上）。屏幕数据取自用户实机：内建 1710×1073(2x)、Redmi 1920×1080(1x)。
@@ -13,49 +11,10 @@
 import Foundation
 
 @main
-struct ArrangementAndVisibilityPolicyTests {
+struct WindowVisibilityPolicyTests {
   static func main() {
-    testUndoPolicy()
     testVisibilityPolicy()
-    print("ARRANGEMENT_AND_VISIBILITY_POLICY_OK")
-  }
-
-  // MARK: - 撤销判定
-
-  private static func testUndoPolicy() {
-    let now = Date()
-    let ttl: TimeInterval = 120
-
-    // 同区段且未过期 → 撤销（基线行为，必须保留）
-    precondition(
-      ArrangementUndoPolicy.decide(savedZone: 2, savedAt: now, now: now, requestedZone: 2, ttl: ttl) == .undo,
-      "同区段未过期必须撤销"
-    )
-    // 换区段 → 正常排列（本用例守护的就是这条：左半屏 → 右半屏不该被当成撤销）
-    precondition(
-      ArrangementUndoPolicy.decide(savedZone: 0, savedAt: now, now: now, requestedZone: 2, ttl: ttl) == .arrange,
-      "换区段必须按新目标排列，不能被撤销分支吞掉"
-    )
-    precondition(
-      ArrangementUndoPolicy.decide(savedZone: 1, savedAt: now, now: now, requestedZone: 0, ttl: ttl) == .arrange,
-      "全屏 → 左半屏同样是换区段，必须排列"
-    )
-    // 过期 → 排列（同区段也一样）
-    let expired = now.addingTimeInterval(-(ttl + 1))
-    precondition(
-      ArrangementUndoPolicy.decide(savedZone: 2, savedAt: expired, now: now, requestedZone: 2, ttl: ttl) == .arrange,
-      "过期后同区段也不再撤销"
-    )
-    precondition(
-      ArrangementUndoPolicy.decide(savedZone: 0, savedAt: expired, now: now, requestedZone: 2, ttl: ttl) == .arrange,
-      "过期后换区段必须排列"
-    )
-    // 边界：恰好等于 TTL 仍算未过期（<= 语义）
-    let exactlyTTL = now.addingTimeInterval(-ttl)
-    precondition(
-      ArrangementUndoPolicy.decide(savedZone: 1, savedAt: exactlyTTL, now: now, requestedZone: 1, ttl: ttl) == .undo,
-      "恰好 TTL 边界必须视为未过期"
-    )
+    print("WINDOW_VISIBILITY_POLICY_OK")
   }
 
   // MARK: - 可见性判定
@@ -145,7 +104,6 @@ struct ArrangementAndVisibilityPolicyTests {
     )
 
     // 10. 落点策略：解除吸附 → 优先回到"原恢复位置"（只要它可见）
-    // 用一个两块屏都放得下的窗口（被钳制的超大窗口会失去 X 自由度，不用于本用例）
     let parkedFitting = CGRect(x: 3629, y: 900, width: 900, height: 700)
     let remembered = CGPoint(x: 100, y: 300)
     let preferred = WindowVisibilityPolicy.rescueOrigin(
