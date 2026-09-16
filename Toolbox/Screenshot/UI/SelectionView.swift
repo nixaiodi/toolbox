@@ -149,9 +149,14 @@ final class SelectionView: NSView {
     var itemGesture: ItemGesture?
 
     // 绘制缓存
+    // F-8（2026-09-16）：NSImage 尺寸必须声明为**点尺寸**（像素 ÷ 实际比例），
+    // 让系统把冻结帧当作 2x 表现绘制到点 bounds → 1:1 像素映射、无重采样。
+    // 原来直接用像素尺寸，AppKit 视其为 1x 图再缩放进 bounds，2x 屏上发虚。
     private lazy var backgroundImage: NSImage = {
-        NSImage(cgImage: frozenFrame.image,
-                size: NSSize(width: frozenFrame.image.width, height: frozenFrame.image.height))
+        let scale = frozenFrame.actualScale(viewSize: bounds.size)
+        return NSImage(cgImage: frozenFrame.image,
+                size: NSSize(width: CGFloat(frozenFrame.image.width) / scale,
+                             height: CGFloat(frozenFrame.image.height) / scale))
     }()
     private var cachedCropPixel: CGRect?
     private var cachedCropImage: CGImage?
