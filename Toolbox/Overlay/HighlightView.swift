@@ -1,12 +1,16 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
 // HighlightView.swift
-// 工具箱 MC 悬停指示：轻微压暗 + 左上角红色关闭点
+// 工具箱 MC 悬停指示：仅左上角红色关闭点（F-10 李工裁定：不再压暗背景）
 //
 // 不绘制边框（与 MC 自带高亮冲突）。仅：
-// - 整个缩略图区域 8% 黑色半透明压暗（轻微高亮感）
-// - 左上角小红点（直径 12px），提示可按 ⌘W 关闭
-// 无任何动画。
+// - 左上角小红点（直径 10px），提示可按 ⌘W 关闭
+// 无压暗、无动画。
+//
+// 点击语义（F-10）：覆盖窗 ignoresMouseEvents=true 全穿透，本视图的
+// hitTest/mouseDown 正常情况下不再收到事件；红点命中由
+// HighlightOverlayManager.processCloseDotClick 在 CGEventTap 层处理
+// （先于窗口分发，穿透不误伤）。保留视图侧路径仅作兜底。
 
 import AppKit
 
@@ -15,8 +19,8 @@ class HighlightView: NSView {
 
   // MARK: - Configuration
 
-  /// 红点直径
-  private let dotDiameter: CGFloat = 12
+  /// 红点直径（F-10：12 → 10，缩小一点）
+  private let dotDiameter: CGFloat = 10
 
   /// 红点距左上角内边距
   private let dotInset: CGFloat = 8
@@ -66,11 +70,9 @@ class HighlightView: NSView {
     super.draw(dirtyRect)
     guard let ctx = NSGraphicsContext.current?.cgContext else { return }
 
-    // 1. 轻微压暗（8% 黑），给"已悬停"的感知，无边框
-    ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 0.08))
-    ctx.fill(bounds)
+    // F-10：不再绘制 8% 压暗背景，仅保留红点
 
-    // 2. 左上角红点
+    // 左上角红点
     let r = dotDiameter / 2
     let center = CGPoint(x: bounds.minX + dotInset + r, y: bounds.maxY - dotInset - r)
     let dotRect = CGRect(x: center.x - r, y: center.y - r, width: dotDiameter, height: dotDiameter)
