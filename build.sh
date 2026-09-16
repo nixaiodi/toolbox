@@ -179,16 +179,28 @@ cp "$SRC_DIR/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 
 # ============================================================
 # 版本号硬性规则（李工 2026-08-21 明确，构建脚本机械强制）：
-#   1. CFBundleShortVersionString（主版本号，当前 2.0.0）未经李工明确允许，
-#      任何人都不得修改——本脚本永不改写该字段。
+#   1. CFBundleShortVersionString（主版本号本体，当前 2.0.9）源文件任何人都
+#      不得修改——本脚本不改写源 Info.plist。
 #   2. CFBundleVersion（括号中的时间戳）= 月日时分 (mmddhhmm)，
 #      每次打包由本脚本自动盖为当前时间，例如 08211634 = 8月21日16时34分。
-# 只盖打包产物内的副本，不回写源 Info.plist，避免构建造成 git 噪音；
-# 源文件中的 CFBundleVersion 仅为占位，以产物内的盖章为准。
+#   3. 版本标签（李工 2026-09-16 裁定，见 PROJECT_CONVENTIONS.md §1.2）：
+#      主线（main 分支打包）= 版本号.月日Z，例 2.0.9.0916Z
+#      支线（task/* 等分支打包）= 版本号.月日beta，例 2.0.9.0916beta
+#      盖到**产物内副本**的 CFBundleShortVersionString，源文件不回写。
 # ============================================================
 BUILD_STAMP="$(date +%m%d%H%M)"
+BUILD_MMDD="$(date +%m%d)"
+BASE_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_BUNDLE/Contents/Info.plist" 2>/dev/null || echo '2.0.9')"
+GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
+if [[ "$GIT_BRANCH" == "main" ]]; then
+  VERSION_SUFFIX="Z"
+else
+  VERSION_SUFFIX="beta"
+fi
+VERSION_LABEL="${BASE_VERSION}.${BUILD_MMDD}${VERSION_SUFFIX}"
 plutil -replace CFBundleVersion -string "$BUILD_STAMP" "$APP_BUNDLE/Contents/Info.plist"
-echo "Build stamp: ${BUILD_STAMP}（主版本号保持 $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_BUNDLE/Contents/Info.plist" 2>/dev/null || echo '未知') 不变）"
+plutil -replace CFBundleShortVersionString -string "$VERSION_LABEL" "$APP_BUNDLE/Contents/Info.plist"
+echo "Build stamp: ${BUILD_STAMP}（版本标签 ${VERSION_LABEL}，分支 ${GIT_BRANCH}，主版本号本体 ${BASE_VERSION} 不变）"
 
 # Copy AppIcon
 ICON_SRC="$SRC_DIR/Resources/AppIcon.icns"
