@@ -74,11 +74,17 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
 
     if let button = statusItem.button {
-      button.image = NSImage(
-        systemSymbolName: "command.square",
-        accessibilityDescription: "工具箱"
-      )
-      button.image?.size = NSSize(width: 18, height: 18)
+      // 禁用高亮绘制，但不替换 cell：
+      // - Popover 打开期间锚点按钮保持"按下"，模板图标反色会把 command.square 糊成实心块
+      // - 曾用自定义 NSButtonCell 从绘制层禁高亮，但通用 cell 失活降透明后无法恢复，
+      //   切回主屏时其它图标恢复、工具箱卡灰（2026-09-16 ADR）
+      // - 保留系统 NSStatusBarButtonCell：失活屏降透明与激活恢复交还给系统
+      if let cell = button.cell as? NSButtonCell {
+        cell.highlightsBy = []
+        cell.isBordered = false
+      }
+      // 尺寸必须烘焙进 SymbolConfiguration：仅改 image.size 在重绘时会弹回基线尺寸
+      button.image = makeMenuBarIcon()
       button.action = #selector(statusItemClicked)
       button.target = self
       button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -310,6 +316,14 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     Logger.info(settingsService.isCleaningModeActive ? "Cleaning mode engaged via menu" : "Cleaning mode dismissed via menu", module: "MenuBar")
   }
 
+  /// 构造菜单栏图标（command.square @ 18pt，尺寸烘焙进符号配置，重绘不丢）
+  private func makeMenuBarIcon() -> NSImage? {
+    let base = NSImage(systemSymbolName: "command.square", accessibilityDescription: "工具箱")
+    return base?.withSymbolConfiguration(
+      NSImage.SymbolConfiguration(pointSize: 18, weight: .regular)
+    )
+  }
+
   /// 更新菜单栏图标外观（清理模式锁定时强调色 > 暂停时变灰）
   private func updateMenuBarAppearance() {
     if let button = statusItem.button {
@@ -318,6 +332,8 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
       } else {
         button.contentTintColor = settingsService.isPaused ? .secondaryLabelColor : nil
       }
+      // 重绘可能重置符号尺寸，统一走同一构造入口兜底
+      button.image = makeMenuBarIcon()
     }
   }
 
