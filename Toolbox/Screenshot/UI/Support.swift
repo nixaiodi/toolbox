@@ -27,7 +27,9 @@ enum Clipboard {
 }
 
 // MARK: - 轻量结果提示 HUD
-// 单次出现，Task.sleep 单次延迟后淡出——不用 Timer（铁律①）。
+// 单次出现，Task.sleep 单次延迟后关闭——不用 Timer（铁律①）。
+// F-7（2026-09-16 用户裁定）：不做淡入/淡出动画，直接出现/直接关闭——
+// 结果提示要即时可读，动画只拖慢感知。
 
 @MainActor
 enum HUD {
@@ -65,12 +67,8 @@ enum HUD {
         panel.hasShadow = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.contentView = HUDView(frame: NSRect(origin: .zero, size: size), text: text)
-        panel.alphaValue = 0
+        panel.alphaValue = 1      // F-7：无淡入，直接出现
         panel.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.15
-            panel.animator().alphaValue = 1
-        }
         window = panel
 
         task = Task { [weak panel] in
@@ -78,15 +76,8 @@ enum HUD {
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let panel else { return }
-                NSAnimationContext.runAnimationGroup({ ctx in
-                    ctx.duration = 0.2
-                    panel.animator().alphaValue = 0
-                }, completionHandler: {
-                    MainActor.assumeIsolated {
-                        panel.close()
-                        if HUD.window === panel { HUD.window = nil }
-                    }
-                })
+                panel.close()     // F-7：无淡出，直接关闭
+                if HUD.window === panel { HUD.window = nil }
             }
         }
     }
