@@ -13,6 +13,23 @@ import SwiftUI
 import AppKit
 import Combine
 
+/// 菜单栏图标视图：画在 button 子视图里，不进 cell 的 image 槽。
+/// Popover 打开期间锚点按钮保持"按下"，若 icon 挂在 button.image 上会被模板反色
+/// （command.square 糊成实心块）。子视图不参与 cell 高亮绘制，系统 cell 也完整保留
+/// 失活降透明→激活恢复链路。见 docs/decisions/2026-09-16-菜单栏图标切屏卡灰.md
+private final class MenuBarIconView: NSImageView {
+  override init(frame frameRect: NSRect) {
+    super.init(frame: frameRect)
+    imageScaling = .scaleProportionallyUpOrDown
+    imageAlignment = .alignCenter
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+}
+
 /// 菜单栏控制器（ViewModel 角色）
 class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDelegate {
 
@@ -23,6 +40,7 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
   private var accessibilityService: AccessibilityService
   private var settingsService: SettingsService
   private var cancellables = Set<AnyCancellable>()
+  private var iconView: MenuBarIconView?
 
   // MARK: - Initialization
 
@@ -74,17 +92,22 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
 
     if let button = statusItem.button {
-      // 禁用高亮绘制，但不替换 cell：
-      // - Popover 打开期间锚点按钮保持"按下"，模板图标反色会把 command.square 糊成实心块
-      // - 曾用自定义 NSButtonCell 从绘制层禁高亮，但通用 cell 失活降透明后无法恢复，
-      //   切回主屏时其它图标恢复、工具箱卡灰（2026-09-16 ADR）
-      // - 保留系统 NSStatusBarButtonCell：失活屏降透明与激活恢复交还给系统
-      if let cell = button.cell as? NSButtonCell {
-        cell.highlightsBy = []
-        cell.isBordered = false
-      }
-      // 尺寸必须烘焙进 SymbolConfiguration：仅改 image.size 在重绘时会弹回基线尺寸
-      button.image = makeMenuBarIcon()
+      // 图标画在子视图，button.image 保持 nil：
+      // - Popover 打开期间按钮保持"按下"，挂在 image 上的模板符号会被反色吞笔画
+      // - 不替换 cell、不改 highlightsBy：系统 NSStatusBarButtonCell 负责失活降透明与恢复
+      //   （替换 cell 会卡灰；清空 highlightsBy 会在副屏把图标画成竖线，见 ADR）
+      button.image = nil
+      button.title = ""
+      let icon = MenuBarIconView(frame: NSRect(x: 0, y: 0, width: 22, height: 22))
+      icon.translatesAutoresizingMaskIntoConstraints = false
+      button.addSubview(icon)
+      NSLayoutConstraint.activate([
+        icon.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+        icon.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+        icon.widthAnchor.constraint(equalToConstant: 22),
+        icon.heightAnchor.constraint(equalToConstant: 22),
+      ])
+      self.iconView = icon
       button.action = #selector(statusItemClicked)
       button.target = self
       button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -326,15 +349,14 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
 
   /// 更新菜单栏图标外观（清理模式锁定时强调色 > 暂停时变灰）
   private func updateMenuBarAppearance() {
-    if let button = statusItem.button {
-      if settingsService.isCleaningModeActive {
-        button.contentTintColor = .controlAccentColor
-      } else {
-        button.contentTintColor = settingsService.isPaused ? .secondaryLabelColor : nil
-      }
-      // 重绘可能重置符号尺寸，统一走同一构造入口兜底
-      button.image = makeMenuBarIcon()
+    guard let iconView else { return }
+    if settingsService.isCleaningModeActive {
+      iconView.contentTintColor = .controlAccentColor
+    } else {
+      iconView.contentTintColor = settingsService.isPaused ? .secondaryLabelColor : .labelColor
     }
+    // 统一构造入口重挂符号，避免尺寸/tint 重绘路径分叉
+    iconView.image = makeMenuBarIcon()
   }
 
   @objc private func toggleAutoLaunch() {
