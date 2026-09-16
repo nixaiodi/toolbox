@@ -158,6 +158,10 @@ final class SessionCoordinator {
             view.windows = windows
             let panel = OverlayPanel(contentFrame: target.geometry.frame, contentView: view)
             panel.acceptsMouseMovedEvents = true   // 悬停高亮需要 mouseMoved
+            // F-8（2026-09-16）：面板必须按所在屏显式同步 layer 渲染倍率——
+            // layer-backed 视图的 contentsScale 首显时可能以错误倍率建出（坑#4），
+            // 冻结帧整屏位图按 1x 栅格化即"选区画面发虚"。照排列窗口同款修法。
+            WindowBackingScale.apply(panel, for: NSScreen.screens.first { $0.displayID == target.displayID })
             panels.append(panel)
             panel.orderFrontRegardless()
         }
