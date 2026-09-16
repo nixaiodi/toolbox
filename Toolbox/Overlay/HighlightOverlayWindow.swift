@@ -3,8 +3,9 @@
 // HighlightOverlayWindow.swift
 // 工具箱 MC 悬停覆盖窗
 //
-// 透明无边框 NSWindow，承载 HighlightView（压暗 + 红点）。
-// 关键：animationBehavior = .none + 层动作禁用，保证 setFrame 零动画。
+// 透明无边框 NSWindow，承载 HighlightView（仅红点，F-10 起不再压暗）。
+// 关键：animationBehavior = .none + 层动作禁用，保证 setFrame 零动画；
+// ignoresMouseEvents = true 全穿透（点击归 MC 缩略图，红点走 CGEventTap）。
 
 import AppKit
 
@@ -37,7 +38,12 @@ class HighlightOverlayWindow: NSWindow {
     backgroundColor = .clear
     hasShadow = false
     level = NSWindow.Level(rawValue: 35)
-    ignoresMouseEvents = false
+    // F-10（点击悬停窗无反应的根因）：覆盖窗与 MC 缩略图等大且层级更高，
+    // 此前它接收鼠标事件 → 点击被本窗吞掉（hitTest 红点外返回 nil），
+    // 下面的 MC 缩略图永远收不到。改全穿透后点击原生落在缩略图上；
+    // 红点命中由 HighlightOverlayManager.processCloseDotClick 在
+    // CGEventTap 层处理（先于窗口分发，不依赖本窗收事件）。
+    ignoresMouseEvents = true
     collectionBehavior = [.fullScreenAuxiliary, .stationary]
     sharingType = .readOnly
     isMovableByWindowBackground = false
