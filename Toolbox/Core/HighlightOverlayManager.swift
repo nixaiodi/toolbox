@@ -118,6 +118,12 @@ class HighlightOverlayManager: EventHandler {
     if type == .keyDown {
       if event.getIntegerValueField(.keyboardEventKeycode) == 48, event.flags.contains(.maskCommand) {
         DispatchQueue.main.async { self.hideHighlight() }
+        return .passthrough
+      }
+      // P-8b：Esc（keycode 53）是 MC 的标准退出键——预测性熄灭红点，
+      // 不等 MC 退出动画走完（空间切换/层消失信号都晚于用户动作）。
+      if event.getIntegerValueField(.keyboardEventKeycode) == 53 {
+        DispatchQueue.main.async { self.hideHighlight() }
       }
       return .passthrough
     }
@@ -134,6 +140,10 @@ class HighlightOverlayManager: EventHandler {
       return .consume
     }
 
+    // P-8b：MC 里点击缩略图（非吸附窗）= 选中窗口退出 MC——预测性熄灭红点。
+    // 事件继续 passthrough（原生选中不受影响）；若点击并未真正退出 MC
+    // （边缘情况），悬停轮询会自愈性重新点亮，无害。
+    hideHighlight()
     return .passthrough
   }
 
