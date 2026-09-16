@@ -3,6 +3,17 @@ import ApplicationServices
 
 class WindowActionExecutor {
 
+  /// 窗口布局可能已变化（关闭/最小化/退出后 macOS 27 会重排剩余缩略图）。
+  /// AppDelegate 据此失效 DockAXInspector 缓存，迫使下一次 hover 重新遍历。
+  var onWindowLayoutChanged: (() -> Void)?
+
+  private func notifyLayoutChanged() {
+    // 延迟 0.35s：等 MC 重排动画开始后再失效，避免抓到中间帧
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+      self?.onWindowLayoutChanged?()
+    }
+  }
+
   func quitApplication(pid: pid_t) {
     guard let app = NSRunningApplication(processIdentifier: pid) else {
       Logger.warning("Cannot find running application with PID: \(pid)", module: "ActionExec")
@@ -11,9 +22,12 @@ class WindowActionExecutor {
     let appName = app.localizedName ?? "PID:\(pid)"
     app.terminate()
     Logger.info("Sent quit signal to application: \(appName)", module: "ActionExec")
+    notifyLayoutChanged()
   }
 
   func closeWindow(pid: pid_t, windowID: CGWindowID, windowName: String?, bounds: CGRect, axElement: AXUIElement?) {
+    // macOS 27：关闭后剩余缩略图重排，必须通知失效缓存
+    defer { notifyLayoutChanged() }
     Logger.info("closeWindow: PID=\(pid), WID=\(windowID), bounds=\(bounds), name=\(windowName ?? "nil")", module: "ActionExec")
 
     guard pid > 0 else {
@@ -239,6 +253,7 @@ class WindowActionExecutor {
   // MARK: - Minimize
 
   func minimizeWindow(pid: pid_t, windowID: CGWindowID, windowName: String?, bounds: CGRect, axElement: AXUIElement?) {
+    defer { notifyLayoutChanged() }
     Logger.info("minimizeWindow: PID=\(pid), WID=\(windowID), name=\(windowName ?? "nil")", module: "ActionExec")
     guard pid > 0 else { return }
     if let winElement = findAXWindow(pid: pid, windowID: windowID, windowName: windowName, bounds: bounds) {

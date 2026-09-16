@@ -46,3 +46,15 @@ AXObserver 在 26+ 上**注册成功但通知不发**——加大轮询兜底也
 - 诊断脚本确认 WM AX 树 MC 打开时有 `AXButton` 缩略图（带标题/坐标），关闭时 `top=0`
 - CGWindowList：MC 打开时 WindowManager 有 layer 19/14/2 窗口，关闭时仅剩 Wallpaper（layer ≈ min）
 - Dock AXExpose 通知注册成功但 25 秒内零触发
+
+## macOS 27 缩略图重排（2026-09-16 追加）
+
+macOS 27 的 MC 关闭/最小化窗口后，**剩余缩略图会重新排列位置**（旧系统保持固定位置）。若继续使用 MC 激活时冻结的快照，关闭一个窗口后 hover 命中区域会错位。
+
+对策：`WindowActionExecutor` 增加 `onWindowLayoutChanged` 回调，在 `closeWindow` / `minimizeWindow` / `quitApplication` 后延迟 0.35s 调用 `DockAXInspector.invalidateCache()`，丢弃快照与缓存，下一次 hover 查询（100ms 轮询）重新遍历 WM AX 树。
+
+## 高亮 UI 简化（2026-09-16 追加）
+
+用户反馈：三交通灯按钮在 MC 中过于复杂，悬停切换时的动画移动干扰操作。
+
+改为：高亮圆角边框（蓝色 2.5px + 微光）+ 左上角单个红色圆形关闭按钮（✕）。悬停切换**无动画直接跳变**。移除最小化/最大化按钮（⌘W / ⌘Q 仍可用）。

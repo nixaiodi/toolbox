@@ -112,6 +112,17 @@ class DockAXInspector {
     Logger.debug("MC snapshot cleared", module: "DockAX")
   }
 
+  /// 立即失效缩略图缓存。macOS 27 关闭/最小化窗口后剩余缩略图会重排，
+  /// 必须丢弃旧快照让下一次 hover 查询重新遍历 AX 树。
+  func invalidateCache() {
+    lock.lock()
+    mcSnapshot = nil
+    cachedThumbnails = []
+    lastCacheTime = .distantPast
+    lock.unlock()
+    Logger.debug("Thumbnail cache invalidated (reflow expected)", module: "DockAX")
+  }
+
   private func collectLargeThumbnailSizes(element: AXUIElement, screenArea: CGFloat, screen: CGRect, sizes: inout [CGSize], depth: Int) {
     guard depth < 15, sizes.count < 20 else { return }
 
