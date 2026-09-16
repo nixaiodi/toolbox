@@ -308,14 +308,21 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     Logger.info(settingsService.isCleaningModeActive ? "Cleaning mode engaged via menu" : "Cleaning mode dismissed via menu", module: "MenuBar")
   }
 
-  /// 构造菜单栏图标（command.square @ 16pt）。
-  /// pointSize 会放大成约 19×18 的图；18pt 会把 button 撑到 ~29.5pt，
-  /// 超过外接屏 22pt 菜单栏导致副屏裁切（2026-09-16 实测）。
+  /// 构造菜单栏图标：SF Symbol 画进固定 16×16 模板图。
+  /// 直接把 SymbolConfiguration 的 NSImage 挂到 button.image 会按符号内在尺寸
+  /// 把 squareLength button 从 22 撑到 27–29pt，外接屏 22pt 菜单栏会裁切——
+  /// 表现为「点副屏才被吞」（主屏 38pt 装得下）。归一化后 button 恒为 22×22。
   private func makeMenuBarIcon() -> NSImage? {
-    let base = NSImage(systemSymbolName: "command.square", accessibilityDescription: "工具箱")
-    return base?.withSymbolConfiguration(
-      NSImage.SymbolConfiguration(pointSize: 16, weight: .regular)
-    )
+    let symbol = NSImage(systemSymbolName: "command.square", accessibilityDescription: "工具箱")?
+      .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 16, weight: .regular))
+    guard let symbol else { return nil }
+    let target = NSSize(width: 16, height: 16)
+    let image = NSImage(size: target, flipped: false) { rect in
+      symbol.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
+      return true
+    }
+    image.isTemplate = true
+    return image
   }
 
   /// 更新菜单栏图标外观：只在暂停/清理模式时着色，平时交给系统
