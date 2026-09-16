@@ -24,6 +24,10 @@ class SnapLayoutsOverlayView: NSView {
   private let cornerRadius: CGFloat = 3
   /// 悬停放大动画时长（视觉反馈，要快）
   private let extendAnimDuration: CFTimeInterval = 0.22
+  /// F-11-补：填充动画独立时长。必须比延伸（0.22s）慢半拍——条先到位、蓝色
+  /// 继续向锚点方向跑，方向感才读得出来（0.22s 内扫完 128pt 读不出方向）。
+  /// 与 0.22s 延伸、0.6s 确认三者各自独立（坑#6：不同用途不共用常量）。
+  private let fillAnimDuration: CFTimeInterval = 0.38
   /// 悬停"确认"时长（决定是否真的排列，交互基线 INTERACTIONS §4 = 0.6s）
   private let snapValidationDuration: CFTimeInterval = 0.6
 
@@ -36,6 +40,7 @@ class SnapLayoutsOverlayView: NSView {
     var opacity: CGFloat = 1        // 出现动画
     var appearScale: CGFloat = 1    // 出现缩放
     var extendProgress: CGFloat = 0  // 悬停延伸进度 0~1（线性时间进度，缓动在几何里施加）
+    var fillProgress: CGFloat = 0    // F-11-补：方向性填充进度 0~1（独立时长，缓动在绘制时施加）
   }
   private var barAnimStates = [BarAnimState(), BarAnimState(), BarAnimState()]
 
@@ -131,6 +136,18 @@ class SnapLayoutsOverlayView: NSView {
         allDone = false
       }
 
+      // F-11-补：方向性填充——独立时长（0.38s），比延伸慢半拍让方向可读；
+      // 移出悬停时反向退回锚点（target=0）
+      let fillTarget: CGFloat = isActive ? 1.0 : 0.0
+      let fillSpeed = CGFloat(1.0 / fillAnimDuration / 60.0)
+      if state.fillProgress < fillTarget {
+        state.fillProgress = min(state.fillProgress + fillSpeed, fillTarget)
+        allDone = false
+      } else if state.fillProgress > fillTarget {
+        state.fillProgress = max(state.fillProgress - fillSpeed, fillTarget)
+        allDone = false
+      }
+
       barAnimStates[i] = state
     }
 
@@ -189,8 +206,8 @@ class SnapLayoutsOverlayView: NSView {
         ctx.addPath(path)
         ctx.fillPath()
 
-        // 填充层：clip 到圆角路径内，从锚点方向长出来
-        let eased = SnapLayoutGeometry.easeOutCubic(anim.extendProgress)
+        // 填充层：clip 到圆角路径内，从锚点方向长出来（独立 0.38s 节奏）
+        let eased = SnapLayoutGeometry.easeOutCubic(anim.fillProgress)
         let anchor = SnapLayoutGeometry.fillAnchor(forBarIndex: i)
         let fillRect = SnapLayoutGeometry.fillRect(in: rect, anchor: anchor, progress: eased)
         if fillRect.width >= 1 {
@@ -202,6 +219,21 @@ class SnapLayoutsOverlayView: NSView {
                         color: CGColor(red: 0.3, green: 0.55, blue: 1.0, alpha: 0.7 * Double(anim.opacity)))
           ctx.setFillColor(CGColor(red: 0.35, green: 0.62, blue: 1.0, alpha: 1.0 * Double(anim.opacity)))
           ctx.fill(fillRect)
+          // F-11-补：填充前沿 2pt 白色亮头——移动中的"光标头"，方向一目了然；填满即消失
+          if anim.fillProgress < 1 {
+            ctx.setShadow(offset: .zero, blur: 0, color: nil)
+            ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.9 * Double(anim.opacity)))
+            let tipW: CGFloat = 2
+            switch anchor {
+            case .leading:
+              ctx.fill(CGRect(x: fillRect.maxX - tipW, y: fillRect.minY, width: tipW, height: fillRect.height))
+            case .trailing:
+              ctx.fill(CGRect(x: fillRect.minX, y: fillRect.minY, width: tipW, height: fillRect.height))
+            case .center:
+              ctx.fill(CGRect(x: fillRect.minX, y: fillRect.minY, width: tipW, height: fillRect.height))
+              ctx.fill(CGRect(x: fillRect.maxX - tipW, y: fillRect.minY, width: tipW, height: fillRect.height))
+            }
+          }
           ctx.restoreGState()
         }
       } else {
