@@ -72,9 +72,18 @@ class HighlightView: NSView {
 
     // F-10：不再绘制 8% 压暗背景，仅保留红点
 
+    // P-7：小缩略图防裁剪——内边距自适应收缩；框体比红点还小则整个不画
+    //（MC 内部动画期 AX 会报中间态小 frame，固定 8pt 内边距会把红点裁掉一半）
+    let minSide = min(bounds.width, bounds.height)
+    guard minSide >= dotDiameter + 2 else {
+      closeDotRect = .zero
+      return
+    }
+    let inset = max(1, min(dotInset, (minSide - dotDiameter) / 2))
+
     // 左上角红点
     let r = dotDiameter / 2
-    let center = CGPoint(x: bounds.minX + dotInset + r, y: bounds.maxY - dotInset - r)
+    let center = CGPoint(x: bounds.minX + inset + r, y: bounds.maxY - inset - r)
     let dotRect = CGRect(x: center.x - r, y: center.y - r, width: dotDiameter, height: dotDiameter)
     closeDotRect = dotRect
 

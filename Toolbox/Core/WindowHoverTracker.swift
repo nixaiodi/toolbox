@@ -109,11 +109,21 @@ class WindowHoverTracker: NSObject, ObservableObject {
   func startTracking() {
     guard !isTracking else { return }
     isTracking = true
-    pollingTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+    // P-7：兜底轮询放宽到 0.25s——主路径是 mouseMoved 事件直驱
+    // （HighlightOverlayManager 节流 30ms 转发 updateHoverNow），Timer 只兜
+    // "事件漏网/初始状态"。MC 期间空闲唤醒 10/s → 4/s，鼠标静止近零开销。
+    pollingTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
       guard !(self?.isSleeping ?? true) else { return }
       self?.pollUpdate()
     }
-    Logger.info("Window hover tracking started (polling 100ms)", module: "HoverTrack")
+    Logger.info("Window hover tracking started (event-driven + 250ms fallback)", module: "HoverTrack")
+  }
+
+  /// P-7：事件驱动即时悬停更新（mouseMoved 转发入口）。
+  /// AX 缩略图有 200ms 缓存（DockAXInspector），30ms 节流下绝大多数是缓存命中，开销极低。
+  func updateHoverNow() {
+    guard isTracking, !isSleeping else { return }
+    pollUpdate()
   }
 
   func stopTracking() {
