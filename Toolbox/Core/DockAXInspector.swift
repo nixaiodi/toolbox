@@ -3,6 +3,18 @@ import ApplicationServices
 
 class DockAXInspector {
 
+  /// macOS 26+（Tahoe）起，Mission Control 由 WindowManager 进程渲染，
+  /// Dock 的 AXExpose 通知与缩略图 AX 树全部失效。26+ 改读 WindowManager。
+  static let usesWindowManager: Bool = {
+    if #available(macOS 26.0, *) { return true }
+    return false
+  }()
+
+  /// MC 缩略图所在的宿主进程 bundle ID
+  private static var hostBundleID: String {
+    usesWindowManager ? "com.apple.WindowManager" : "com.apple.dock"
+  }
+
   struct MCThumbnail {
     let axElement: AXUIElement
     let axFrame: CGRect
@@ -36,7 +48,7 @@ class DockAXInspector {
   private let lock = NSLock()
 
   private var dockPID: pid_t? {
-    NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier
+    NSRunningApplication.runningApplications(withBundleIdentifier: Self.hostBundleID).first?.processIdentifier
   }
 
   func isMissionControlActive() -> Bool {
@@ -103,7 +115,11 @@ class DockAXInspector {
   private func collectLargeThumbnailSizes(element: AXUIElement, screenArea: CGFloat, screen: CGRect, sizes: inout [CGSize], depth: Int) {
     guard depth < 15, sizes.count < 20 else { return }
 
-    if let title = getStringAttribute(element, kAXTitleAttribute), !title.isEmpty,
+    let title = getStringAttribute(element, kAXTitleAttribute) ?? ""
+    // macOS 26+ WindowManager：跳过 Spaces Bar 子树
+    if Self.usesWindowManager && title == "Spaces Bar" { return }
+
+    if !title.isEmpty,
        let pos = getPointAttribute(element, kAXPositionAttribute),
        let size = getSizeAttribute(element, kAXSizeAttribute),
        size.width > 50, size.height > 50 {
@@ -406,6 +422,10 @@ class DockAXInspector {
 
     let role = getStringAttribute(element, kAXRoleAttribute) ?? "nil"
     let title = getStringAttribute(element, kAXTitleAttribute) ?? ""
+
+    // macOS 26+ WindowManager：跳过 Spaces Bar 子树（桌面切换条，不是窗口缩略图）
+    if Self.usesWindowManager && title == "Spaces Bar" { return }
+
     let pos = getPointAttribute(element, kAXPositionAttribute)
     let size = getSizeAttribute(element, kAXSizeAttribute)
 
