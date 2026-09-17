@@ -1876,13 +1876,6 @@ class EdgeDockCoordinator {
     rightOverlay?.onLineUnhover = { [weak self] e in self?.handleLineUnhover(entry: e) }
     leftOverlay?.onLineClicked = { [weak self] e in self?.handleLineClicked(entry: e) }
     rightOverlay?.onLineClicked = { [weak self] e in self?.handleLineClicked(entry: e) }
-    // 呼出态窗口贴边覆盖自己的线条：这些线条上的点击忽略（防误触灰线/邻线）
-    let ignoreWhenPeeking: (DockedWindowEntry) -> Bool = { [weak self] entry in
-      guard let self else { return false }
-      return self.peekedSessionIDs.contains("\(entry.pid)_\(entry.windowID)")
-    }
-    leftOverlay?.shouldIgnoreLineClick = ignoreWhenPeeking
-    rightOverlay?.shouldIgnoreLineClick = ignoreWhenPeeking
   }
 
   private func handleBarClicked(edge: String) {
