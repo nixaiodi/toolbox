@@ -57,6 +57,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   private var coreEngineInitialized = false
   private var hoverWindowCancellable: AnyCancellable?
+  /// 应用激活监听：Dock 图标 / MC / ⌘Tab 激活吸附应用时自动呼出+锁定（v2 兜底路径）
+  private var appActivationCancellable: AnyCancellable?
   private var isSleeping = false
 
   // Signal handling for graceful shutdown (kill command)
@@ -388,6 +390,21 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // 权限齐全后停表由 AccessibilityService.evaluateGrantState 负责
     accessibilityService?.startPeriodicCheck()
 
+    // 应用激活 → 自动呼出该应用的吸附窗口（v2）。
+    // macOS 27 上 Dock 的 AX 命中判定拿不到 Dock 项（日志从无 "Dock app clicked"），
+    // MC 缩略图点击又依赖悬停解析；改为 NSWorkspace 激活通知兜底，覆盖
+    // Dock 图标 / MC / ⌘Tab 三条路径。递归防护：peekAndLockWindow 先置
+    // isLocked 再 activate，激活通知到达时会话已全部锁定 → 自然 no-op。
+    appActivationCancellable = NSWorkspace.shared.notificationCenter
+      .publisher(for: NSWorkspace.didActivateApplicationNotification)
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] note in
+        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              let bid = app.bundleIdentifier,
+              bid != Bundle.main.bundleIdentifier else { return }
+        self?.edgeDockCoordinator?.recallDockedWindows(forBundle: bid)
+      }
+
     // 连接交通灯点击 → 窗口操作
     highlight.hoverTracker = tracker
     highlight.actionExecutor = executor
@@ -417,6 +434,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     eventTapManager?.uninstall()
     eventTapManager = nil
     hoverWindowCancellable?.cancel()
+    appActivationCancellable?.cancel()
+    appActivationCancellable = nil
     hoverWindowCancellable = nil
 
     Logger.info("Core engine torn down", module: "AppDelegate")

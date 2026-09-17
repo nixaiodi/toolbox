@@ -363,9 +363,26 @@ class EdgeDockCoordinator {
     Logger.info("Peeked and locked docked window from MC: \(session.appName)", module: "EdgeDock")
   }
 
-  /// 悬停吸附窗口缩略图时脉冲对应边缘线条（供 AppDelegate 使用）
-  func pulseLine(for windowID: CGWindowID) {
+  /// 应用被激活（Dock 图标 / MC / ⌘Tab）时，呼出+锁定该应用所有未锁定的吸附窗口。
+  /// 递归防护：peekAndLockWindow 先置 isLocked 再 activate，本函数触发的
+  /// 激活通知到达时会话已全部锁定 → candidates 为空 → 自然 no-op。
+  func recallDockedWindows(forBundle bundleID: String) {
     assertOnMainThread()
+    let candidates = sessions.values.filter {
+      $0.bundleID == bundleID && $0.isSnapped && !$0.isLocked
+    }
+    guard !candidates.isEmpty else { return }
+    Logger.info(
+      "App activated with docked windows — recalling \(candidates.count) for \(bundleID)",
+      module: "EdgeDock"
+    )
+    for session in candidates {
+      peekAndLockWindow(windowID: session.windowID, pid: session.pid)
+    }
+  }
+
+  /// 悬停吸附窗口缩略图时脉冲对应边缘线条（供 AppDelegate 使用）
+  func pulseLine(for windowID: CGWindowID) {    assertOnMainThread()
     if let left = leftOverlay, left.currentMode == .lineStrip {
       left.pulseLine(for: windowID)
     }
