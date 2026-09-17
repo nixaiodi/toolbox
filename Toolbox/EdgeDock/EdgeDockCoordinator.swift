@@ -352,6 +352,7 @@ class EdgeDockCoordinator {
 
     // 先进入锁定状态，再复用 Peek 的贴边滑出动画。
     // 不调用 lockSession()，因为它会取消正在进行的 Peek 动画。
+    redockOtherSessions(except: key)
     session.stopPeekLeaveTimer()
     session.isLocked = true
     lockedSessionIDs.insert(key)
@@ -379,6 +380,12 @@ class EdgeDockCoordinator {
   // MARK: - NSEvent Handling
 
   private func handleNSEvent(_ event: NSEvent) {
+    // fn 状态必须在 MC 期间也跟踪：若在这里 early-return，MC 期间松开 fn
+    // 会让 isFnPressed 粘在 true，之后扫过线条就会误 peek（2026-09-17 用户反馈
+    // 「点了企业微信，另一个窗口自己跑出来」）。
+    if event.type == .flagsChanged {
+      handleFlagsChanged(modifiers: event.modifierFlags)
+    }
     guard !isMCActive else { return }
     guard !settingsService.isPaused, settingsService.enableEdgeDock else {
       if isDragging { resetDragState() }
@@ -399,8 +406,6 @@ class EdgeDockCoordinator {
       if !handleDockApplicationClick(cgLocation: cgLocation) {
         handleMouseUp(cgLocation: cgLocation)
       }
-    case .flagsChanged:
-      handleFlagsChanged(modifiers: event.modifierFlags)
     default:
       break
     }
@@ -1747,12 +1752,15 @@ class EdgeDockCoordinator {
     let axSavedPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
     let startX = slideStartX(edge: session.edge, windowWidth: session.savedFrame.width, screen: screen)
 
-    // Peek: fully visible, flush against the session's screen edge (not global edge)
+    // Peek：完全可见。v2 起内缩一个线条条宽度，避免呼出窗盖住自己的灰线
+    // 以及邻窗线条——overlay 层级高于普通应用窗，贴死边缘时点窗口会误触
+    // 底下的 lineView，导致「点了 A、B 自己跑出来」（2026-09-17）。
+    let strip = EdgeDockOverlayWindow.overlayWidth
     let screenFrame = screen.frame
     let visibleFrame = screen.visibleFrame
     let peekX: CGFloat = (session.edge == "left")
-      ? screenFrame.minX                                    // window's left edge at screen left
-      : (screenFrame.maxX - session.savedFrame.width)       // window's right edge at screen right
+      ? screenFrame.minX + strip
+      : (screenFrame.maxX - session.savedFrame.width - strip)
     
     // Ensure Y position keeps window fully on screen
     // visibleFrame is in AppKit coords (Y up from bottom); axSavedPos is in CG/AX coords (Y down from primary top).
@@ -1938,6 +1946,7 @@ class EdgeDockCoordinator {
     }
     peekWindow(key: key)
     fnPeekedSessionID = key
+    Logger.info("fn+hover peek \(entry.appName) key=\(key)", module: "EdgeDock")
   }
 
   private func handleLineUnhover() {
@@ -1976,16 +1985,9 @@ class EdgeDockCoordinator {
     // v2：单击 = peek + 锁定（呼出后离开线条不自动缩回）
     Logger.info("Line clicked: peek+lock \(entry.appName) key=\(key)", module: "EdgeDock")
 
-    // 先收掉其它 fn 预览，避免两扇可见窗打架
-    if let prevFn = fnPeekedSessionID, prevFn != key,
-       let prev = sessions[prevFn], prev.isPeeking, !prev.isLocked {
-      unpeekWindow()
-    }
-    fnPeekedSessionID = nil
+    // 互斥呼出：先把其它已锁定/预览中的窗口收回，避免多窗同时弹出
+    redockOtherSessions(except: key)
 
-    // 先进锁定态再 peek（与 peekAndLockWindow 同时序）：
-    // 若先 peek 再 lockSession，lockSession 会 cancel 正在进行的 peek 动画，
-    // 窗口可能停在屏外起点。
     guard let session = sessions[key], session.isSnapped else { return }
     session.stopPeekLeaveTimer()
     session.isLocked = true
@@ -1993,16 +1995,24 @@ class EdgeDockCoordinator {
     if !lockOrder.contains(key) { lockOrder.append(key) }
     overlay(for: session.edge)?.setLineLocked(true, for: session.windowID)
     if peekedSessionID == key, session.isPeeking {
-      // fn 预览已在呼出态：只转锁定，不重播 peek 动画
       Logger.debug("Line click: already peeking, converted to locked \(session.appName)", module: "EdgeDock")
     } else {
-      if let other = peekedSessionID, other != key, let otherSession = sessions[other],
-         otherSession.isPeeking, !otherSession.isLocked {
-        unpeekWindow(hideBack: false)
-      }
       peekWindow(key: key)
       session.isPeeking = true
       peekedSessionID = key
+    }
+  }
+
+  /// 除 except 外，把所有已锁定或正在预览的会话收回边缘（互斥呼出）。
+  private func redockOtherSessions(except key: String) {
+    fnPeekedSessionID = nil
+    for otherKey in Array(lockedSessionIDs) where otherKey != key {
+      Logger.info("Exclusive peek: re-docking \(otherKey)", module: "EdgeDock")
+      unlockSession(sessionID: otherKey, hideBack: true)
+    }
+    if let peekKey = peekedSessionID, peekKey != key,
+       let peekSession = sessions[peekKey], peekSession.isPeeking, !peekSession.isLocked {
+      unpeekWindow(hideBack: true)
     }
   }
 

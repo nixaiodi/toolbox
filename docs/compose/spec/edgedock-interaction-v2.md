@@ -18,6 +18,7 @@ commits: d1bfd52..<head>
 - 旧 `showLineStrip` 在条带活跃时故意 deferred 新窗口（防重排）；v2 线条常驻后必须允许超集重建，否则新吸附窗不显示。
 - 点击锁定必须「先 isLocked 再 peek」（对齐 `peekAndLockWindow`）：若先 peek 再 lock，旧 `lockSession` 会 cancel 正在进行的 peek 动画，窗口停在屏外。
 - 基线 d1bfd52 已无 `docs/INTERACTIONS.md` / `CHANGELOG.md`，交互说明以本 spec 为源。
+- **误 peek（2026-09-17 用户实机）**：overlay 层级高于普通应用窗，呼出窗贴死屏幕边缘会盖住线条；用户点呼出窗近边缘处会打到 overlay 上的邻窗 lineView → 「点了 A、B 自己跑出来」。修复：peek 内缩 40px 让开线条条；单击/MC 呼出互斥（先收回其它锁定窗）；MC 期间也处理 flagsChanged 防 fn 粘住。
 
 ## [S1] Problem
 
