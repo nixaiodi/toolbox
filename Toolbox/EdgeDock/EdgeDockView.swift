@@ -61,8 +61,12 @@ class EdgeDockOverlayWindow: NSWindow {
 
   var onBarClicked: (() -> Void)?
   var onLineHover: ((DockedWindowEntry) -> Void)?
-  var onLineUnhover: (() -> Void)?
+  var onLineUnhover: ((DockedWindowEntry) -> Void)?
   var onLineClicked: ((DockedWindowEntry) -> Void)?
+  /// 命中判定回调：该线条对应的窗口当前处于呼出态（贴边覆盖本线条）时，
+  /// 点击应被忽略——overlay 层级高于应用窗，否则点窗口边缘会误触自己的
+  /// 灰线或邻窗线条（2026-09-17）。
+  var shouldIgnoreLineClick: ((DockedWindowEntry) -> Bool)?
 
   // Internal
   private let barLayer = CALayer()
@@ -487,6 +491,12 @@ class EdgeDockOverlayWindow: NSWindow {
     for lineView in lineViews {
       let lineLocal = lineView.convert(localPoint, from: cv)
       if lineView.bounds.contains(lineLocal) {
+        // 该线条对应的窗口正处于呼出态并覆盖本线条 → 忽略点击，
+        // 避免点窗口边缘误触灰线/邻线（2026-09-17）。
+        if shouldIgnoreLineClick?(lineView.entry) == true {
+          Logger.debug("Overlay: click ignored (window peeking over line) \(lineView.entry.appName)", module: "EdgeDockUI")
+          return
+        }
         Logger.debug("Overlay: line clicked app=\(lineView.entry.appName)", module: "EdgeDockUI")
         onLineClicked?(lineView.entry)
         return
@@ -546,8 +556,8 @@ class EdgeDockOverlayWindow: NSWindow {
       lineViews[new].setHovered(true)
       onLineHover?(lineViews[new].entry)
       Logger.debug("Hover → \(lineViews[new].entry.appName)", module: "EdgeDockUI")
-    } else if hoveredLineIndex != nil {
-      onLineUnhover?()
+    } else if hoveredLineIndex != nil, let old = hoveredLineIndex, old < lineViews.count {
+      onLineUnhover?(lineViews[old].entry)
       Logger.debug("Hover → none (unhover)", module: "EdgeDockUI")
     }
     hoveredLineIndex = index
