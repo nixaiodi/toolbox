@@ -13,22 +13,6 @@ import SwiftUI
 import AppKit
 import Combine
 
-/// 永不绘制按下高亮的菜单栏按钮 cell：Popover 打开期间锚点按钮保持"按下"状态，
-/// 模板图标被反色渲染，空心方框符号会糊成实心色块（⌘ 笔画被吞）。
-/// highlight(false) 时序取消在部分屏（1x 外接屏）会被 AppKit 重新按下，故从绘制层禁掉。
-/// （NSStatusBarButtonCell 在 SDK 中不可见，用公开的 NSButtonCell 子类替换 cell）
-private final class NoHighlightButtonCell: NSButtonCell {
-  override func highlight(_ flag: Bool, withFrame cellFrame: NSRect, in controlView: NSView) {
-    // 强制按非高亮状态绘制
-    super.highlight(false, withFrame: cellFrame, in: controlView)
-  }
-
-  override var isHighlighted: Bool {
-    get { false }
-    set {} // 忽略 AppKit 的按下状态
-  }
-}
-
 /// 菜单栏控制器（ViewModel 角色）
 class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDelegate {
 
@@ -90,12 +74,8 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
 
     if let button = statusItem.button {
-      // cell 必须先于 image 设置：NSButton.image 实际存储在 cell 上
-      let cell = NoHighlightButtonCell()
-      cell.isBordered = false
-      button.cell = cell
-      // 尺寸必须烘焙进 SymbolConfiguration：仅改 image.size 在按钮按下/高亮/tint 重绘时
-      // 会被 AppKit 按 SF Symbol 默认基线尺寸重新解析，图标弹回小尺寸（2026-09-16 用户实测）
+      // 只设模板图标 + 尺寸，颜色/失活/激活全部交给系统
+      // 尺寸烘焙进 SymbolConfiguration：只改 image.size 会在重绘时弹回基线
       button.image = makeMenuBarIcon()
       button.action = #selector(statusItemClicked)
       button.target = self
@@ -345,7 +325,7 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     return image
   }
 
-  /// 更新菜单栏图标外观（清理模式锁定时强调色 > 暂停时变灰）
+  /// 更新菜单栏图标外观：只在暂停/清理模式时着色，平时交给系统
   private func updateMenuBarAppearance() {
     guard let button = statusItem.button else { return }
     if settingsService.isCleaningModeActive {
@@ -353,8 +333,6 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     } else {
       button.contentTintColor = settingsService.isPaused ? .secondaryLabelColor : nil
     }
-    // 重绘可能重置符号尺寸，统一走同一构造入口兜底
-    button.image = makeMenuBarIcon()
   }
 
   @objc private func toggleAutoLaunch() {
