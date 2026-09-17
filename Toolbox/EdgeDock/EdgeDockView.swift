@@ -306,17 +306,26 @@ class EdgeDockOverlayWindow: NSWindow {
 
     guard let cv = self.contentView else { return }
     if currentMode == .lineStrip, stripView != nil, !lineViews.isEmpty {
-      if reconcileLineViews(with: entries) {
-        currentMode = .lineStrip
+      let existingIDs = Set(lineViews.map(\.entry.id))
+      let incomingIDs = Set(entries.map(\.id))
+      // v2：线条条是静止态。仅「只是移除」时原地删行；出现新窗口时必须重建，
+      // 否则新吸附的窗会一直不显示（旧逻辑在 strip 活跃时故意 deferred）。
+      if incomingIDs.isSubset(of: existingIDs) {
+        if reconcileLineViews(with: entries) {
+          currentMode = .lineStrip
+          ignoresMouseEvents = false
+          Logger.debug("showLineStrip: preserved \(lineViews.count) line positions", module: "EdgeDockUI")
+          return
+        }
         ignoresMouseEvents = false
-        Logger.debug("showLineStrip: preserved \(lineViews.count) line positions", module: "EdgeDockUI")
+        Logger.debug("showLineStrip: deferred refresh while strip is active", module: "EdgeDockUI")
         return
       }
-      // A newly docked window must not reshuffle an active strip. The next
-      // open rebuilds from sessions after this strip has collapsed.
-      ignoresMouseEvents = false
-      Logger.debug("showLineStrip: deferred refresh while strip is active", module: "EdgeDockUI")
-      return
+      // 有新条目：清掉旧 strip 后完整重建
+      cleanupHoverTracking()
+      for sv in cv.subviews { sv.removeFromSuperview() }
+      stripView = nil
+      lineViews.removeAll()
     } else {
       for sv in contentView?.subviews ?? [] { sv.removeFromSuperview() }
     }
