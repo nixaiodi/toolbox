@@ -409,6 +409,9 @@ class EdgeDockCoordinator {
     // NSEvent.mouseLocation 是 AppKit 坐标（左下角原点），转换为 CG 坐标（左上角原点）
     let cgLocation = CGWindowHelpers.flippedPointToCG(NSEvent.mouseLocation)
 
+    // 拉回检测：吸附窗口被外部（应用自身/系统）拉回屏内时立即收回，
+    // 不等用户悬停才发现（2026-09-17 日志：x=0.0 反复出现，悬停才 re-hide）。
+    verifyDockedSessionsHidden()
     switch event.type {
     case .leftMouseDown:
       handleMouseDown(cgLocation: cgLocation, modifiers: event.modifierFlags)
@@ -1926,6 +1929,18 @@ class EdgeDockCoordinator {
     peekWindow(key: key)
     fnPeekedSessionIDs.insert(key)
     Logger.info("fn+hover peek \(entry.appName) key=\(key)", module: "EdgeDock")
+  }
+
+  /// 全量拉回检测：检查所有吸附中（非呼出/非锁定）的会话是否被外部拉回屏内。
+  /// 由鼠标事件驱动（0.5s 节流），无常驻轮询。
+  private var lastHiddenVerifyTime: Date = .distantPast
+  private func verifyDockedSessionsHidden() {
+    let now = Date()
+    guard now.timeIntervalSince(lastHiddenVerifyTime) >= 0.5 else { return }
+    lastHiddenVerifyTime = now
+    for session in sessions.values where session.isSnapped && !session.isLocked && !session.isPeeking {
+      rehideIfUnexpectedlyVisible(session)
+    }
   }
 
   /// 吸附中（非呼出/非锁定）的窗口若整窗回到屏内，立即按吸附策略重新隐藏。

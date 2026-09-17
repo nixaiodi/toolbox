@@ -308,27 +308,19 @@ class EdgeDockOverlayWindow: NSWindow {
     if currentMode == .lineStrip, stripView != nil, !lineViews.isEmpty {
       let existingIDs = Set(lineViews.map(\.entry.id))
       let incomingIDs = Set(entries.map(\.id))
-      // v2：线条条是静止态。仅「只是移除」时原地删行；出现新窗口时必须重建，
-      // 否则新吸附的窗会一直不显示（旧逻辑在 strip 活跃时故意 deferred）。
-      if incomingIDs.isSubset(of: existingIDs) {
-        if reconcileLineViews(with: entries) {
-          currentMode = .lineStrip
-          ignoresMouseEvents = false
-          Logger.debug("showLineStrip: preserved \(lineViews.count) line positions", module: "EdgeDockUI")
-          return
-        }
+      // 集合未变：保持现状
+      if incomingIDs == existingIDs {
+        currentMode = .lineStrip
         ignoresMouseEvents = false
-        Logger.debug("showLineStrip: deferred refresh while strip is active", module: "EdgeDockUI")
         return
       }
-      // 有新条目：清掉旧 strip 后完整重建
-      cleanupHoverTracking()
-      for sv in cv.subviews { sv.removeFromSuperview() }
-      stripView = nil
-      lineViews.removeAll()
-    } else {
-      for sv in contentView?.subviews ?? [] { sv.removeFromSuperview() }
+      // v2：有增删都重建——移除中间窗口后剩余线条自动收紧补位
+      // （旧逻辑只原地删行，frame 保留导致条带中间留空洞，2026-09-17 李工反馈）
     }
+    cleanupHoverTracking()
+    for sv in contentView?.subviews ?? [] { sv.removeFromSuperview() }
+    stripView = nil
+    lineViews.removeAll()
 
     buildLineStrip(entries: entries, in: cv)
 
@@ -375,30 +367,6 @@ class EdgeDockOverlayWindow: NSWindow {
     barLayer.isHidden = true; dockLineLayer.isHidden = true
     stripView?.removeFromSuperview(); stripView = nil; lineViews.removeAll()
     orderOut(nil)
-  }
-
-  /// 当前条带可见时仅允许移除线条，余下线条的 frame 保持不变。
-  private func reconcileLineViews(with entries: [DockedWindowEntry]) -> Bool {
-    let existingByID = Dictionary(uniqueKeysWithValues: lineViews.map { ($0.entry.id, $0) })
-    let incomingByID = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
-    let existingIDs = Set(existingByID.keys)
-    let incomingIDs = Set(incomingByID.keys)
-
-    guard existingIDs.isSuperset(of: incomingIDs) else { return false }
-
-    let removedIDs = existingIDs.subtracting(incomingIDs)
-    guard !removedIDs.isEmpty else { return true }
-
-    ignoresMouseEvents = true
-    updateHoveredLine(index: nil)
-    for lineView in lineViews where removedIDs.contains(lineView.entry.id) {
-      lineView.removeFromSuperview()
-    }
-    lineViews.removeAll { removedIDs.contains($0.entry.id) }
-
-    rebuildHoverTracking()
-    DispatchQueue.main.async { [weak self] in self?.ignoresMouseEvents = false }
-    return true
   }
 
   private func rebuildHoverTracking() {
