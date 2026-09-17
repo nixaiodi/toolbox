@@ -654,6 +654,7 @@ class EdgeDockCoordinator {
       guard sessions[key]?.isLocked != true else { return }
       peekWindow(key: key)
       fnPeekedSessionID = key
+      Logger.info("fn-down peek (hover already on line) \(entry.appName) key=\(key)", module: "EdgeDock")
     } else if let key = fnPeekedSessionID {
       // 松开 fn：即使鼠标仍在线上也立即缩回（锁定呼出不在此列）
       fnPeekedSessionID = nil
@@ -1925,13 +1926,22 @@ class EdgeDockCoordinator {
 
   private func handleLineHover(entry: DockedWindowEntry) {
     currentHoveredEntry = entry
+    let key = "\(entry.pid)_\(entry.windowID)"
+
+    // 保险网：会话应处于隐藏态却整窗回到屏内（系统/应用自行拉回）→ 立即收回。
+    // 否则用户看到的就是「没做任何操作窗口自己出来了」（2026-09-17）。
+    if let session = sessions[key], session.isSnapped,
+       !session.isLocked, !session.isPeeking {
+      rehideIfUnexpectedlyVisible(session)
+    }
+
     // 锁定会话不做预览分层
     guard !entry.isLocked else { return }
 
-    // 无 fn：仅线条自身视觉反馈（由 LineView 完成），不 peek 窗口
-    guard isFnPressed else { return }
+    // 无 fn：仅线条自身视觉反馈（由 LineView 完成），不 peek 窗口。
+    // fn 用实时修饰键判定，不依赖粘住的 isFnPressed 状态。
+    guard NSEvent.modifierFlags.contains(.function) else { return }
 
-    let key = "\(entry.pid)_\(entry.windowID)"
     guard sessions[key]?.isLocked != true else { return }
 
     // Stop the PREVIOUS peeked session's leave timer (not the new entry's),
@@ -1947,6 +1957,28 @@ class EdgeDockCoordinator {
     peekWindow(key: key)
     fnPeekedSessionID = key
     Logger.info("fn+hover peek \(entry.appName) key=\(key)", module: "EdgeDock")
+  }
+
+  /// 吸附中（非呼出/非锁定）的窗口若整窗回到屏内，立即按吸附策略重新隐藏。
+  private func rehideIfUnexpectedlyVisible(_ session: EdgeDockSession) {
+    guard let screen = screenForSession(session),
+          let bounds = getCGWindowBounds(windowID: session.windowID) else { return }
+    let f = screen.frame
+    let screenBounds = CGRect(x: f.minX, y: f.minY, width: f.width, height: f.height)
+    let visible = bounds.intersection(screenBounds)
+    // visualHidden 只露 0~1px；露出超过 40px 视为被拉回
+    guard visible.width > 40, visible.height > 40 else { return }
+    Logger.warning(
+      "Docked window unexpectedly visible — re-hiding \(session.appName) WID=\(session.windowID) x=\(bounds.origin.x)",
+      module: "EdgeDock"
+    )
+    let axPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
+    hideWindow(
+      axElement: session.axElement, windowID: session.windowID,
+      edge: session.edge, windowWidth: session.savedFrame.width,
+      axY: axPos.y, screen: screen,
+      bundleID: session.bundleID, pid: session.pid
+    )
   }
 
   private func handleLineUnhover() {
