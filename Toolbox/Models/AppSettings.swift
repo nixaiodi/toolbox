@@ -15,16 +15,10 @@ enum AppSettings {
   static let autoLaunch = "autoLaunch"
   /// 暂停功能开关
   static let isPaused = "isPaused"
-  /// 窗口排列开关
-  static let enableWindowArrangement = "enableWindowArrangement"
-  /// 窗口排列停留时长（秒）
-  static let arrangementHoldDuration = "arrangementHoldDuration"
   /// 窗口吸附开关
   static let enableEdgeDock = "enableEdgeDock"
   /// 鼠标滚轮方向翻转开关
   static let enableScrollWheelFlip = "enableScrollWheelFlip"
-  /// 接管系统原生窗口整理开关（关闭后启动不改写系统设置，退出时还原）
-  static let manageNativeTiling = "manageNativeTiling"
 
   // MARK: - 剪切板（F1）
 

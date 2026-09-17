@@ -74,11 +74,9 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
 
     if let button = statusItem.button {
-      button.image = NSImage(
-        systemSymbolName: "command.square",
-        accessibilityDescription: "工具箱"
-      )
-      button.image?.size = NSSize(width: 18, height: 18)
+      // 只设模板图标 + 尺寸，颜色/失活/激活全部交给系统
+      // 尺寸烘焙进 SymbolConfiguration：只改 image.size 会在重绘时弹回基线
+      button.image = makeMenuBarIcon()
       button.action = #selector(statusItemClicked)
       button.target = self
       button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -310,14 +308,30 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     Logger.info(settingsService.isCleaningModeActive ? "Cleaning mode engaged via menu" : "Cleaning mode dismissed via menu", module: "MenuBar")
   }
 
-  /// 更新菜单栏图标外观（清理模式锁定时强调色 > 暂停时变灰）
+  /// 构造菜单栏图标：SF Symbol 画进固定 18×18 模板图。
+  /// 直接把 SymbolConfiguration 的 NSImage 挂到 button.image 会按符号内在尺寸
+  /// 把 squareLength button 从 22 撑到 27–29pt，外接屏 22pt 菜单栏会裁切——
+  /// 表现为「点副屏才被吞」（主屏 38pt 装得下）。归一化后 button 恒为 22×22。
+  private func makeMenuBarIcon() -> NSImage? {
+    let symbol = NSImage(systemSymbolName: "command.square", accessibilityDescription: "工具箱")?
+      .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 16, weight: .regular))
+    guard let symbol else { return nil }
+    let target = NSSize(width: 18, height: 18)
+    let image = NSImage(size: target, flipped: false) { rect in
+      symbol.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
+      return true
+    }
+    image.isTemplate = true
+    return image
+  }
+
+  /// 更新菜单栏图标外观：只在暂停/清理模式时着色，平时交给系统
   private func updateMenuBarAppearance() {
-    if let button = statusItem.button {
-      if settingsService.isCleaningModeActive {
-        button.contentTintColor = .controlAccentColor
-      } else {
-        button.contentTintColor = settingsService.isPaused ? .secondaryLabelColor : nil
-      }
+    guard let button = statusItem.button else { return }
+    if settingsService.isCleaningModeActive {
+      button.contentTintColor = .controlAccentColor
+    } else {
+      button.contentTintColor = settingsService.isPaused ? .secondaryLabelColor : nil
     }
   }
 

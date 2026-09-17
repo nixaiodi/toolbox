@@ -10,7 +10,7 @@ enum PopoverTab: Int, CaseIterable {
   case screenshot = 0
   case clipboard = 1
   case missionControl = 2
-  case windowArrangement = 3
+  case edgeDock = 3
   case cleaningMode = 4
 
   var title: String {
@@ -18,7 +18,7 @@ enum PopoverTab: Int, CaseIterable {
     case .screenshot: return "截图"
     case .clipboard: return "剪切板"
     case .missionControl: return "调度中心"
-    case .windowArrangement: return "窗口排列"
+    case .edgeDock: return "窗口吸附"
     case .cleaningMode: return "清理模式"
     }
   }
@@ -95,7 +95,6 @@ struct PopoverView: View {
         .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1))
       }
       welcomeRow(icon: "rectangle.lefthalf.inset.filled", title: "边缘吸附", detail: "窗口拖到屏幕左右边缘吸附隐藏，悬停预览、单击取回")
-      welcomeRow(icon: "rectangle.split.3x1", title: "顶部排列", detail: "拖标题栏到屏幕顶部，选择左半/全屏/右半")
       welcomeRow(icon: "macwindow.on.rectangle", title: "调度中心增强", detail: "调度中心里悬停缩略图可关闭/最小化窗口")
     }
     .padding(12)
@@ -188,8 +187,8 @@ struct PopoverView: View {
       switch selectedTab {
       case .missionControl:
         FeatureToggleView(settingsService: settingsService)
-      case .windowArrangement:
-        WindowArrangementView(settingsService: settingsService)
+      case .edgeDock:
+        EdgeDockSettingsView(settingsService: settingsService)
       case .clipboard:
         ClipboardSettingsView(settingsService: settingsService)
       case .cleaningMode:
