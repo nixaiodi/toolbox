@@ -33,10 +33,30 @@ struct EdgeDockSettingsView: View {
           )
         }
       }
+
+      guideCard
     }
   }
 
-  // MARK: - Glass Card
+  // MARK: - 使用说明
+
+  private var guideCard: some View {
+    glassCard {
+      VStack(alignment: .leading, spacing: 9) {
+        sectionLabel("使用说明")
+
+        guideRow(icon: "1", text: "拖窗口到屏幕左右边缘吸附，变为该窗专属彩色线条")
+        guideRow(icon: "2", text: "按住 fn 悬停线条即预览；松开 fn 或移开鼠标自动缩回")
+        guideRow(icon: "3", text: "单击线条呼出并锁定（线变灰）；再点灰线吸附回去")
+        guideRow(icon: "4", text: "双击灰线彻底解除；呼出后拖离边缘也彻底解除")
+        guideRow(icon: "5", text: "在 Dock / 调度中心点吸附应用，窗口自动呼出锁定")
+      }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 13)
+    }
+  }
+
+  // MARK: - Builders
 
   private func glassCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
     content()
@@ -49,8 +69,6 @@ struct EdgeDockSettingsView: View {
           )
       )
   }
-
-  // MARK: - Setting Row
 
   private func settingRow(icon: String, label: String, subtitle: String, isOn: Binding<Bool>) -> some View {
     HStack {
@@ -79,5 +97,32 @@ struct EdgeDockSettingsView: View {
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 12)
+  }
+
+  private func sectionLabel(_ text: String) -> some View {
+    Text(text)
+      .font(.system(size: 10, weight: .semibold))
+      .foregroundColor(.white)
+      .textCase(.uppercase)
+  }
+
+  private func guideRow(icon: String, text: String) -> some View {
+    HStack(alignment: .top, spacing: 8) {
+      Text(icon)
+        .font(.system(size: 9, weight: .semibold))
+        .foregroundColor(.white.opacity(0.7))
+        .frame(width: 15, height: 15)
+        .background(
+          Circle().fill(Color.white.opacity(0.12))
+        )
+        .padding(.top, 2)
+
+      Text(text)
+        .font(.system(size: 11))
+        .foregroundColor(.white.opacity(0.78))
+        .fixedSize(horizontal: false, vertical: true)
+
+      Spacer(minLength: 0)
+    }
   }
 }
