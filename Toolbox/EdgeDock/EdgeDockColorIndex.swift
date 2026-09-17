@@ -9,17 +9,26 @@
 // 且 updateOverlayForEdge 用 max(colorIndex) 决定 overlay 落在哪块屏，
 // 撞号会让这个选择变得不确定。
 //
-// 这里改为「最小未占用索引」：同一边缘内索引唯一，配色稳定可区分。
+// 2026-09-16 EdgeDock v2：一应用一色。同一 bundleID 的多个窗口共用同一
+// 索引；不同应用在同边缘内仍取最小未占用索引（应用级唯一 + 空位回收）。
 
 import Foundation
 
 enum EdgeDockColorIndex {
 
-  /// 在同一边缘已占用的索引集合中取最小未占用值（从 0 开始）。
-  /// - Parameter used: 同一边缘上仍然吸附着的会话所用索引。
-  static func next(used: Set<Int>) -> Int {
+  /// 为「同边缘、同一应用」分配配色索引。
+  /// - Parameters:
+  ///   - used: 同边缘上**其它应用**已占用的索引集合（不含同 bundle）。
+  ///   - existingIndexForBundle: 同边缘同 bundle 已有会话时的索引，命中则直接复用。
+  static func next(used: Set<Int>, existingIndexForBundle: Int?) -> Int {
+    if let existing = existingIndexForBundle { return existing }
     var index = 0
     while used.contains(index) { index += 1 }
     return index
+  }
+
+  /// 兼容入口：无同 bundle 会话时的最小空位分配（应用级唯一）。
+  static func next(used: Set<Int>) -> Int {
+    next(used: used, existingIndexForBundle: nil)
   }
 }

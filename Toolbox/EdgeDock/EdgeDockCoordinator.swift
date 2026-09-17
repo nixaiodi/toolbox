@@ -75,10 +75,10 @@ class EdgeDockCoordinator {
   private let dragIndicator = EdgeDockDragIndicator()
 
   // MARK: - Peek State
-  private var peekedSessionID: String?
+  /// 当前处于呼出态（peek 或锁定呼出）的会话集合（v2 支持多窗同时呼出）。
+  private var peekedSessionIDs: Set<String> = []
   private var peekAnimator = EdgeDockAnimator()
   private var restoreAnimators: [CGWindowID: EdgeDockAnimator] = [:]
-  private var peekColorBorder: EdgeDockPeekBorder?
   
   // MARK: - Lock State
   private var lockedSessionIDs: Set<String> = []
@@ -94,7 +94,6 @@ class EdgeDockCoordinator {
 
   // MARK: - Mutual Exclusion
   private var isMCActive = false
-  private var isArrangementActive = false
 
   // MARK: - Persistence
   private let persistenceKey = "com.toolbox.edgeDock.v2.sessions"
@@ -230,7 +229,6 @@ class EdgeDockCoordinator {
   // MARK: - Mutual Exclusion
 
   func setMCActive(_ active: Bool) { isMCActive = active; if active { resetDragState() } }
-  func setArrangementActive(_ active: Bool) { isArrangementActive = active }
 
   // MARK: - Suspend / Resume (合盖休眠)
 
@@ -356,16 +354,35 @@ class EdgeDockCoordinator {
     session.isLocked = true
     lockedSessionIDs.insert(key)
     if !lockOrder.contains(key) { lockOrder.append(key) }
-    stopAutoHideTimer()
+    fnPeekedSessionIDs.remove(key)
 
     peekWindow(key: key)
+    session.isPeeking = true
+    peekedSessionIDs.insert(key)
     updateOverlayForEdge(session.edge, animated: false)
     Logger.info("Peeked and locked docked window from MC: \(session.appName)", module: "EdgeDock")
   }
 
-  /// 悬停吸附窗口缩略图时脉冲对应边缘线条（供 AppDelegate 使用）
-  func pulseLine(for windowID: CGWindowID) {
+  /// 应用被激活（Dock 图标 / MC / ⌘Tab）时，呼出+锁定该应用所有未锁定的吸附窗口。
+  /// 递归防护：peekAndLockWindow 先置 isLocked 再 activate，本函数触发的
+  /// 激活通知到达时会话已全部锁定 → candidates 为空 → 自然 no-op。
+  func recallDockedWindows(forBundle bundleID: String) {
     assertOnMainThread()
+    let candidates = sessions.values.filter {
+      $0.bundleID == bundleID && $0.isSnapped && !$0.isLocked
+    }
+    guard !candidates.isEmpty else { return }
+    Logger.info(
+      "App activated with docked windows — recalling \(candidates.count) for \(bundleID)",
+      module: "EdgeDock"
+    )
+    for session in candidates {
+      peekAndLockWindow(windowID: session.windowID, pid: session.pid)
+    }
+  }
+
+  /// 悬停吸附窗口缩略图时脉冲对应边缘线条（供 AppDelegate 使用）
+  func pulseLine(for windowID: CGWindowID) {    assertOnMainThread()
     if let left = leftOverlay, left.currentMode == .lineStrip {
       left.pulseLine(for: windowID)
     }
@@ -377,6 +394,12 @@ class EdgeDockCoordinator {
   // MARK: - NSEvent Handling
 
   private func handleNSEvent(_ event: NSEvent) {
+    // fn 状态必须在 MC 期间也跟踪：若在这里 early-return，MC 期间松开 fn
+    // 会让 isFnPressed 粘在 true，之后扫过线条就会误 peek（2026-09-17 用户反馈
+    // 「点了企业微信，另一个窗口自己跑出来」）。
+    if event.type == .flagsChanged {
+      handleFlagsChanged(modifiers: event.modifierFlags)
+    }
     guard !isMCActive else { return }
     guard !settingsService.isPaused, settingsService.enableEdgeDock else {
       if isDragging { resetDragState() }
@@ -386,6 +409,9 @@ class EdgeDockCoordinator {
     // NSEvent.mouseLocation 是 AppKit 坐标（左下角原点），转换为 CG 坐标（左上角原点）
     let cgLocation = CGWindowHelpers.flippedPointToCG(NSEvent.mouseLocation)
 
+    // 拉回检测：吸附窗口被外部（应用自身/系统）拉回屏内时立即收回，
+    // 不等用户悬停才发现（2026-09-17 日志：x=0.0 反复出现，悬停才 re-hide）。
+    verifyDockedSessionsHidden()
     switch event.type {
     case .leftMouseDown:
       handleMouseDown(cgLocation: cgLocation, modifiers: event.modifierFlags)
@@ -397,8 +423,6 @@ class EdgeDockCoordinator {
       if !handleDockApplicationClick(cgLocation: cgLocation) {
         handleMouseUp(cgLocation: cgLocation)
       }
-    case .flagsChanged:
-      handleFlagsChanged(modifiers: event.modifierFlags)
     default:
       break
     }
@@ -628,71 +652,46 @@ class EdgeDockCoordinator {
     }
   }
   
-  // MARK: - Control+Option Hotkey
-  
-  // MARK: - Control+Option Hotkey (via NSEvent flagsChanged)
+  // MARK: - Function Key Gate (fn + hover = peek)
 
-  private var wasControlOptionPressed = false
+  /// fn 是否处于按下状态（用于 hover 分层与松开立即缩回）。
+  private var isFnPressed = false
+  /// 当前因 fn+hover 而 peek 的会话集合（不含点击/MC/Dock 锁定呼出）。
+  private var fnPeekedSessionIDs: Set<String> = []
 
   private func handleFlagsChanged(modifiers: NSEvent.ModifierFlags) {
-    let controlOptionPressed = modifiers.contains(.control) && modifiers.contains(.option)
-    
-    // Only trigger on the transition: not pressed → pressed
-    if controlOptionPressed && !wasControlOptionPressed {
-      wasControlOptionPressed = true
-      // Priority: peekedSessionID (hovering) > targetSessionID (clicked locked window)
-      if let sessionID = peekedSessionID ?? targetSessionID {
-        toggleLock(sessionID: sessionID)
+    let fnDown = modifiers.contains(.function)
+    guard fnDown != isFnPressed else { return }
+    isFnPressed = fnDown
+
+    if fnDown {
+      // fn 按下时若正停在未锁定线条上，立即 peek
+      guard let entry = hoveredLineEntry(), !entry.isLocked else { return }
+      let key = "\(entry.pid)_\(entry.windowID)"
+      guard sessions[key]?.isLocked != true else { return }
+      peekWindow(key: key)
+      fnPeekedSessionIDs.insert(key)
+      Logger.info("fn-down peek (hover already on line) \(entry.appName) key=\(key)", module: "EdgeDock")
+    } else if !fnPeekedSessionIDs.isEmpty {
+      // 松开 fn：所有 fn 预览中的窗口立即缩回（锁定呼出不在此列）
+      let keys = fnPeekedSessionIDs
+      fnPeekedSessionIDs.removeAll()
+      for key in keys {
+        if let session = sessions[key], session.isPeeking, !session.isLocked {
+          unpeekWindow(key: key)
+        }
       }
-    } else if !controlOptionPressed {
-      wasControlOptionPressed = false
     }
   }
-  
-  private func toggleLock(sessionID: String) {
-    guard let session = sessions[sessionID] else { return }
-    
-    if session.isLocked {
-      unlockSession(sessionID: sessionID)
-    } else {
-      lockSession(sessionID: sessionID)
-    }
-  }
-  
-  private func lockSession(sessionID: String) {
-    guard let session = sessions[sessionID], !session.isLocked else { return }
-    
-    // Cancel any in-flight peek animation — two competing timers would fight
-    // over the window position, leaving ~40px visible after unlock.
-    if peekedSessionID == sessionID {
-      peekAnimator.cancelAnimation()
-      peekColorBorder?.orderOut(nil); peekColorBorder = nil
-      session.stopPeekLeaveTimer()
-    }
-    
-    session.isLocked = true
-    lockedSessionIDs.insert(sessionID)
-    lockOrder.append(sessionID)
 
-    // Stop auto-hide timer for locked session
-    stopAutoHideTimer()
-    
-    // Update line strip to show locked state (gray bar + lock icon)
-    overlay(for: session.edge)?.setLineLocked(true, for: session.windowID)
+  /// overlay 当前悬停的线条 entry（由 View 在 hover 变化时回写）。
+  private var currentHoveredEntry: DockedWindowEntry?
+  private func hoveredLineEntry() -> DockedWindowEntry? { currentHoveredEntry }
 
-    // Ensure locked window is raised to front
-    NSRunningApplication(processIdentifier: session.pid)?.activate()
-    AXUIElementPerformAction(session.axElement, kAXRaiseAction as CFString)
-    
-    Logger.info("Session locked: \(session.appName)", module: "EdgeDock")
-  }
-  
   /// 解除锁定。
-  /// - Parameter hideBack: 是否把窗口先隐藏回边缘。
-  ///   仅 `toggleLock`（⌃⌥ 取消钉住）需要为 true；点击线条取回时调用方紧接着
-  ///   就会 `performUndock` → `restoreWindowToVisible` 写最终坐标，中间的
-  ///   隐藏是纯多余 AX 写入（对可见的镜像窗口还会触发可见区保护争抢），
-  ///   正是未锁定分支注释里明令跳过的步骤（2026-09-09 P1-1）。
+  /// - Parameter hideBack: 是否把窗口隐藏回边缘。
+  ///   v2 点击灰线再次吸附时传 true；若调用方紧接着要写最终坐标（彻底 undock），
+  ///   可传 false 跳过中间隐藏（避免镜像窗口可见区保护争抢，P1-1）。
   private func unlockSession(sessionID: String, hideBack: Bool = true) {
     guard let session = sessions[sessionID], session.isLocked else { return }
 
@@ -701,14 +700,15 @@ class EdgeDockCoordinator {
     lockedSessionIDs.remove(sessionID)
     lockOrder.removeAll { $0 == sessionID }
     if targetSessionID == sessionID { targetSessionID = nil }
+    fnPeekedSessionIDs.remove(sessionID)
 
     // Stop any in-flight peek leave timer so it doesn't interfere
     session.stopPeekLeaveTimer()
-    
-    // Clear peekedSessionID BEFORE hiding, so overlay rebuild
+
+    // Clear peeked set BEFORE hiding, so overlay rebuild
     // won't trigger handleLineHover → peekWindow to re-peek this window.
-    if peekedSessionID == sessionID { peekedSessionID = nil }
-    
+    peekedSessionIDs.remove(sessionID)
+
     // Restore line strip color before hiding (rebuild from colored state)
     overlay(for: session.edge)?.setLineLocked(false, for: session.windowID)
 
@@ -725,19 +725,13 @@ class EdgeDockCoordinator {
         Logger.warning("unlockSession: 无可用屏幕，跳过隐藏回边缘", module: "EdgeDock")
       }
     }
-    
+
     // Defer overlay rebuild to avoid showLineStrip() triggering mouseEntered
     // which would re-peek the window via handleLineHover → peekWindow.
     DispatchQueue.main.async { [weak self] in
-      guard let self = self else { return }
-      self.updateOverlayForEdge(session.edge, animated: false)
-      
-      // Start auto-hide timer if no other sessions are locked
-      if self.lockedSessionIDs.isEmpty {
-        self.startAutoHideTimer()
-      }
+      self?.updateOverlayForEdge(session.edge, animated: false)
     }
-    
+
     Logger.info("Session unlocked: \(session.appName)", module: "EdgeDock")
   }
   
@@ -802,7 +796,7 @@ class EdgeDockCoordinator {
         session.isLocked = false
         lockedSessionIDs.remove(key)
         lockOrder.removeAll { $0 == key }
-        if peekedSessionID == key { peekedSessionID = nil }
+        if peekedSessionIDs.contains(key) { peekedSessionIDs.remove(key) }
         if targetSessionID == key { targetSessionID = nil }
         session.isPeeking = false
         cancelPeekAnimation()
@@ -1403,7 +1397,7 @@ class EdgeDockCoordinator {
     guard !defaults.bool(forKey: AppSettings.hasShownDockTutorial) else { return }
     defaults.set(true, forKey: AppSettings.hasShownDockTutorial)
     ToastHUD.show(
-      "悬停线条=预览 · 单击=取回\n⌃⌥=钉住 · 拖离边缘=解除",
+      "按住 fn 悬停=预览 · 单击=呼出锁定\n再点灰线=吸附回去 · 拖离边缘=解除",
       duration: 6,
       on: screen
     )
@@ -1431,9 +1425,15 @@ class EdgeDockCoordinator {
     }
 
     let edgeSessions = sessions.values.filter { $0.edge == edge && $0.isSnapped }
-    // P1-9：取"最小未占用索引"而不是"现有会话个数"——后者在解除吸附中间
-    // 一个会话后会撞号（同边缘两条线同色）。
-    let colorIndex = EdgeDockColorIndex.next(used: Set(edgeSessions.map(\.colorIndex)))
+    // v2 一应用一色：同 bundle 复用已有索引；不同应用取最小未占用空位。
+    let existingForBundle = edgeSessions.first(where: { $0.bundleID == identified.bundleID })?.colorIndex
+    let usedByOtherApps = Set(
+      edgeSessions.filter { $0.bundleID != identified.bundleID }.map(\.colorIndex)
+    )
+    let colorIndex = EdgeDockColorIndex.next(
+      used: usedByOtherApps,
+      existingIndexForBundle: existingForBundle
+    )
 
     let session = EdgeDockSession(
       pid: identified.pid, windowID: identified.windowID,
@@ -1454,7 +1454,7 @@ class EdgeDockCoordinator {
     session.snap()
     savePersistence()
 
-    // Show overlay with dock animation (this is the frosted bar)
+    // v2：吸附成功后直接刷新线条条（每窗独立彩线，无磨砂条）
     Logger.info("performDock: calling updateOverlayForEdge(\(edge))", module: "EdgeDock")
     updateOverlayForEdge(edge)
 
@@ -1478,13 +1478,14 @@ class EdgeDockCoordinator {
     // 确保窗口可见（锁定窗口本应可见；此处幂等，防御异常状态）
     showWindow(axElement: session.axElement, windowID: session.windowID)
 
-    // 清理锁定 + peek 状态（含 peekedSessionID，避免状态泄漏）
+    // 清理锁定 + peek 状态（含 peeked 集合，避免状态泄漏）
     session.isLocked = false
     session.isPeeking = false
     lockedSessionIDs.remove(key)
     lockOrder.removeAll { $0 == key }
     if targetSessionID == key { targetSessionID = nil }
-    if peekedSessionID == key { peekedSessionID = nil }
+    peekedSessionIDs.remove(key)
+    fnPeekedSessionIDs.remove(key)
 
     // 取消进行中的动画与隐藏 settle，避免旧回调把窗口拉回屏外
     cancelPeekAnimation()
@@ -1519,9 +1520,7 @@ class EdgeDockCoordinator {
     // If the window is currently peeking, hide it back to docked position first
     if session.isPeeking {
       session.isPeeking = false
-      if peekedSessionID == key {
-        peekedSessionID = nil
-      }
+      peekedSessionIDs.remove(key)
       cancelPeekAnimation()
 
       // Hide back to docked position (alpha=0.01 + visualHidden)
@@ -1741,31 +1740,12 @@ class EdgeDockCoordinator {
     // 早已写明这是必须设防的场景，此前只有 restore/拖拽解锁接线，peek 漏了。
     cancelHideSettle(windowID: session.windowID)
 
-    // Instantly hide any previously peeked window (no animation — must not coexist)
-    // But skip if the previous session is locked — keep it visible
-    if let prevKey = peekedSessionID, prevKey != key,
-       let prevSession = sessions[prevKey], prevSession.isPeeking, !prevSession.isLocked {
-      prevSession.isPeeking = false
-      if let prevScreen = screenForSession(prevSession) {
-        let prevAxY = nsscreenToAXPosition(prevSession.savedFrame.origin, windowSize: prevSession.savedFrame.size).y
-        hideWindow(axElement: prevSession.axElement, windowID: prevSession.windowID,
-                   edge: prevSession.edge, windowWidth: prevSession.savedFrame.width,
-                   axY: prevAxY, screen: prevScreen, bundleID: prevSession.bundleID, pid: prevSession.pid)
-      }
-      Logger.debug("Instant hide previous peek: \(prevSession.appName)", module: "EdgeDock")
-    }
-
-    // Only cancel animation if previous session is not locked
-    // (locked sessions should keep their overlay and border)
-    if let prevKey = peekedSessionID, let prevSession = sessions[prevKey], prevSession.isLocked {
-      // Just invalidate the timer, don't destroy overlay/border
-      peekAnimator.cancelAnimation()
-    } else {
-      cancelPeekAnimation()
-    }
+    // v2 支持多窗同时呼出：不再隐藏其它已 peek 的窗口。
+    // 只取消自己的动画状态，避免与正在进行的动画打架。
+    peekAnimator.cancelAnimation()
 
     session.isPeeking = true
-    peekedSessionID = key
+    peekedSessionIDs.insert(key)
 
     showWindow(axElement: session.axElement, windowID: session.windowID)
     setAXSize(session.axElement, size: session.savedFrame.size)
@@ -1773,13 +1753,13 @@ class EdgeDockCoordinator {
     let axSavedPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
     let startX = slideStartX(edge: session.edge, windowWidth: session.savedFrame.width, screen: screen)
 
-    // Peek: fully visible, flush against the session's screen edge (not global edge)
+    // Peek：贴死屏幕边缘（李工 2026-09-17 要求恢复原距离）。
     let screenFrame = screen.frame
     let visibleFrame = screen.visibleFrame
     let peekX: CGFloat = (session.edge == "left")
-      ? screenFrame.minX                                    // window's left edge at screen left
-      : (screenFrame.maxX - session.savedFrame.width)       // window's right edge at screen right
-    
+      ? screenFrame.minX
+      : (screenFrame.maxX - session.savedFrame.width)
+
     // Ensure Y position keeps window fully on screen
     // visibleFrame is in AppKit coords (Y up from bottom); axSavedPos is in CG/AX coords (Y down from primary top).
     // Convert visibleFrame bounds to CG/AX coords before clamping.
@@ -1809,24 +1789,21 @@ class EdgeDockCoordinator {
     NSRunningApplication(processIdentifier: session.pid)?.activate()
     AXUIElementPerformAction(session.axElement, kAXRaiseAction as CFString)
 
-    showPeekColorBorder(session: session, peekX: peekX, peekY: peekY, screen: screen)
-    
-    // Don't show overlay on peek — only show on Control+Option
     // Store the peek frame for later use when lock is toggled
     let peekNSY = primaryH - peekY - session.savedFrame.height
     session.lastPeekFrame = NSRect(x: peekX, y: peekNSY, width: session.savedFrame.width, height: session.savedFrame.height)
-    
+
     Logger.debug("Peek: \(session.appName) x: \(startX) → \(peekX) screen=\(screen.localizedName)", module: "EdgeDock")
   }
 
-  private func unpeekWindow(hideBack: Bool = true) {
+  private func unpeekWindow(key targetKey: String, hideBack: Bool = true) {
     assertOnMainThread()
-    guard let key = peekedSessionID, let session = sessions[key] else { return }
+    guard let session = sessions[targetKey] else { return }
 
     // Don't unpeek if session is locked
     guard !session.isLocked else { return }
 
-    cancelPeekAnimation()
+    peekAnimator.cancelAnimation()
     session.isPeeking = false
 
     let screen = screenForSession(session)
@@ -1840,28 +1817,13 @@ class EdgeDockCoordinator {
       Logger.warning("unpeekWindow: 无可用屏幕，跳过隐藏回边缘", module: "EdgeDock")
     }
 
-    peekedSessionID = nil
+    peekedSessionIDs.remove(targetKey)
 
     Logger.debug("Unpeek: \(session.appName) → hideBack=\(hideBack) edge=\(session.edge) screen=\(screen?.localizedName ?? "nil")", module: "EdgeDock")
   }
 
   private func cancelPeekAnimation() {
     peekAnimator.cancelAnimation()
-    peekColorBorder?.orderOut(nil); peekColorBorder = nil
-  }
-
-  private func showPeekColorBorder(session: EdgeDockSession, peekX: CGFloat, peekY: CGFloat, screen: NSScreen) {
-    peekColorBorder?.orderOut(nil)
-    let color = EdgeDockColors.nsColor(at: session.colorIndex)
-    let bw: CGFloat = 3
-    let primaryH = NSScreen.screens.first?.frame.height ?? 1080
-    let nsY = primaryH - peekY - session.savedFrame.height
-
-    let borderFrame: NSRect = (session.edge == "left")
-      ? NSRect(x: peekX - bw, y: nsY, width: bw, height: session.savedFrame.height)
-      : NSRect(x: peekX + session.savedFrame.width, y: nsY, width: bw, height: session.savedFrame.height)
-
-    peekColorBorder = EdgeDockPeekBorder(frame: borderFrame, color: color)
   }
 
   // MARK: - Overlay Management
@@ -1872,9 +1834,8 @@ class EdgeDockCoordinator {
 
   /// 更新指定边缘的 overlay。
   ///
-  /// - Parameter animated: 是否播放 dock 完成动画（白色线条 → 黑色磨砂条）。
-  ///   仅 performDock（新窗口吸附）时应为 true；解除/迁移/恢复等场景传 false，
-  ///   避免用户拖走窗口时磨砂条动画凭空重播。
+  /// v2：线条条是唯一静止态。吸附/解锁/恢复等场景都直接刷新 lineStrip，
+  /// 不再播放「彩线→磨砂条」变形，也不再 2s 收拢。
   func updateOverlayForEdge(_ edge: String, animated: Bool = true) {
     assertOnMainThread()
     guard let ov = overlay(for: edge) else { return }
@@ -1884,7 +1845,6 @@ class EdgeDockCoordinator {
 
     if edgeSessions.isEmpty {
       ov.hideOverlay()
-      stopAutoHideTimer()
       return
     }
 
@@ -1899,7 +1859,6 @@ class EdgeDockCoordinator {
         ?? NSScreen.screens.first else {
       Logger.warning("updateOverlayForEdge: 无可用屏幕，隐藏 overlay", module: "EdgeDock")
       ov.hideOverlay()
-      stopAutoHideTimer()
       return
     }
 
@@ -1915,26 +1874,10 @@ class EdgeDockCoordinator {
                         colorIndex: s.colorIndex, isLocked: s.isLocked)
     }
 
-    switch ov.currentMode {
-    case .hidden, .bar:
-      if animated {
-        ov.showDockAnimation(entries: entries, edge: edge, screen: screen)
-      } else if ov.currentMode == .hidden {
-        // 静默路径：不重播 dock 完成动画；hidden 时直接显示 bar 保证可见。
-        ov.showBar(edge: edge)
-      }
-      // currentMode == .bar 且非动画：bar 是聚合指示条，无需按窗口数重建，保持现状。
-    case .lineStrip:
-      ov.showLineStrip(entries: entries, edge: edge, screen: screen)
-    }
-
-    // bar 模式由 BarClickWindow 处理视觉，overlay 保持隐藏不拦截事件
-    if ov.currentMode == .lineStrip {
-      ov.orderFrontRegardless()
-    }
+    ov.showLineStrip(entries: entries, edge: edge, screen: screen)
+    ov.orderFrontRegardless()
     ensureOtherOverlayVisible(currentEdge: edge)
-    startAutoHideTimer()
-    Logger.debug("updateOverlayForEdge: overlay shown, mode=\(ov.currentMode)", module: "EdgeDock")
+    Logger.debug("updateOverlayForEdge: line strip shown", module: "EdgeDock")
   }
 
   private func ensureOtherOverlayVisible(currentEdge: String) {
@@ -1949,104 +1892,158 @@ class EdgeDockCoordinator {
     rightOverlay?.onBarClicked = { [weak self] in self?.handleBarClicked(edge: "right") }
     leftOverlay?.onLineHover = { [weak self] e in self?.handleLineHover(entry: e) }
     rightOverlay?.onLineHover = { [weak self] e in self?.handleLineHover(entry: e) }
-    leftOverlay?.onLineUnhover = { [weak self] in self?.handleLineUnhover() }
-    rightOverlay?.onLineUnhover = { [weak self] in self?.handleLineUnhover() }
+    leftOverlay?.onLineUnhover = { [weak self] e in self?.handleLineUnhover(entry: e) }
+    rightOverlay?.onLineUnhover = { [weak self] e in self?.handleLineUnhover(entry: e) }
     leftOverlay?.onLineClicked = { [weak self] e in self?.handleLineClicked(entry: e) }
     rightOverlay?.onLineClicked = { [weak self] e in self?.handleLineClicked(entry: e) }
   }
 
   private func handleBarClicked(edge: String) {
-    guard let ov = overlay(for: edge) else { return }
-    let edgeSessions = sessions.values.filter { $0.edge == edge && $0.isSnapped }
-    guard !edgeSessions.isEmpty else { return }
-
-    // Include all sessions — locked ones will be displayed differently
-    let entries = edgeSessions.map { s in
-      DockedWindowEntry(pid: s.pid, windowID: s.windowID, axElement: s.axElement,
-                        bundleID: s.bundleID, appName: s.appName, windowTitle: s.windowTitle,
-                        savedFrame: s.savedFrame, preDockFrame: s.preDockFrame,
-                        edge: s.edge, screenID: s.screenID,
-                        colorIndex: s.colorIndex, isLocked: s.isLocked)
-    }
-
-    Logger.info("Bar clicked: \(edge) edge, \(entries.count) entries", module: "EdgeDock")
-    ov.hideBar()
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
-      guard let self = self, let screen = ov.associatedScreen else { return }
-      ov.showLineStrip(entries: entries, edge: edge, screen: screen)
-      self.startAutoHideTimer()
-    }
+    // v2 已退役磨砂条；保留空实现避免历史接线误触发。
+    Logger.debug("handleBarClicked ignored (bar mode retired)", module: "EdgeDock")
   }
 
   private func handleLineHover(entry: DockedWindowEntry) {
-    // Skip locked sessions — don't trigger peek
-    guard !entry.isLocked else { return }
-    
-    stopAutoHideTimer()
+    currentHoveredEntry = entry
     let key = "\(entry.pid)_\(entry.windowID)"
-    // Stop the PREVIOUS peeked session's leave timer (not the new entry's),
-    // because handleLineUnhover started the timer on the old session
-    if let prevKey = peekedSessionID, prevKey != key {
-      sessions[prevKey]?.stopPeekLeaveTimer()
-      
-      // If previous session is locked, ensure new peek appears above it
-      if let prevSession = sessions[prevKey], prevSession.isLocked {
-        // The new peek will automatically be on top due to window ordering
-        Logger.debug("Peeking over locked session: \(prevSession.appName)", module: "EdgeDock")
-      }
+
+    // 保险网：会话应处于隐藏态却整窗回到屏内（系统/应用自行拉回）→ 立即收回。
+    // 否则用户看到的就是「没做任何操作窗口自己出来了」（2026-09-17）。
+    if let session = sessions[key], session.isSnapped,
+       !session.isLocked, !session.isPeeking {
+      rehideIfUnexpectedlyVisible(session)
     }
+
+    // 锁定会话不做预览分层
+    guard !entry.isLocked else { return }
+
+    // 无 fn：仅线条自身视觉反馈（由 LineView 完成），不 peek 窗口。
+    // fn 用实时修饰键判定，不依赖粘住的 isFnPressed 状态。
+    guard NSEvent.modifierFlags.contains(.function) else { return }
+
+    guard sessions[key]?.isLocked != true else { return }
+
+    // v2 多窗呼出：已在呼出态则不重复动画
+    guard sessions[key]?.isPeeking != true else { return }
+
     peekWindow(key: key)
+    fnPeekedSessionIDs.insert(key)
+    Logger.info("fn+hover peek \(entry.appName) key=\(key)", module: "EdgeDock")
   }
 
-  private func handleLineUnhover() {
-    guard let key = peekedSessionID, let session = sessions[key] else { return }
+  /// 全量拉回检测：检查所有吸附中（非呼出/非锁定）的会话是否被外部拉回屏内。
+  /// 由鼠标事件驱动（0.5s 节流），无常驻轮询。
+  private var lastHiddenVerifyTime: Date = .distantPast
+  private func verifyDockedSessionsHidden() {
+    let now = Date()
+    guard now.timeIntervalSince(lastHiddenVerifyTime) >= 0.5 else { return }
+    lastHiddenVerifyTime = now
+    for session in sessions.values where session.isSnapped && !session.isLocked && !session.isPeeking {
+      rehideIfUnexpectedlyVisible(session)
+    }
+  }
+
+  /// 吸附中（非呼出/非锁定）的窗口若整窗回到屏内，立即按吸附策略重新隐藏。
+  private func rehideIfUnexpectedlyVisible(_ session: EdgeDockSession) {
+    guard let screen = screenForSession(session),
+          let bounds = getCGWindowBounds(windowID: session.windowID) else { return }
+    let f = screen.frame
+    let screenBounds = CGRect(x: f.minX, y: f.minY, width: f.width, height: f.height)
+    let visible = bounds.intersection(screenBounds)
+    // visualHidden 只露 0~1px；露出超过 40px 视为被拉回
+    guard visible.width > 40, visible.height > 40 else { return }
+    Logger.warning(
+      "Docked window unexpectedly visible — re-hiding \(session.appName) WID=\(session.windowID) x=\(bounds.origin.x)",
+      module: "EdgeDock"
+    )
+    let axPos = nsscreenToAXPosition(session.savedFrame.origin, windowSize: session.savedFrame.size)
+    hideWindow(
+      axElement: session.axElement, windowID: session.windowID,
+      edge: session.edge, windowWidth: session.savedFrame.width,
+      axY: axPos.y, screen: screen,
+      bundleID: session.bundleID, pid: session.pid
+    )
+  }
+
+  private func handleLineUnhover(entry: DockedWindowEntry) {
+    if currentHoveredEntry?.id == entry.id { currentHoveredEntry = nil }
+    let key = "\(entry.pid)_\(entry.windowID)"
+    // fn peek：离开该线条后按既有 0.18s 宽限缩回这一个；锁定呼出与其它窗不缩回
+    guard fnPeekedSessionIDs.contains(key),
+          let session = sessions[key],
+          !session.isLocked else { return }
     session.startPeekLeaveTimer { [weak self] in
-      self?.unpeekWindow()
-      // Only start auto-hide timer when mouse has left the overlay entirely
-      let mouseLoc = NSEvent.mouseLocation
-      let stillOverLeft = self?.leftOverlay?.frame.contains(mouseLoc) ?? false
-      let stillOverRight = self?.rightOverlay?.frame.contains(mouseLoc) ?? false
-      if !stillOverLeft && !stillOverRight {
-        self?.startAutoHideTimer()
+      guard let self = self else { return }
+      // 宽限期内 fn 仍按着且仍停在同一线条上 → 不缩回
+      if self.isFnPressed, let hovered = self.currentHoveredEntry,
+         "\(hovered.pid)_\(hovered.windowID)" == key {
+        return
+      }
+      self.fnPeekedSessionIDs.remove(key)
+      if let s = self.sessions[key], s.isPeeking, !s.isLocked {
+        self.unpeekWindow(key: key)
       }
     }
   }
+
+  /// 灰线双击判定的待决任务与上次点击时间。
+  private var pendingRedockWork: [String: DispatchWorkItem] = [:]
+  private var lastGrayClick: [String: Date] = [:]
 
   private func handleLineClicked(entry: DockedWindowEntry) {
     let key = "\(entry.pid)_\(entry.windowID)"
-    
-    if entry.isLocked {
-      Logger.info("Line clicked (locked): unlocking and undocking \(entry.appName)", module: "EdgeDock")
-      // 与未锁定分支同样跳过"先隐藏回边缘"：performUndock 马上会写最终坐标（P1-1）
-      unlockSession(sessionID: key, hideBack: false)
-      performUndock(key: key)
-    } else {
-      Logger.info("Line clicked: \(entry.appName) key=\(key)", module: "EdgeDock")
-      // 解除吸附时跳过「先隐藏回边缘」的中间步骤：restore 阶段马上会写最终
-      // 坐标，中间隐藏是纯多余的 AX 写入，且对可见状态的镜像窗口会触发
-      // 可见区保护争抢（每次调用阻塞 1~2 秒）。
-      if peekedSessionID == key {
-        unpeekWindow(hideBack: false)
-      } else {
-        unpeekWindow()  // 其他会话处于 peek 时保持原有隐藏回退行为
+
+    if entry.isLocked || sessions[key]?.isLocked == true {
+      // 双击灰线 = 彻底解除吸附（解锁 + restore）；单击 = 再次吸附。
+      // 单击需延迟判定，避免双击的第一击先把窗口缩回去。
+      let now = Date()
+      if let last = lastGrayClick[key], now.timeIntervalSince(last) < 0.3 {
+        pendingRedockWork[key]?.cancel()
+        pendingRedockWork[key] = nil
+        lastGrayClick[key] = nil
+        Logger.info("Line double-clicked (locked): undocking \(entry.appName)", module: "EdgeDock")
+        fnPeekedSessionIDs.remove(key)
+        peekedSessionIDs.remove(key)
+        unlockSession(sessionID: key, hideBack: false)
+        performUndock(key: key)
+        return
       }
-      performUndock(key: key)
+      lastGrayClick[key] = now
+      Logger.info("Line clicked (locked): re-docking \(entry.appName) (awaiting double-click)", module: "EdgeDock")
+      let work = DispatchWorkItem { [weak self] in
+        guard let self = self else { return }
+        self.pendingRedockWork[key] = nil
+        self.lastGrayClick[key] = nil
+        self.unlockSession(sessionID: key, hideBack: true)
+      }
+      pendingRedockWork[key] = work
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+      return
+    }
+
+    // v2：单击 = peek + 锁定（呼出后离开线条不自动缩回）；支持多窗同时呼出
+    Logger.info("Line clicked: peek+lock \(entry.appName) key=\(key)", module: "EdgeDock")
+
+    guard let session = sessions[key], session.isSnapped else { return }
+    session.stopPeekLeaveTimer()
+    session.isLocked = true
+    lockedSessionIDs.insert(key)
+    if !lockOrder.contains(key) { lockOrder.append(key) }
+    overlay(for: session.edge)?.setLineLocked(true, for: session.windowID)
+    if peekedSessionIDs.contains(key), session.isPeeking {
+      Logger.debug("Line click: already peeking, converted to locked \(session.appName)", module: "EdgeDock")
+    } else {
+      peekWindow(key: key)
+      session.isPeeking = true
+      peekedSessionIDs.insert(key)
     }
   }
 
-  // MARK: - Auto-Hide Timer (2s)
+  // MARK: - Auto-Hide Timer (retired in v2 — line strip is the resting state)
 
-  private func startAutoHideTimer() {
-    stopAutoHideTimer()
-    autoHideTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: false) { [weak self] _ in
-      self?.collapseAllOverlays()
-    }
-  }
+  private func startAutoHideTimer() {}
   private func stopAutoHideTimer() { autoHideTimer?.invalidate(); autoHideTimer = nil }
-  private func collapseAllOverlays() {
-    if leftOverlay?.currentMode == .lineStrip { leftOverlay?.collapseToBar() }
-    if rightOverlay?.currentMode == .lineStrip { rightOverlay?.collapseToBar() }
-  }
+  private func collapseAllOverlays() {}
 
   // MARK: - Smooth Easing Animation
 

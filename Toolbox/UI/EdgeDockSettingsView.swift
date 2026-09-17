@@ -1,39 +1,17 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
-// WindowArrangementView.swift
-// 工具箱 窗口排列与吸附设置视图
+// EdgeDockSettingsView.swift
+// 工具箱 窗口吸附设置视图
 
 import SwiftUI
 
-/// 窗口排列与吸附设置视图
-struct WindowArrangementView: View {
+/// 窗口吸附设置视图（原「窗口排列」tab；排列功能已由 macOS 系统分屏承接）
+struct EdgeDockSettingsView: View {
 
   @ObservedObject var settingsService: SettingsService
 
   var body: some View {
     VStack(spacing: 12) {
-      glassCard {
-        VStack(spacing: 0) {
-          HStack {
-            Text("窗口排列")
-              .font(.system(size: 10, weight: .semibold))
-              .foregroundColor(.white)
-              .textCase(.uppercase)
-            Spacer()
-          }
-          .padding(.horizontal, 16)
-          .padding(.top, 12)
-          .padding(.bottom, 8)
-
-          settingRow(
-            icon: "rectangle.split.2x1",
-            label: "启用窗口排列",
-            subtitle: "拖拽窗口到屏幕顶部排列",
-            isOn: $settingsService.enableWindowArrangement
-          )
-        }
-      }
-
       glassCard {
         VStack(spacing: 0) {
           HStack {
@@ -52,28 +30,6 @@ struct WindowArrangementView: View {
             label: "启用窗口吸附",
             subtitle: "拖拽窗口到屏幕边缘吸附",
             isOn: $settingsService.enableEdgeDock
-          )
-        }
-      }
-
-      glassCard {
-        VStack(spacing: 0) {
-          HStack {
-            Text("系统整合")
-              .font(.system(size: 10, weight: .semibold))
-              .foregroundColor(.white)
-              .textCase(.uppercase)
-            Spacer()
-          }
-          .padding(.horizontal, 16)
-          .padding(.top, 12)
-          .padding(.bottom, 8)
-
-          settingRow(
-            icon: "square.split.2x2",
-            label: "接管系统原生分屏",
-            subtitle: "关闭原生分屏防冲突；退出时自动还原",
-            isOn: $settingsService.manageNativeTiling
           )
         }
       }

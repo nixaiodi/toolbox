@@ -61,7 +61,7 @@ class EdgeDockOverlayWindow: NSWindow {
 
   var onBarClicked: (() -> Void)?
   var onLineHover: ((DockedWindowEntry) -> Void)?
-  var onLineUnhover: (() -> Void)?
+  var onLineUnhover: ((DockedWindowEntry) -> Void)?
   var onLineClicked: ((DockedWindowEntry) -> Void)?
 
   // Internal
@@ -306,20 +306,21 @@ class EdgeDockOverlayWindow: NSWindow {
 
     guard let cv = self.contentView else { return }
     if currentMode == .lineStrip, stripView != nil, !lineViews.isEmpty {
-      if reconcileLineViews(with: entries) {
+      let existingIDs = Set(lineViews.map(\.entry.id))
+      let incomingIDs = Set(entries.map(\.id))
+      // 集合未变：保持现状
+      if incomingIDs == existingIDs {
         currentMode = .lineStrip
         ignoresMouseEvents = false
-        Logger.debug("showLineStrip: preserved \(lineViews.count) line positions", module: "EdgeDockUI")
         return
       }
-      // A newly docked window must not reshuffle an active strip. The next
-      // open rebuilds from sessions after this strip has collapsed.
-      ignoresMouseEvents = false
-      Logger.debug("showLineStrip: deferred refresh while strip is active", module: "EdgeDockUI")
-      return
-    } else {
-      for sv in contentView?.subviews ?? [] { sv.removeFromSuperview() }
+      // v2：有增删都重建——移除中间窗口后剩余线条自动收紧补位
+      // （旧逻辑只原地删行，frame 保留导致条带中间留空洞，2026-09-17 李工反馈）
     }
+    cleanupHoverTracking()
+    for sv in contentView?.subviews ?? [] { sv.removeFromSuperview() }
+    stripView = nil
+    lineViews.removeAll()
 
     buildLineStrip(entries: entries, in: cv)
 
@@ -366,30 +367,6 @@ class EdgeDockOverlayWindow: NSWindow {
     barLayer.isHidden = true; dockLineLayer.isHidden = true
     stripView?.removeFromSuperview(); stripView = nil; lineViews.removeAll()
     orderOut(nil)
-  }
-
-  /// 当前条带可见时仅允许移除线条，余下线条的 frame 保持不变。
-  private func reconcileLineViews(with entries: [DockedWindowEntry]) -> Bool {
-    let existingByID = Dictionary(uniqueKeysWithValues: lineViews.map { ($0.entry.id, $0) })
-    let incomingByID = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
-    let existingIDs = Set(existingByID.keys)
-    let incomingIDs = Set(incomingByID.keys)
-
-    guard existingIDs.isSuperset(of: incomingIDs) else { return false }
-
-    let removedIDs = existingIDs.subtracting(incomingIDs)
-    guard !removedIDs.isEmpty else { return true }
-
-    ignoresMouseEvents = true
-    updateHoveredLine(index: nil)
-    for lineView in lineViews where removedIDs.contains(lineView.entry.id) {
-      lineView.removeFromSuperview()
-    }
-    lineViews.removeAll { removedIDs.contains($0.entry.id) }
-
-    rebuildHoverTracking()
-    DispatchQueue.main.async { [weak self] in self?.ignoresMouseEvents = false }
-    return true
   }
 
   private func rebuildHoverTracking() {
@@ -537,8 +514,8 @@ class EdgeDockOverlayWindow: NSWindow {
       lineViews[new].setHovered(true)
       onLineHover?(lineViews[new].entry)
       Logger.debug("Hover → \(lineViews[new].entry.appName)", module: "EdgeDockUI")
-    } else if hoveredLineIndex != nil {
-      onLineUnhover?()
+    } else if hoveredLineIndex != nil, let old = hoveredLineIndex, old < lineViews.count {
+      onLineUnhover?(lineViews[old].entry)
       Logger.debug("Hover → none (unhover)", module: "EdgeDockUI")
     }
     hoveredLineIndex = index

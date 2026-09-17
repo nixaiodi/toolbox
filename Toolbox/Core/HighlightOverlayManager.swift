@@ -29,6 +29,9 @@ class HighlightOverlayManager: EventHandler {
 
   private var overlayWindow: HighlightOverlayWindow?
   private var currentHoverBounds: CGRect?
+  /// 快速跨缩略图缝隙时 hit-test 会短暂 nil；延迟隐藏避免红点闪烁丢失。
+  private var pendingHideWork: DispatchWorkItem?
+  private let hideLinger: TimeInterval = 0.1
 
   weak var hoverTracker: WindowHoverTracker?
   weak var actionExecutor: WindowActionExecutor?
@@ -46,17 +49,19 @@ class HighlightOverlayManager: EventHandler {
 
   /// P-7：MC 会话结束——隐藏高亮并注销 tap（会话期注册的对称收口）。
   func endSession() {
-    hideHighlight()
+    hideHighlightNow()
     disableBadgeEventTap()
   }
 
   /// 在指定 bounds 上显示红点（零动画，直接跳变）
   func showHighlight(on bounds: CGRect) {
+    pendingHideWork?.cancel()
+    pendingHideWork = nil
     guard bounds != currentHoverBounds else { return }
     // P-7：AX 在 MC 内部动画期会报中间态小 frame——太小就不显示，避免"半个红点"
+    // 小 frame 时也不立刻灭点，走 linger，避免动画中间态把红点闪掉
     guard min(bounds.width, bounds.height) >= 14 else {
-      currentHoverBounds = nil
-      overlayWindow?.orderOut(nil)
+      hideHighlight()
       return
     }
     currentHoverBounds = bounds
@@ -80,10 +85,27 @@ class HighlightOverlayManager: EventHandler {
     overlay.contentView?.needsDisplay = true
   }
 
-  /// 隐藏（零动画）。P-7：只隐藏视觉，**不再注销 tap**——
-  /// 会话期内 tap 常驻（beginSession/endSession 管生命周期），
-  /// 鼠标从窗口间空隙穿过时 mouseMoved 仍可即时响应。
+  /// 隐藏（默认 linger，跨缝不闪；意图性关闭用 hideHighlightNow）。
+  /// P-7：只隐藏视觉，**不再注销 tap**——会话期内 tap 常驻。
   func hideHighlight() {
+    pendingHideWork?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.pendingHideWork = nil
+      self.doHideHighlight()
+    }
+    pendingHideWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + hideLinger, execute: work)
+  }
+
+  /// 立即隐藏（Esc / 点击退出 / 会话结束 / 按住 ⌘ 等意图性关闭）
+  func hideHighlightNow() {
+    pendingHideWork?.cancel()
+    pendingHideWork = nil
+    doHideHighlight()
+  }
+
+  private func doHideHighlight() {
     currentHoverBounds = nil
     overlayWindow?.orderOut(nil)
   }
@@ -92,7 +114,7 @@ class HighlightOverlayManager: EventHandler {
 
   private func handleCloseClick() {
     guard let hover = hoverTracker?.getThreadSafeHoverWindow() else { return }
-    hideHighlight()
+    hideHighlightNow()
     guard let executor = actionExecutor else { return }
     Logger.info("Close: '\(hover.windowName ?? "?")'", module: "Badge")
     executor.closeWindow(
@@ -140,20 +162,20 @@ class HighlightOverlayManager: EventHandler {
         hoverTracker?.updateHoverNow()
       }
       if event.flags.contains(.maskCommand) {
-        DispatchQueue.main.async { self.hideHighlight() }
+        DispatchQueue.main.async { self.hideHighlightNow() }
       }
       return .passthrough
     }
 
     if type == .keyDown {
       if event.getIntegerValueField(.keyboardEventKeycode) == 48, event.flags.contains(.maskCommand) {
-        DispatchQueue.main.async { self.hideHighlight() }
+        DispatchQueue.main.async { self.hideHighlightNow() }
         return .passthrough
       }
       // P-8b：Esc（keycode 53）是 MC 的标准退出键——预测性熄灭红点，
       // 不等 MC 退出动画走完（空间切换/层消失信号都晚于用户动作）。
       if event.getIntegerValueField(.keyboardEventKeycode) == 53 {
-        DispatchQueue.main.async { self.hideHighlight() }
+        DispatchQueue.main.async { self.hideHighlightNow() }
       }
       return .passthrough
     }
@@ -165,7 +187,7 @@ class HighlightOverlayManager: EventHandler {
 
     // 已吸附窗口主体点击
     if let hover = hoverTracker?.queryHoverWindowAtMouse(), hover.isDocked, hover.windowID > 0 {
-      hideHighlight()
+      hideHighlightNow()
       onDockedWindowClicked?(hover.windowID, hover.pid)
       return .consume
     }
@@ -173,7 +195,7 @@ class HighlightOverlayManager: EventHandler {
     // P-8b：MC 里点击缩略图（非吸附窗）= 选中窗口退出 MC——预测性熄灭红点。
     // 事件继续 passthrough（原生选中不受影响）；若点击并未真正退出 MC
     // （边缘情况），悬停轮询会自愈性重新点亮，无害。
-    hideHighlight()
+    hideHighlightNow()
     return .passthrough
   }
 

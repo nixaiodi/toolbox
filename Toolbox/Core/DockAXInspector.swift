@@ -39,12 +39,9 @@ class DockAXInspector {
 
   private var cachedThumbnails: [MCThumbnail] = []
   private var lastCacheTime: Date = .distantPast
-  /// MC 激活期间 hover tracker 每 100ms 查询一次，缓存 200ms 可让连续 2 次查询复用结果，
-  /// 显著减少 AX 树全量遍历；窗口位置变化在 200ms 内偏差可忽略。
+  /// MC 打开期间缩略图会重排/微动（macOS 27 实测），不可永久冻结快照。
+  /// 统一走短缓存：mouseMoved 30ms 节流下多数命中缓存，缓存过期才重新遍历 AX 树。
   private var cacheDuration: TimeInterval = 0.2
-  /// MC 激活期间的稳定快照：MC 打开后缩略图位置固定，用首次遍历结果冻结，
-  /// 避免 hover 期间每 200ms 重新全量遍历 Dock AX 树。
-  private var mcSnapshot: [MCThumbnail]?
   private let lock = NSLock()
 
   private var dockPID: pid_t? {
@@ -91,32 +88,29 @@ class DockAXInspector {
     cacheDuration = duration
   }
 
-  /// 设置 MC 稳定快照（MC 激活确认时调用）：此后 getCachedThumbnails 直接返回快照，
-  /// 不再每 200ms 重新遍历 Dock AX 树（MC 打开后缩略图位置固定）。
+  /// MC 激活确认时播种短缓存（不再永久冻结）。
+  /// 27 上缩略图会持续微动/重排，冻结快照会导致 hit-test 框过期、快速移动红点丢失。
   func setMCSnapshot(_ thumbnails: [MCThumbnail]) {
     lock.lock()
-    mcSnapshot = thumbnails
     cachedThumbnails = thumbnails
     lastCacheTime = Date()
     lock.unlock()
-    Logger.debug("MC snapshot set (\(thumbnails.count) thumbnails)", module: "DockAX")
+    Logger.debug("MC layout cache seeded (\(thumbnails.count) thumbnails, ttl=\(cacheDuration))", module: "DockAX")
   }
 
-  /// 清空 MC 快照（MC 退出时调用）
+  /// 清空缩略图缓存（MC 退出时调用）
   func clearMCSnapshot() {
     lock.lock()
-    mcSnapshot = nil
     cachedThumbnails = []
     lastCacheTime = .distantPast
     lock.unlock()
-    Logger.debug("MC snapshot cleared", module: "DockAX")
+    Logger.debug("MC layout cache cleared", module: "DockAX")
   }
 
   /// 立即失效缩略图缓存。macOS 27 关闭/最小化窗口后剩余缩略图会重排，
-  /// 必须丢弃旧快照让下一次 hover 查询重新遍历 AX 树。
+  /// 下一次 hover 查询重新遍历 AX 树（调用方保留 overlay，避免空窗期灭点）。
   func invalidateCache() {
     lock.lock()
-    mcSnapshot = nil
     cachedThumbnails = []
     lastCacheTime = .distantPast
     lock.unlock()
@@ -174,9 +168,33 @@ class DockAXInspector {
 
     if let match = bestMatch {
       Logger.debug("AX-HIT: cgMouse=\(cgMouse) thumb=\(match.axFrame) title=\(match.title)", module: "DockAX")
+      return match
     }
 
-    return bestMatch
+    // 严格 contains 未命中（缩略图缝隙）：取中心距鼠标最近且 ≤ maxDistance 的缩略图，
+    // 避免快速划过间隙时红点被整段熄灭。
+    return nearestThumbnail(to: cgMouse, in: thumbnails, maxDistance: 16)
+  }
+
+  /// 鼠标到缩略图边缘距离 ≤ maxDistance 时返回最近的一块（pt）。
+  /// 用「到矩形的距离」而非中心距：大缩略图外侧很近也应命中。
+  private func nearestThumbnail(to cgMouse: CGPoint, in thumbnails: [MCThumbnail], maxDistance: CGFloat) -> MCThumbnail? {
+    var best: MCThumbnail?
+    var bestDist = maxDistance
+    for thumb in thumbnails {
+      let r = thumb.axFrame
+      let dx = max(r.minX - cgMouse.x, 0, cgMouse.x - r.maxX)
+      let dy = max(r.minY - cgMouse.y, 0, cgMouse.y - r.maxY)
+      let dist = (dx * dx + dy * dy).squareRoot()
+      if dist <= bestDist {
+        bestDist = dist
+        best = thumb
+      }
+    }
+    if let match = best {
+      Logger.debug("AX-NEAR: cgMouse=\(cgMouse) thumb=\(match.axFrame) title=\(match.title)", module: "DockAX")
+    }
+    return best
   }
 
   func matchThumbnailToCGWindow(thumbnail: MCThumbnail) -> (pid: pid_t, windowID: CGWindowID, ownerName: String, windowName: String?, bounds: CGRect)? {
@@ -343,11 +361,6 @@ class DockAXInspector {
 
   private func getCachedThumbnails() -> [MCThumbnail] {
     lock.lock()
-    // MC 激活期间使用稳定快照，不再重新遍历 Dock AX 树
-    if let snapshot = mcSnapshot {
-      lock.unlock()
-      return snapshot
-    }
     if Date().timeIntervalSince(lastCacheTime) < cacheDuration {
       let cached = cachedThumbnails
       lock.unlock()

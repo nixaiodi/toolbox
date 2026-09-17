@@ -186,9 +186,11 @@ class WindowHoverTracker: NSObject, ObservableObject {
 
     let changed: Bool
     if let old = oldWindow, let new = newWindow {
+      // bounds 也要比：macOS 27 缩略图重排后同 windowID 的 frame 会变
       changed = old.ownerName != new.ownerName ||
                 old.windowID != new.windowID ||
-                old.isDocked != new.isDocked
+                old.isDocked != new.isDocked ||
+                old.bounds != new.bounds
     } else {
       changed = (oldWindow != nil) != (newWindow != nil)
     }

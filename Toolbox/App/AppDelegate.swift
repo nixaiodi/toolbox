@@ -27,10 +27,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   private var actionExecutor: WindowActionExecutor?
   private var eventTapManager: EventTapManager?
 
-  // MARK: - 窗口排列
-
-  private var windowArrangementManager: WindowArrangementManager?
-
   // MARK: - 窗口吸附
 
   private var edgeDockCoordinator: EdgeDockCoordinator?
@@ -61,7 +57,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   private var coreEngineInitialized = false
   private var hoverWindowCancellable: AnyCancellable?
-  private var nativeTilingCancellable: AnyCancellable?
+  /// 应用激活监听：Dock 图标 / MC / ⌘Tab 激活吸附应用时自动呼出+锁定（v2 兜底路径）
+  private var appActivationCancellable: AnyCancellable?
   private var isSleeping = false
 
   // Signal handling for graceful shutdown (kill command)
@@ -102,38 +99,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // 标记日志会话开始
     Logger.markSessionStart()
 
-    // 1. 初始化 Services（提前：原生分屏接管决策需要读取用户设置）
+    // 1. 初始化 Services
     let accessibility = AccessibilityService()
     let settings = SettingsService()
     self.accessibilityService = accessibility
     self.settingsService = settings
 
-    // 2. 禁用 macOS 15+ 系统原生窗口吸附（仅当用户开启「接管系统原生分屏」）
-    if settings.manageNativeTiling {
-      disableNativeWindowTiling()
-    } else {
-      // 用户已关闭接管：确保系统设置处于还原状态（兜底上次强退未还原的情况）
-      DispatchQueue.global(qos: .utility).async {
-        AppDelegate.restoreNativeWindowTilingIfDisabled()
-      }
+    // 2. 窗口排列已由 macOS 系统分屏承接：不再禁用原生分屏；
+    //    若历史版本曾关掉，启动时还原（幂等，无标记则 no-op）
+    DispatchQueue.global(qos: .utility).async {
+      AppDelegate.restoreNativeWindowTilingIfDisabled()
     }
 
-    // 3. 订阅开关变化：切换时立即生效（P0-8 可逆化）
-    nativeTilingCancellable = settings.$manageNativeTiling
-      .dropFirst()
-      .removeDuplicates()
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] enabled in
-        if enabled {
-          self?.disableNativeWindowTiling()
-        } else {
-          DispatchQueue.global(qos: .utility).async {
-            AppDelegate.restoreNativeWindowTilingIfDisabled()
-          }
-        }
-      }
-
-    // 4. MenuBarController
+    // 3. MenuBarController
     let menuBar = MenuBarController(
       accessibilityService: accessibility,
       settingsService: settings
@@ -202,7 +180,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     isSleeping = true
     // 合盖时：所有组件暂停，能耗归零
     edgeDockCoordinator?.suspend()
-    windowArrangementManager?.suspend()
     scrollWheelFlipper?.suspend()
     missionControlDetector?.stopDetection()
     windowHoverTracker?.stopTracking()
@@ -215,7 +192,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     isSleeping = false
     // 开盖时：恢复所有组件
     edgeDockCoordinator?.resume()
-    windowArrangementManager?.resume()
     scrollWheelFlipper?.resume()
     missionControlDetector?.startDetection()  // 重启MC检测（含Dock observer注册 + 状态重置）
     eventTapManager?.install()
@@ -238,7 +214,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     screenshotModule?.stop()
     screenshotModule = nil
     teardownCoreEngine()
-    // P0-8：用户关闭了「接管系统原生分屏」时，退出前还原系统设置
+    // 历史版本可能禁用过原生分屏；退出前再兜底还原一次（幂等）
     AppDelegate.restoreNativeWindowTilingIfDisabled()
     Logger.info("Application will terminate", module: "AppDelegate")
   }
@@ -284,7 +260,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   /// B-4：权限吊销时挂起核心引擎（可逆；保持 coreEngineInitialized，补授后走 resume）
   private func suspendEngineForPermissionLoss() {
     edgeDockCoordinator?.suspend()
-    windowArrangementManager?.suspend()
     scrollWheelFlipper?.suspend()
     missionControlDetector?.stopDetection()
     windowHoverTracker?.stopTracking()
@@ -297,7 +272,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   private func resumeEngineAfterPermissionRestore() {
     guard coreEngineInitialized else { return }
     edgeDockCoordinator?.resume()
-    windowArrangementManager?.resume()
     if settingsService?.enableScrollWheelFlip == true {
       scrollWheelFlipper?.install()
     }
@@ -338,10 +312,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     let tapManager = EventTapManager()
     self.eventTapManager = tapManager
 
-    // --- 窗口排列功能 ---
-    let arrangementManager = WindowArrangementManager(settingsService: settings)
-    arrangementManager.install()
-
     // --- 窗口吸附功能 ---
     self.edgeDockCoordinator = EdgeDockCoordinator(settingsService: settings)
     self.edgeDockCoordinator?.install()
@@ -363,18 +333,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     cleaningMode.register(with: tapManager)
     self.cleaningModeController = cleaningMode
 
-    // 互斥：窗口排列拖拽期间，暂停窗口吸附追踪
-    arrangementManager.onArrangementStateChange = { [weak self] isActive in
-      self?.edgeDockCoordinator?.setArrangementActive(isActive)
-    }
-
-    detector.onMissionControlActivated = { [weak tracker, weak arrangementManager, weak self] in
+    detector.onMissionControlActivated = { [weak tracker, weak self] in
       tracker?.isMCActive = true
       tracker?.startTracking()
       self?.highlightManager?.beginSession()   // P-7：会话期注册 tap，mouseMoved 即时显点
-      arrangementManager?.setMCActive(true)
       self?.edgeDockCoordinator?.setMCActive(true)
       self?.keyboardInterceptor?.activate()
+      // 激活后立刻 hover 一次：鼠标若已停在缩略图上，不必等 250ms 兜底或下一次 mouseMoved
+      tracker?.updateHoverNow()
     }
 
     // 连接 MC 悬停窗口的吸附检测
@@ -392,11 +358,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         self?.edgeDockCoordinator?.peekAndLockWindow(windowID: windowID, pid: pid)
       }
     }
-    detector.onMissionControlDeactivated = { [weak tracker, weak arrangementManager, weak self] in
+    detector.onMissionControlDeactivated = { [weak tracker, weak self] in
       tracker?.isMCActive = false
       tracker?.stopTracking()
       self?.highlightManager?.endSession()   // P-7：会话期 tap 注销（含视觉隐藏）
-      arrangementManager?.setMCActive(false)
       self?.edgeDockCoordinator?.setMCActive(false)
       self?.keyboardInterceptor?.deactivate()
     }
@@ -425,6 +390,21 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // 权限齐全后停表由 AccessibilityService.evaluateGrantState 负责
     accessibilityService?.startPeriodicCheck()
 
+    // 应用激活 → 自动呼出该应用的吸附窗口（v2）。
+    // macOS 27 上 Dock 的 AX 命中判定拿不到 Dock 项（日志从无 "Dock app clicked"），
+    // MC 缩略图点击又依赖悬停解析；改为 NSWorkspace 激活通知兜底，覆盖
+    // Dock 图标 / MC / ⌘Tab 三条路径。递归防护：peekAndLockWindow 先置
+    // isLocked 再 activate，激活通知到达时会话已全部锁定 → 自然 no-op。
+    appActivationCancellable = NSWorkspace.shared.notificationCenter
+      .publisher(for: NSWorkspace.didActivateApplicationNotification)
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] note in
+        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              let bid = app.bundleIdentifier,
+              bid != Bundle.main.bundleIdentifier else { return }
+        self?.edgeDockCoordinator?.recallDockedWindows(forBundle: bid)
+      }
+
     // 连接交通灯点击 → 窗口操作
     highlight.hoverTracker = tracker
     highlight.actionExecutor = executor
@@ -434,7 +414,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     self.keyboardInterceptor = interceptor
     self.highlightManager = highlight
     self.actionExecutor = executor
-    self.windowArrangementManager = arrangementManager
 
     Logger.info("Core engine initialized successfully (v7.0)", module: "AppDelegate")
   }
@@ -447,7 +426,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     cleaningModeController?.uninstall()
     cleaningModeController = nil
     keyboardInterceptor?.uninstall()
-    windowArrangementManager?.uninstall()
     edgeDockCoordinator?.uninstall()
     scrollWheelFlipper?.uninstall()
     highlightManager?.endSession()   // P-7：会话期 tap 一并注销（eventTapManager.uninstall 也会整体拆，双保险）
@@ -456,6 +434,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     eventTapManager?.uninstall()
     eventTapManager = nil
     hoverWindowCancellable?.cancel()
+    appActivationCancellable?.cancel()
+    appActivationCancellable = nil
     hoverWindowCancellable = nil
 
     Logger.info("Core engine torn down", module: "AppDelegate")
@@ -463,69 +443,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   // MARK: - Native Tiling
 
-  /// 「已禁用原生窗口吸附」标记（本应用 UserDefaults）
+  /// 历史版本「已禁用原生分屏」标记（本应用 UserDefaults）。
+  /// 排列功能删除后不再写入；仅用于启动/退出时检测并还原。
   private static let nativeTilingDisabledMarkerKey = "MCP_NativeTilingDisabled"
 
-  /// 禁用 macOS 15+ 的系统原生窗口吸附功能，避免与悬浮分屏冲突
-  private func disableNativeWindowTiling() {
-    let defaults = UserDefaults.standard
-
-    // 检查是否已经设置过
-    if defaults.bool(forKey: Self.nativeTilingDisabledMarkerKey) {
-      Logger.debug("原生窗口吸附已在此前会话中禁用，跳过", module: "AppDelegate")
-      return
-    }
-
-    // 异步执行 defaults write，避免阻塞 launchd 导致 watchdog 超时
-    DispatchQueue.global(qos: .utility).async {
-      let semaphore = DispatchSemaphore(value: 0)
-      let timeout: TimeInterval = 5.0
-
-      let process = Process()
-      process.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
-      process.arguments = ["write", "com.apple.WindowManager", "EnableStandardClickToShowDock", "-bool", "NO"]
-      process.terminationHandler = { _ in semaphore.signal() }
-
-      do {
-        try process.run()
-        let result = semaphore.wait(timeout: .now() + timeout)
-        if result == .timedOut {
-          process.terminate()
-          Logger.warning("禁用原生窗口吸附超时 (5s)", module: "AppDelegate")
-          return
-        }
-
-        let process2 = Process()
-        process2.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
-        process2.arguments = ["write", "com.apple.WindowManager", "GloballyEnabled", "-bool", "NO"]
-        process2.terminationHandler = { _ in semaphore.signal() }
-
-        try process2.run()
-        let result2 = semaphore.wait(timeout: .now() + timeout)
-        if result2 == .timedOut {
-          process2.terminate()
-          Logger.warning("禁用原生窗口吸附超时 (5s)", module: "AppDelegate")
-          return
-        }
-
-        DispatchQueue.main.async {
-          defaults.set(true, forKey: Self.nativeTilingDisabledMarkerKey)
-          Logger.info("已禁用 macOS 原生窗口吸附 (EnableStandardClickToShowDock=NO, GloballyEnabled=NO)", module: "AppDelegate")
-        }
-      } catch {
-        Logger.warning("禁用原生窗口吸附失败: \(error)", module: "AppDelegate")
-      }
-    }
-  }
-
-  /// 还原系统原生窗口整理设置（P0-8 可逆化）。
-  /// 仅当用户关闭了「接管系统原生分屏」时执行：把启动时改写的两项写回系统
-  /// 默认开启，并清除禁用标记。同步执行（退出路径需要保证完成后再退）；
-  /// 幂等——重复调用只会重复写相同的值，无副作用。
+  /// 还原系统原生窗口整理设置。
+  /// 窗口排列已删除、分屏交还 macOS：若历史版本曾 `defaults write` 关掉原生分屏，
+  /// 这里写回 YES 并清除标记。同步执行；幂等——无标记时直接返回。
   static func restoreNativeWindowTilingIfDisabled() {
     let defaults = UserDefaults.standard
-    // 未显式关闭接管（含键不存在）时不做任何事，保持既有行为
-    guard defaults.object(forKey: AppSettings.manageNativeTiling) as? Bool == false else { return }
+    guard defaults.bool(forKey: nativeTilingDisabledMarkerKey) else { return }
 
     for (key, label) in [("GloballyEnabled", "GloballyEnabled"),
                          ("EnableStandardClickToShowDock", "EnableStandardClickToShowDock")] {
