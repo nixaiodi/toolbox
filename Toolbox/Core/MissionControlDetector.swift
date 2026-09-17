@@ -81,54 +81,85 @@ class MissionControlDetector: NSObject, ObservableObject {
     axObserverInstalled = true
   }
 
-  /// macOS 26+：轮询 WindowManager 检测 MC 开关（无事件通知可用）
+  /// macOS 26+：轮询检测 MC 开关（无事件通知可用）
   private var previousMCLayersPresent = false
+  /// 空间切换后的短时 burst：1s 内把探测间隔收紧到 90ms，之后回到 350ms。
+  /// 仅覆盖「刚可能打开 MC」的窗口，空闲期能耗不变。
+  private var burstUntil: Date?
+  private let basePollInterval: TimeInterval = 0.35
+  private let burstPollInterval: TimeInterval = 0.09
+  private let burstDuration: TimeInterval = 1.0
 
-  /// 轻量检测：WindowManager 是否持有 MC 层窗口（layer 1–19）。
-  /// MC 关闭时 WM 仅剩 Wallpaper（layer≈min）；打开时出现 layer 1–19 的覆盖窗。
-  private func windowManagerHasMCLayers() -> Bool {
+  /// 廉价检测：Dock / WindowManager 是否持有 exposé 覆盖窗。
+  /// 学 CloseUp MissionControlSurface：PID + 精确 layer（两代 OR，不写死版本号）：
+  /// - macOS ≤26：Dock layer 18
+  /// - macOS 27+：WindowManager layer 19
+  private func exposeSurfacePresent() -> Bool {
     guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
       return false
     }
+    let dockPID = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier
+    let wmPID = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.WindowManager").first?.processIdentifier
     for w in list {
-      guard let owner = w[kCGWindowOwnerName as String] as? String, owner == "WindowManager" else { continue }
-      let layer = w[kCGWindowLayer as String] as? Int ?? 0
-      if layer >= 1 && layer <= 19 { return true }
+      guard let pid = w[kCGWindowOwnerPID as String] as? pid_t,
+            let layer = w[kCGWindowLayer as String] as? Int else { continue }
+      if let dockPID, pid == dockPID, layer == 18 { return true }
+      if let wmPID, pid == wmPID, layer == 19 { return true }
+      // 宽松兜底：26 早期实测 WM 曾出现 layer 1–19；owner 名仅作辅助，优先 PID
+      if wmPID == nil, let owner = w[kCGWindowOwnerName as String] as? String,
+         owner == "WindowManager", layer >= 1, layer <= 19 {
+        return true
+      }
     }
     return false
+  }
+
+  private func currentPollInterval() -> TimeInterval {
+    guard let burstUntil, Date() < burstUntil else { return basePollInterval }
+    return burstPollInterval
   }
 
   private func startWindowManagerPolling() {
     stopFallbackPolling()
     previousMCLayersPresent = false
-    // 350ms 轮询；每 tick 只做廉价 CGWindowList 检查，仅状态切换时才做完整 AX 遍历
-    fallbackTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] _ in
-      guard let self = self, !self.isSleeping else { return }
-      let layersNow = self.windowManagerHasMCLayers()
-      let wasPresent = self.previousMCLayersPresent
-      self.previousMCLayersPresent = layersNow
+    // 常态 350ms；空间切换后 1s 内 burst 到 90ms。每 tick 只做廉价 CGWindowList 检查，
+    // 仅状态切换时才做完整 AX 遍历。
+    scheduleWindowManagerTick()
+  }
 
-      if layersNow && !wasPresent {
-        // MC 刚打开：跳过稳定性等待，立即完整检测一次
-        self.pendingAXExposeActivation = true
-        self.firstDetectedTime = Date()
-        Logger.debug("WM MC layers appeared — activating", module: "MCDetect")
-        self.performCheck()
-      } else if !layersNow && wasPresent {
-        // MC 刚关闭：P-8 即时失活——不再走 performCheck 的 3 轮确认
-        // （deactivationRounds=3 × 350ms ≈ 1.05s，期间 isMCActive 仍为 true，
-        // 悬停轮询会不断重新点亮红点 = 用户看到的"退出后残留"）。
-        // deactivateMissionControl() 做全清理并同步触发 onMissionControlDeactivated。
-        Logger.debug("WM MC layers disappeared — instant deactivation (P-8)", module: "MCDetect")
-        self.deactivateMissionControl()
-      } else if layersNow && self.isMissionControlActive {
-        // MC 持续打开：跳过 AX 遍历（快照已冻结；关闭后由 invalidateCache 负责刷新）
-      } else if !layersNow && !self.isMissionControlActive {
-        // MC 持续关闭：跳过
-      } else {
-        // 兜底：状态不一致时做一次完整检测
-        self.performCheck()
-      }
+  private func scheduleWindowManagerTick() {
+    let interval = currentPollInterval()
+    fallbackTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
+      guard let self, !self.isSleeping else { return }
+      self.windowManagerPollTick()
+      self.scheduleWindowManagerTick()
+    }
+    // 系统可合并唤醒，降低定时器精度带来的能耗
+    fallbackTimer?.tolerance = interval * 0.2
+  }
+
+  private func windowManagerPollTick() {
+    let layersNow = exposeSurfacePresent()
+    let wasPresent = previousMCLayersPresent
+    previousMCLayersPresent = layersNow
+
+    if layersNow && !wasPresent {
+      // MC 刚打开：跳过稳定性等待，立即完整检测一次
+      pendingAXExposeActivation = true
+      firstDetectedTime = Date()
+      Logger.debug("Exposé surface appeared — activating", module: "MCDetect")
+      performCheck()
+    } else if !layersNow && wasPresent {
+      // MC 刚关闭：P-8 即时失活
+      Logger.debug("Exposé surface disappeared — instant deactivation (P-8)", module: "MCDetect")
+      deactivateMissionControl()
+    } else if layersNow && isMissionControlActive {
+      // MC 持续打开：跳过 AX 遍历（布局由 hover 短缓存负责刷新）
+    } else if !layersNow && !isMissionControlActive {
+      // MC 持续关闭：跳过
+    } else {
+      // 兜底：状态不一致时做一次完整检测
+      performCheck()
     }
   }
 
@@ -277,9 +308,18 @@ class MissionControlDetector: NSObject, ObservableObject {
 
   @objc private func activeSpaceDidChange() {
     guard !isSleeping else { return }
-    guard isMissionControlActive else { return }
-    Logger.info("Space changed while MC active — instant deactivation (P-8)", module: "MCDetect")
-    deactivateMissionControl()
+    if isMissionControlActive {
+      Logger.info("Space changed while MC active — instant deactivation (P-8)", module: "MCDetect")
+      deactivateMissionControl()
+      return
+    }
+    // 打开 MC / 切空间：立即 arm 1s burst，并立刻做一次廉价 layer 探测——
+    // 不必等下一轮 350ms。若 layer 已出现则当场激活（pending 快路径）。
+    burstUntil = Date().addingTimeInterval(burstDuration)
+    if DockAXInspector.usesWindowManager {
+      Logger.debug("Space changed while idle — arming burst + immediate probe", module: "MCDetect")
+      windowManagerPollTick()
+    }
   }
 
   // MARK: - MC 状态管理

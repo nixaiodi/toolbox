@@ -337,6 +337,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       self?.highlightManager?.beginSession()   // P-7：会话期注册 tap，mouseMoved 即时显点
       self?.edgeDockCoordinator?.setMCActive(true)
       self?.keyboardInterceptor?.activate()
+      // 激活后立刻 hover 一次：鼠标若已停在缩略图上，不必等 250ms 兜底或下一次 mouseMoved
+      tracker?.updateHoverNow()
     }
 
     // 连接 MC 悬停窗口的吸附检测
