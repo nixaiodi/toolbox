@@ -260,7 +260,9 @@ final class SessionCoordinator {
         if let screenFrame = window.screen?.frame ?? NSScreen.main?.frame ?? NSScreen.screens.first?.frame {
             panel.snapTo(selectionGlobalRect: globalSel, screenFrame: screenFrame)
         }
-        keyPanel?.addChildWindow(panel, ordered: .above)
+        // 子窗口挂在框选所在屏的面板上（跨屏框选时 keyPanel 是另一块屏的面板，
+        // 子窗口被约束在父窗口的屏幕空间 → 工具栏在框选屏上不可见，2026-09-18 用户报告）
+        window.addChildWindow(panel, ordered: .above)
         panel.orderFrontRegardless()
         // 新交互模型可发现性提示（进程生命周期内仅首会话一次）
         if !SelectionCoordinatorHints.shownMoveTip {
