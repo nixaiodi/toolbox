@@ -150,17 +150,15 @@ class DockAXInspector {
     return hitTest(thumbnails: thumbnails, mouseLocation: mouseLocation)
   }
 
-  /// 悬停路径专用（2026-09-18 用户反馈首悬停卡顿）：缓存未过期返回缓存；
-  /// 过期时返回旧缓存并**后台异步**刷新，绝不在鼠标移动路径同步重遍历 AX 树。
-  /// 缓存为空（无任何快照）才同步取一次。红点框短暂过期靠下一次 mouseMoved 自愈。
+  /// 悬停路径专用（2026-09-18 快照制）：只查本地缓存，**绝不刷新**——
+  /// 快照由「MC 激活双遍历 + 关闭/退出窗口后的延迟重遍历」维护（用户裁定），
+  /// 悬停期间零 AX 遍历、零 TTL 过期逻辑，命中判定即本地 frame 测试（最快）。
+  /// 缓存为空（无任何快照）才同步取一次兜底。
   func getThumbnailAtForHover(mouseLocation: CGPoint) -> MCThumbnail? {
     lock.lock()
-    let fresh = Date().timeIntervalSince(lastCacheTime) < cacheDuration
     let cached = cachedThumbnails
     lock.unlock()
-
-    if !fresh && cached.isEmpty {
-      // 完全没有快照：同步取一次（激活后播种的快照正常不会走到这里）
+    if cached.isEmpty {
       let thumbs = fetchThumbnails()
       lock.lock()
       cachedThumbnails = thumbs
@@ -168,29 +166,31 @@ class DockAXInspector {
       lock.unlock()
       return hitTest(thumbnails: thumbs, mouseLocation: mouseLocation)
     }
-    if !fresh {
-      refreshCacheInBackground()
-    }
     return hitTest(thumbnails: cached, mouseLocation: mouseLocation)
   }
 
-  private func refreshCacheInBackground() {
-    // 防重入：锁内检查（主线程读/后台写，良性竞态按审查建议收口）
-    lock.lock()
-    if isRefreshingInBackground { lock.unlock(); return }
-    isRefreshingInBackground = true
-    lock.unlock()
+  /// 立即重遍历一次并播种快照（AX 遍历在后台队列执行）
+  func refreshSnapshotNow() {
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       guard let self else { return }
       let thumbs = self.fetchThumbnails()
       self.lock.lock()
       self.cachedThumbnails = thumbs
       self.lastCacheTime = Date()
-      self.isRefreshingInBackground = false
       self.lock.unlock()
     }
   }
-  private var isRefreshingInBackground = false
+
+  /// 延迟重遍历（合并去抖：连续触发只留最后一个；默认 0.6s 覆盖关闭窗口后的重排动画）
+  private var refreshWorkItem: DispatchWorkItem?
+  func scheduleSnapshotRefresh(delay: TimeInterval = 0.6) {
+    refreshWorkItem?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      self?.refreshSnapshotNow()
+    }
+    refreshWorkItem = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+  }
 
   /// 缓存命中判定（纯本地，无 AX 调用）
   private func hitTest(thumbnails: [MCThumbnail], mouseLocation: CGPoint) -> MCThumbnail? {

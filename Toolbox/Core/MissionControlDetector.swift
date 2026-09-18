@@ -213,6 +213,11 @@ class MissionControlDetector: NSObject, ObservableObject {
   /// 纯事件驱动：MC 开/关由窗口 create/destroy 事件触发探测，不再依赖轮询发现。
   func surfacesChangedFromWindowServer() {
     windowManagerPollTick()
+    // MC 激活期间收到窗口销毁/重排事件 → 延迟 0.6s 重遍历一次（覆盖重排动画，
+    // 用户裁定：关闭/退出窗口后才重遍历，悬停期间零遍历）
+    if isMissionControlActive {
+      dockInspector.scheduleSnapshotRefresh(delay: 0.6)
+    }
   }
 
   /// 监听 MC 宿主进程重启（crash / killall），自动重新安装检测
@@ -473,6 +478,9 @@ class MissionControlDetector: NSObject, ObservableObject {
         if currentState {
           Logger.info("Mission Control activated", module: "MCDetect")
           self.dockInspector.setMCSnapshot(result.thumbnails)
+          // 双遍历（2026-09-18 用户裁定）：0.5s 后再遍历一次，确保缩略图
+          // 全部就位（外接屏/慢速弹出的缩略图），主屏外接屏都覆盖
+          self.dockInspector.scheduleSnapshotRefresh(delay: 0.5)
           self.onMissionControlActivated?()
         } else {
           Logger.info("Mission Control deactivated", module: "MCDetect")
