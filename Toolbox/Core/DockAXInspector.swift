@@ -38,6 +38,8 @@ class DockAXInspector {
   }
 
   private var cachedThumbnails: [MCThumbnail] = []
+  /// 排查诊断：最近一次 AX 遍历遇到的全部 button 候选（含被过滤的）
+  private var lastWalkCandidates: [(title: String, frame: CGRect)] = []
   private var lastCacheTime: Date = .distantPast
   /// MC 打开期间缩略图会重排/微动（macOS 27 实测），不可永久冻结快照。
   /// 统一走短缓存：mouseMoved 30ms 节流下多数命中缓存，缓存过期才重新遍历 AX 树。
@@ -235,7 +237,10 @@ class DockAXInspector {
     let frames = thumbnails.prefix(8).map {
       "(\(Int($0.axFrame.minX)),\(Int($0.axFrame.minY)),\(Int($0.axFrame.width))×\(Int($0.axFrame.height)))"
     }.joined(separator: " ")
-    Logger.info("[HoverMissDiag] mouse=(\(Int(cgMouse.x)),\(Int(cgMouse.y))) cached=\(thumbnails.count) frames=[\(frames)]", module: "DockAX")
+    let candidates = lastWalkCandidates.prefix(12).map {
+      "'\($0.title.prefix(12))'(\(Int($0.frame.minX)),\(Int($0.frame.minY)),\(Int($0.frame.width))×\(Int($0.frame.height)))"
+    }.joined(separator: " ")
+    Logger.info("[HoverMissDiag] mouse=(\(Int(cgMouse.x)),\(Int(cgMouse.y))) cached=\(thumbnails.count) frames=[\(frames)] walk=\(lastWalkCandidates.count) candidates=[\(candidates)]", module: "DockAX")
   }
 
   /// 鼠标到缩略图边缘距离 ≤ maxDistance 时返回最近的一块（pt）。
@@ -409,7 +414,9 @@ class DockAXInspector {
     return nil
   }
 
-  /// 收集当前所有 MC 缩略图的标题和位置（用于动画稳定性检测）
+  /// 收集当前所有 MC 缩略图的标题和位置（用于动画稳定性检测）。
+  /// 顺带回写快照（2026-09-18 用户报告副屏缩略图缺失的根因）：本遍历是激活后
+  /// 最新的全量枚举——副屏慢速弹出的缩略图只有这里能发现，不回写则快照永久缺失。
   func collectThumbnailFrames() -> [(title: String, frame: CGRect)] {
     guard let pid = dockPID else { return [] }
     let dockApp = AXUIElementCreateApplication(pid)
@@ -417,6 +424,10 @@ class DockAXInspector {
 
     var results: [MCThumbnail] = []
     collectThumbnails(element: dockApp, screens: context.frames, fallbackArea: context.totalArea, results: &results, depth: 0)
+    lock.lock()
+    cachedThumbnails = results
+    lastCacheTime = Date()
+    lock.unlock()
     return results.map { (title: $0.displayTitle, frame: $0.axFrame) }
   }
 
@@ -528,6 +539,7 @@ class DockAXInspector {
 
   private func collectThumbnails(element: AXUIElement, screens: [CGRect], fallbackArea: CGFloat, results: inout [MCThumbnail], depth: Int) {
     guard depth < 15 else { return }
+    if depth == 0 { lastWalkCandidates.removeAll() }
 
     let role = getStringAttribute(element, kAXRoleAttribute) ?? "nil"
     let title = getStringAttribute(element, kAXTitleAttribute) ?? ""
@@ -545,6 +557,7 @@ class DockAXInspector {
     if role == kAXButtonRole {
       if let p = pos, let s = size, s.width > 50, s.height > 50 {
         let frame = CGRect(origin: p, size: s)
+        lastWalkCandidates.append((title: title, frame: frame))
         // 面积比按缩略图所在屏的面积校准（单窗口大缩略图不再被主屏校准误拒）
         let area = s.width * s.height
         let areaRatio = area / screenAreaForThumbnail(frame, frames: screens, fallbackArea: fallbackArea)
