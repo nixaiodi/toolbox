@@ -254,7 +254,7 @@ final class PinView: NSView {
 
     @objc private func copyAction() {
         if let png = ScreenCaptor.pngData(renderCurrent()) { Clipboard.write(png) }
-        HUD.show("✓ 已复制贴图")
+        // 2026-09-18 用户裁定：导出后的描述性提示不保留
     }
 
     @objc private func saveAction() {
@@ -262,7 +262,7 @@ final class PinView: NSView {
               let name = SessionCoordinator.saveToFile(png) else {
             HUD.show("保存失败"); return
         }
-        HUD.show("✓ 已保存：\(SaveFolder.displayPath)/\(name)", duration: 3.0)
+        // 2026-09-18 用户裁定：保存成功后的路径/信息提示不保留
     }
 
     @objc private func closeSelfAction() { performClose() }

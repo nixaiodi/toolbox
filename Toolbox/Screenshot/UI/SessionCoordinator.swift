@@ -405,7 +405,7 @@ final class SessionCoordinator {
         }
         do {
             try png.write(to: url)
-            HUD.show("✓ 已保存：\(url.path)", duration: 4.0)
+            // 2026-09-18 用户裁定：保存成功后的路径/信息提示不保留
         } catch {
             NSLog("❌ 下载保存失败: \(error)")
             HUD.show("保存失败", duration: 2.5)
