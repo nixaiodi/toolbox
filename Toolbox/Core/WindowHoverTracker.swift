@@ -126,6 +126,14 @@ class WindowHoverTracker: NSObject, ObservableObject {
     pollUpdate()
   }
 
+  /// ⌘Q/⌘W 关闭窗口后的校验（2026-09-18 用户需求）：缓存失效 + 立即重查悬停——
+  /// 窗口关闭后剩余缩略图重排，红点必须立刻跟上，不能等 200ms 缓存过期
+  func refreshAfterWindowAction() {
+    dockInspector.invalidateCache()
+    guard isTracking, !isSleeping else { return }
+    pollUpdate()
+  }
+
   func stopTracking() {
     guard isTracking else { return }
     isTracking = false

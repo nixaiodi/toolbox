@@ -141,6 +141,7 @@ class KeyboardInterceptor: EventHandler {
     if isQ && settingsService.enableCmdQ {
       Logger.info("Cmd+Q intercepted — quitting application PID: \(hoverWindow.pid), name: \(hoverWindow.ownerName)", module: "KeyIntercept")
       actionExecutor.quitApplication(pid: hoverWindow.pid)
+      windowHoverTracker.refreshAfterWindowAction()   // 关闭后校验：缓存失效+立即重查悬停
       return .consume
     }
 
@@ -154,6 +155,7 @@ class KeyboardInterceptor: EventHandler {
         bounds: hoverWindow.bounds,
         axElement: hoverWindow.axElement
       )
+      windowHoverTracker.refreshAfterWindowAction()   // 关闭后校验：缓存失效+立即重查悬停
       return .consume
     }
 

@@ -221,7 +221,23 @@ class DockAXInspector {
     // 严格 contains 未命中（缩略图缝隙）：取中心距鼠标最近且 ≤ maxDistance 的缩略图，
     // 避免快速划过间隙时红点被整段熄灭。
     // maxDistance 24pt（2026-09-18 用户反馈快速移动红点丢失，16→24 降低灭点率）
-    return nearestThumbnail(to: cgMouse, in: thumbnails, maxDistance: 24)
+    if let nearest = nearestThumbnail(to: cgMouse, in: thumbnails, maxDistance: 24) {
+      return nearest
+    }
+    // 未命中诊断（节流 1.5s）：排查跨屏单窗口无红点（2026-09-18 用户报告）
+    logHoverMissIfNeeded(cgMouse: cgMouse, thumbnails: thumbnails)
+    return nil
+  }
+
+  nonisolated(unsafe) private static var lastHoverMissDiagAt: TimeInterval = 0
+  private func logHoverMissIfNeeded(cgMouse: CGPoint, thumbnails: [MCThumbnail]) {
+    let now = Date().timeIntervalSince1970
+    guard now - Self.lastHoverMissDiagAt > 1.5 else { return }
+    Self.lastHoverMissDiagAt = now
+    let frames = thumbnails.prefix(8).map {
+      "(\(Int($0.axFrame.minX)),\(Int($0.axFrame.minY)),\(Int($0.axFrame.width))×\(Int($0.axFrame.height)))"
+    }.joined(separator: " ")
+    Logger.info("[HoverMissDiag] mouse=(\(Int(cgMouse.x)),\(Int(cgMouse.y))) cached=\(thumbnails.count) frames=[\(frames)]", module: "DockAX")
   }
 
   /// 鼠标到缩略图边缘距离 ≤ maxDistance 时返回最近的一块（pt）。
