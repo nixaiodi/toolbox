@@ -218,7 +218,8 @@ class DockAXInspector {
 
     // 严格 contains 未命中（缩略图缝隙）：取中心距鼠标最近且 ≤ maxDistance 的缩略图，
     // 避免快速划过间隙时红点被整段熄灭。
-    return nearestThumbnail(to: cgMouse, in: thumbnails, maxDistance: 16)
+    // maxDistance 24pt（2026-09-18 用户反馈快速移动红点丢失，16→24 降低灭点率）
+    return nearestThumbnail(to: cgMouse, in: thumbnails, maxDistance: 24)
   }
 
   /// 鼠标到缩略图边缘距离 ≤ maxDistance 时返回最近的一块（pt）。
