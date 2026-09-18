@@ -178,6 +178,23 @@ final class SelectionView: NSView {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
+    // MARK: - 跨屏渲染倍率（坑#4 复现修复，F-8 的另一半）
+    // layer-backed 视图的 layer 在首次 display 时才由 AppKit 建，且可能用错误倍率
+    // 初始化（实测 1x 外接屏建出 contentsScale=2.0）——presentOverlays 里
+    // WindowBackingScale.apply 调用时 layer 尚不存在，设不进去。
+    // 必须在 layer 真正存在之后（首帧 draw / 跨屏切换）按所在屏 backingScale 补同步，
+    // 否则整屏冻结帧按 2x 渲染再缩回 1x → 外接屏选区画面发虚。
+    override public func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        syncLayerContentsScale()
+    }
+
+    private func syncLayerContentsScale() {
+        guard let layer, let scale = window?.backingScaleFactor, scale > 0,
+              layer.contentsScale != scale else { return }
+        layer.contentsScale = scale
+    }
+
     /// 接管键盘焦点：点击选中标注后，删除键/快捷键稳定路由到本视图
     override public var acceptsFirstResponder: Bool { true }
 
@@ -852,6 +869,8 @@ final class SelectionView: NSView {
     // MARK: - 绘制
 
     override public func draw(_ dirtyRect: NSRect) {
+        // 首帧 display 时 layer 才真正存在：在此补同步渲染倍率（外接屏模糊根因）
+        syncLayerContentsScale()
         // 1. 冻结帧铺底
         backgroundImage.draw(in: bounds, from: .zero, operation: .copy, fraction: 1)
         // 2. 遮罩

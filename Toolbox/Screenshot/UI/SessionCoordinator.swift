@@ -163,7 +163,16 @@ final class SessionCoordinator {
             // 冻结帧整屏位图按 1x 栅格化即"选区画面发虚"。照排列窗口同款修法。
             WindowBackingScale.apply(panel, for: NSScreen.screens.first { $0.displayID == target.displayID })
             panels.append(panel)
+            // 闪烁消除（2026-09-16 用户反馈「截图先闪一下」）：整屏覆盖窗瞬间盖上来
+            // 是突变的视觉跳变，改为 0.12s 一次性淡入（无定时器，CA 隐式动画）——
+            // 冻结帧与实时画面本就几乎一致，淡入只抹平出现瞬间的突变。
+            panel.alphaValue = 0
             panel.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.12
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().alphaValue = 1
+            }
         }
         let mouse = NSEvent.mouseLocation
         let target = panels.first { $0.frame.contains(mouse) } ?? panels.first
@@ -177,12 +186,10 @@ final class SessionCoordinator {
                 NSLog("[FSDBG] retry makeKey isKey=\(t.isKeyWindow)")
             }
         }
-        NSLog("[FSDBG] keyPanel=\(target != nil) isKeyAfterMake=\(String(describing: target?.isKeyWindow)) keyWindow=\(String(describing: NSApp.keyWindow == target))")
         keyPanel = target
         activeView = target?.contentView as? SelectionView
         installEventMonitor()
         installGlobalMouseMonitor()
-        NSApp.activate(ignoringOtherApps: true)
     }
 
     private func configureCallbacks(of view: SelectionView) {
