@@ -105,10 +105,13 @@ final class SessionCoordinator {
 
     func start() {
         Self.perfStart = CFAbsoluteTimeGetCurrent()
-        // 任何新会话开始前先收尾旧会话（2026-09-09 P1-4）：区域会话的覆盖层
-        // 铺满屏幕，此时再次触发截图会把覆盖层与工具栏一起拍进图里
-        // （OverlayPanel 未设 sharingType = .none），旧会话面板也不会回收。
-        if active { teardown() }
+        // 会话进行中忽略新触发（2026-09-18 用户裁定：一次只允许一个会话，
+        // 副屏框选未保存时主屏再按热键不得开始新截图；Esc 取消当前会话）
+        // P1-4 的「重复触发把覆盖层拍进图里」问题也随之消失（不再重入）。
+        if active {
+            HUD.show("已有截图会话进行中（Esc 取消当前会话）", duration: 1.6)
+            return
+        }
         active = true
         onPermissionRequest? { [weak self] in self?.beginRegionSession() }
     }
