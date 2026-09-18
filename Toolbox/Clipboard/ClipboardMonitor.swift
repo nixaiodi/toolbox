@@ -282,8 +282,7 @@ final class CopyKeyWatcher: EventHandler {
               || event.getIntegerValueField(.keyboardEventKeycode) == 7 else {   // C / X
       return .passthrough
     }
-    DispatchQueue.main.async { [weak self] in self?.onPossibleCopy?() }
-    return .passthrough
+    DispatchQueue.main.async { [weak self] in self?.onPossibleCopy?() }    return .passthrough
   }
 
   func tapDisabled() {}

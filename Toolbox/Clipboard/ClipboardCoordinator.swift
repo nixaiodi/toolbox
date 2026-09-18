@@ -23,6 +23,9 @@ final class ClipboardCoordinator {
   /// 键盘 keyDown 已在统一 tap 掩码内，不新增 tap、不新增唤醒源）
   func register(with manager: EventTapManager) {
     hotkeyManager.register(with: manager)
+    // ⌘C/⌘X 快路径：必须显式注册（审查同款教训——漏注册即死代码）
+    copyKeyWatcher.onPossibleCopy = { [weak self] in self?.monitor.captureAfterCopy() }
+    manager.register(copyKeyWatcher)
     tapManager = manager
   }
 
@@ -59,7 +62,6 @@ final class ClipboardCoordinator {
     store.open(at: ToolboxStorage.clipboardDirectory)
     applyHotkey()
     monitor.start()
-    if let tapManager { tapManager.register(copyKeyWatcher) }
     Logger.info("剪切板功能已启用", module: "Clipboard")
   }
 
