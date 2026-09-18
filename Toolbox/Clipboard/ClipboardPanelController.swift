@@ -127,8 +127,9 @@ final class ClipboardPanelController {
     viewModel.reload()
   }
 
-  /// 选中条目：写回剪贴板 + 自动模拟 ⌘V + 关闭面板
+  /// 选中条目：写回剪贴板 + 自动模拟 ⌘V + 置顶 + 关闭面板
   func pasteAndClose(item: ClipboardItem) {
+    viewModel.bumpToTop(item: item)   // 点击的第 N 条跑到排列第一（下次呼出生效）
     hide()
     ClipboardPasteService.paste(item: item)
   }

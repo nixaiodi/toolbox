@@ -30,7 +30,7 @@ final class ClipboardCoordinator {
   /// ⌘C/⌘X 快路径：键盘复制立即触发捕获（事件驱动，能量耗优先）
   private lazy var copyKeyWatcher: CopyKeyWatcher = {
     let watcher = CopyKeyWatcher()
-    watcher.onPossibleCopy = { [weak self] in self?.monitor.notePossibleCopy() }
+    watcher.onPossibleCopy = { [weak self] in self?.monitor.captureAfterCopy() }
     return watcher
   }()
 
@@ -169,9 +169,7 @@ final class ClipboardCoordinator {
       return controller
     }
     let controller = ClipboardPanelController(store: store, settingsService: settingsService)
-    controller.onVisibilityChange = { [weak self] visible in
-      self?.monitor.setPanelVisible(visible)
-    }
+    // 事件驱动捕获后无面板可见性相关轮询（onVisibilityChange 不再接线）
     monitor.onNewItem = { [weak controller] item in
       controller?.prepend(item: item)
     }

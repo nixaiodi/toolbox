@@ -124,6 +124,11 @@ final class ClipboardPanelViewModel: ObservableObject {
     selectedHash = items.first?.contentHash
   }
 
+  /// 点击条目置顶（2026-09-18 用户需求）：写库刷新 created_at，下次呼出排第一
+  func bumpToTop(item: ClipboardItem) {
+    store.bumpToTop(contentHash: item.contentHash)
+  }
+
   private func filterMatches(_ item: ClipboardItem) -> Bool {
     guard let category = filter.category else { return true }
     return item.category == category

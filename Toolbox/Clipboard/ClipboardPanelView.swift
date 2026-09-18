@@ -133,6 +133,29 @@ struct ClipboardPanelView: View {
       .onTapGesture {
         onPick(item)
       }
+      // 拖拽粘贴（2026-09-18 用户需求）：按住条目拖到目标应用松手即插入。
+      // 标准 NSItemProvider 拖放（text/url/image），目标应用原生支持文本/图片落点。
+      .onDrag {
+        Self.dragProvider(item: item)
+      }
+  }
+
+  /// 拖放提供者：按条目类型给系统拖放剪贴板
+  private static func dragProvider(item: ClipboardItem) -> NSItemProvider {
+    switch item.category {
+    case .image:
+      if let path = item.imagePath, let image = NSImage(contentsOfFile: path) {
+        return NSItemProvider(object: image)
+      }
+      return NSItemProvider()
+    case .link:
+      if let text = item.fullText, let url = URL(string: text) {
+        return NSItemProvider(object: url as NSURL)
+      }
+      return NSItemProvider(object: (item.fullText ?? item.preview) as NSString)
+    case .text:
+      return NSItemProvider(object: (item.fullText ?? item.preview) as NSString)
+    }
   }
 
   // MARK: - 空态

@@ -385,6 +385,15 @@ final class ClipboardStore {
   // MARK: - 查询
 
   /// 按分类拉取历史（category 传 nil 表示全部）
+  /// 点击条目置顶（2026-09-18 用户需求）：刷新 created_at，fetch 按其降序排 → 排第一
+  func bumpToTop(contentHash: String) {
+    queue.async { [weak self] in
+      guard let self, let handle = self.db else { return }
+      let escaped = contentHash.replacingOccurrences(of: "'", with: "''")
+      _ = Self.execSync(handle, "UPDATE items SET created_at = \(Date().timeIntervalSince1970) WHERE content_hash = '\(escaped)'")
+    }
+  }
+
   func fetch(category: ClipboardItem.Category?, limit: Int, completion: @escaping ([ClipboardItem]) -> Void) {
     queue.async { [weak self] in
       guard let self, let handle = self.db else {

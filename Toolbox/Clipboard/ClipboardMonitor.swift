@@ -7,19 +7,17 @@
 // macOS 公开 API 没有剪贴板变更回调，轮询 NSPasteboard.changeCount 是唯一方案
 // （Maccy 0.5s / Clipy 500ms / CopyQ 500ms+5s tolerance / tinycast 0.5s+tolerance 0.1）。
 //
-// 本模块的节能设计（李工红线：能耗最优）：
-// - 全模块唯一 Timer；功能关闭即 invalidate 归零（无任何残留）
-// - 动态间隔：面板打开 0.3s → 常态 0.5s → 面板关闭且闲置 5 分钟后放宽 4s
-// - 事件驱动快路径：⌘C/⌘X 按键（CopyKeyWatcher，挂在统一事件 tap 上）立即触发一次
-//   检查并回到活跃间隔——键盘复制零延迟入库，兜底轮询因此可以大幅放缓
-// - timer.tolerance = 间隔 × 0.5，允许系统合并唤醒
-// - 轮询回调 O(1)：changeCount 未变化立即返回，不触碰剪贴板内容
-// - 清理/裁剪不另开定时器：搭轮询节拍车（约每分钟一次廉价检查）
-// - 睡眠/用户切换停表，唤醒后重新基线（防误读）
+// 本模块的节能设计（李工红线：能耗最优，2026-09-18 裁定全事件驱动）：
+// - **零常驻 Timer、零轮询**：只在 CopyKeyWatcher 监听到 ⌘C/⌘X 后，短窗口内
+//   一次性检查（+150/+400/+900ms 三次，命中 changeCount 变化即停）——
+//   只记录键盘复制进来的内容（李工裁定：菜单复制不记录，接受该限制）
+// - 空闲期零唤醒：不复制就完全静默
+// - 保留期清理搭捕获节拍车：每次真实捕获时做一次廉价检查
+// - 睡眠停表，唤醒后重新基线（防误读）
 
 import AppKit
 
-/// 剪切板变化监听器
+/// 剪切板捕获器（全事件驱动：仅 ⌘C/⌘X 触发）
 final class ClipboardMonitor {
 
   // MARK: - 回调
@@ -27,18 +25,9 @@ final class ClipboardMonitor {
   /// 捕获到新条目（主队列回调）
   var onNewItem: ((ClipboardItem) -> Void)?
 
-  // MARK: - 间隔常量（秒）
+  // MARK: - 快照检查窗口（秒）：复制动作在按键后写入剪贴板，短窗多拍覆盖慢应用
 
-  /// 常态间隔（与 Maccy/tinycast/CopyQ 一致）
-  private static let baseInterval: TimeInterval = 0.5
-  /// 面板打开时的活跃间隔
-  private static let activeInterval: TimeInterval = 0.3
-  /// 闲置放宽间隔（面板关闭 + 连续无变化超过 idleThreshold；⌘C/⌘X 快路径兜底，可放宽）
-  private static let idleInterval: TimeInterval = 4.0
-  /// 进入闲置状态的阈值（秒）
-  private static let idleThreshold: TimeInterval = 300
-  /// tolerance 占间隔的比例（tinycast 0.1/0.5=0.2，CopyQ 更激进；取 0.5 兼顾响应）
-  private static let toleranceRatio: Double = 0.5
+  private static let captureDelays: [TimeInterval] = [0.15, 0.4, 0.9]
 
   // MARK: - Private Properties
 
@@ -46,18 +35,14 @@ final class ClipboardMonitor {
   private let store: ClipboardStore
   private let settingsService: SettingsService
 
-  private var timer: Timer?
   private var lastChangeCount: Int = 0
   /// 最近一次入库条目的内容哈希（仅主队列读写）
   private var lastHash: String?
   /// 最近一次入库图片的视觉指纹（拦截 TIFF→PNG 双写等视觉重复；nil 表示非图片或算不出）
   private var lastVisualHash: String?
-  private var lastChangeAt: Date = Date()
-  private var isPanelVisible = false
   private(set) var isRunning = false
-
-  /// 清理节拍计数：每 tick+1，攒够约 60 秒才做一次廉价保留期检查
-  private var housekeepingTickCounter = 0
+  /// 快照代次：新一轮 ⌘C 使旧一轮未执行的检查作废
+  private var captureGeneration = 0
 
   // MARK: - Initialization
 
@@ -73,98 +58,54 @@ final class ClipboardMonitor {
     guard !isRunning else { return }
     isRunning = true
     lastChangeCount = pasteboard.changeCount
-    scheduleTimer()
-    Logger.info("剪切板监听启动", module: "Clipboard")
+    Logger.info("剪切板捕获启动（全事件驱动：仅 ⌘C/⌘X，零轮询）", module: "Clipboard")
   }
 
-  /// 停止监听并销毁 Timer（功能关闭/睡眠时调用，能耗归零路径）
+  /// 停止（功能关闭/睡眠时调用，能耗归零路径）
   func stop() {
-    timer?.invalidate()
-    timer = nil
+    captureGeneration += 1   // 作废未执行的快照检查
     isRunning = false
-    Logger.info("剪切板监听停止", module: "Clipboard")
+    Logger.info("剪切板捕获停止", module: "Clipboard")
   }
 
-  /// 睡眠时调用：停表
+  /// 睡眠时调用
   func suspend() {
     stop()
   }
 
-  /// 唤醒时调用：重新基线后重启（防止休眠期间的外部复制被当成新事件或漏掉基线）
+  /// 唤醒时调用：重新基线（防止休眠期间的外部复制被当成新事件或漏掉基线）
   func resume() {
     start()
   }
 
-  /// 面板可见性变化（影响捕获间隔）
-  func setPanelVisible(_ visible: Bool) {
-    guard isPanelVisible != visible else { return }
-    isPanelVisible = visible
-    if isRunning {
-      scheduleTimer()
-    }
-  }
+  // MARK: - ⌘C/⌘X 快路径（CopyKeyWatcher 回调，事件驱动唯一入口）
 
-  /// ⌘C/⌘X 按键触发（CopyKeyWatcher）：立即检查一次并回到活跃间隔。
-  /// 事件驱动快路径——键盘复制零延迟入库；兜底轮询因此可放宽到 4s。
-  func notePossibleCopy() {
+  /// ⌘C/⌘X 按键后短窗口内一次性检查（无重复轮询，命中即停）
+  func captureAfterCopy() {
     guard isRunning else { return }
-    poll()
-    if !isPanelVisible, timer != nil,
-       timer?.timeInterval != Self.baseInterval, timer?.timeInterval != Self.activeInterval {
-      scheduleTimer()   // 闲置档回到活跃档（仅状态切换时重建一次）
-    }
-  }
-
-  // MARK: - Timer 管理
-
-  /// 按当前状态选择间隔并重建 Timer（仅在状态切换时重建，非每拍重建）
-  private func scheduleTimer() {
-    timer?.invalidate()
-
-    let interval: TimeInterval
-    if isPanelVisible {
-      interval = Self.activeInterval
-    } else if Date().timeIntervalSince(lastChangeAt) > Self.idleThreshold {
-      interval = Self.idleInterval
-    } else {
-      interval = Self.baseInterval
-    }
-
-    let newTimer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
-      self?.poll()
-    }
-    // 容差合并唤醒：节能关键（tinycast 0.1/0.5s、CopyQ 5s 同理）
-    newTimer.tolerance = interval * Self.toleranceRatio
-    RunLoop.main.add(newTimer, forMode: .common)
-    timer = newTimer
-  }
-
-  // MARK: - 轮询
-
-  private func poll() {
-    let count = pasteboard.changeCount
-    guard count != lastChangeCount else {
-      runHousekeepingIfNeeded()
-      // P0-11：闲置降频激活。此前降频判定只存在于 scheduleTimer，而它仅在 poll 到变化时
-      // 被调用——持续无变化恰好提前 return，「闲置 10 分钟放宽至 2s」策略从未生效
-      // （能耗审计报告·白捡清单 #2）。条件满足时重建一次，落到最宽档后不再重复重建。
-      if !isPanelVisible,
-         Date().timeIntervalSince(lastChangeAt) > Self.idleThreshold,
-         timer?.timeInterval != Self.idleInterval {
-        scheduleTimer()
+    captureGeneration += 1
+    let generation = captureGeneration
+    for delay in Self.captureDelays {
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+        guard let self, self.isRunning, self.captureGeneration == generation else { return }
+        self.captureOnce()
       }
-      return
     }
+    // 立即先查一次（部分应用按键瞬间已写入）
+    captureOnce()
+  }
+
+  /// 单次检查：changeCount 变化才触碰剪贴板内容（O(1) 快路径）
+  private func captureOnce() {
+    let count = pasteboard.changeCount
+    guard count != lastChangeCount else { return }
     lastChangeCount = count
-    lastChangeAt = Date()
-
-    // 闲置放宽状态下恢复活跃间隔
-    if !isPanelVisible, timer?.timeInterval != Self.baseInterval {
-      scheduleTimer()
-    }
-
     captureCurrentPasteboard()
-    runHousekeepingIfNeeded()
+    // 保留期清理搭捕获节拍车（无独立定时器）
+    store.enforceRetention(
+      retentionDays: settingsService.clipboardRetentionDays,
+      maxItems: settingsService.clipboardMaxItems
+    )
   }
 
   // MARK: - 捕获
@@ -321,20 +262,6 @@ final class ClipboardMonitor {
     guard !text.contains("\n"), !text.contains(" "), text.count <= 2048 else { return false }
     guard let url = URL(string: text), let scheme = url.scheme?.lowercased() else { return false }
     return scheme == "http" || scheme == "https"
-  }
-
-  // MARK: - 节拍车清理（无独立定时器）
-
-  /// 约 60 秒触发一次保留期检查；tick 频率随轮询间隔自然放缓，空闲时清理也变懒
-  private func runHousekeepingIfNeeded() {
-    housekeepingTickCounter += 1
-    let ticksPerMinute = Int(max(60.0 / (timer?.timeInterval ?? Self.baseInterval), 1.0))
-    guard housekeepingTickCounter >= ticksPerMinute else { return }
-    housekeepingTickCounter = 0
-    store.enforceRetention(
-      retentionDays: settingsService.clipboardRetentionDays,
-      maxItems: settingsService.clipboardMaxItems
-    )
   }
 }
 
