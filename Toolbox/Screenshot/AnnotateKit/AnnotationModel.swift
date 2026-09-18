@@ -21,21 +21,6 @@ public enum ToolKind: String, CaseIterable, Sendable {
     }
 }
 
-public enum StrokeWidth: String, CaseIterable, Sendable {
-    case s, m, l
-
-    /// 基准线宽（点），渲染时乘以 pointToPixel 比例
-    public var basePoints: CGFloat {
-        switch self {
-        case .s: return 3
-        case .m: return 5
-        case .l: return 9
-        }
-    }
-
-    public var label: String { switch self { case .s: return "S"; case .m: return "M"; case .l: return "L" } }
-}
-
 /// 调色板（索引制；CleanShot 风格高饱和色，深浅背景皆清晰）
 public enum Palette {
     public static let colors: [(name: String, rgb: (CGFloat, CGFloat, CGFloat))] = [

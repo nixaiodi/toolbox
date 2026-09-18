@@ -89,42 +89,11 @@ public final class HotkeyManager {
         return combo
     }
 
-    /// 批量注册默认表；返回失败清单（不中断其余注册）。
-    @discardableResult
-    public func registerDefaults() -> [(HotkeyAction, Error)] {
-        var failures: [(HotkeyAction, Error)] = []
-        for action in HotkeyAction.allCases {
-            do { _ = try register(action) } catch { failures.append((action, error)) }
-        }
-        return failures
-    }
-
-    /// 自适应注册：默认组合被占用时依次尝试回退修饰键（⌥X → ⌃⌥X → ⇧⌥X → ⌃⇧⌥X）。
-    /// 返回每个动作的最终生效组合；全部失败的动作不在返回值中。
+    /// 注册结果（HotkeyStore.registerWithOverrides 使用；实际填充来自该路径）
     public struct EffectiveHotkey {
         public let action: HotkeyAction
         public let combo: HotkeyCombo
         public let usedFallback: Bool
-    }
-
-    @discardableResult
-    public func registerDefaultsAdaptive() -> [EffectiveHotkey] {
-        var effective: [EffectiveHotkey] = []
-        for action in HotkeyAction.allCases {
-            var lastError: Error?
-            for (idx, combo) in action.fallbackCombos.enumerated() {
-                do {
-                    _ = try register(action, combo: combo)
-                    effective.append(EffectiveHotkey(action: action, combo: combo, usedFallback: idx > 0))
-                    lastError = nil
-                    break
-                } catch { lastError = error }
-            }
-            if let err = lastError {
-                NSLog("⚠️ 热键全部候选均失败 \(action.rawValue): \(err)")
-            }
-        }
-        return effective
     }
 
     public func unregister(_ action: HotkeyAction) {

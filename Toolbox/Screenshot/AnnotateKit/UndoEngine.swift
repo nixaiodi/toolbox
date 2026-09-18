@@ -32,36 +32,23 @@ public struct AddAnnotationCommand: CanvasCommand {
 
 public struct RemoveAnnotationCommand: CanvasCommand {
     let item: Annotation
+    /// apply 时记录的原下标：撤销时插回原位（append 会让恢复项跳到最顶层，2026-09-18 审查发现）。
+    /// 协议非 mutating，用引用盒承载（struct 是 let 常量语义，引用盒可写）。
+    private final class IndexBox { var value: Int? }
+    private let indexBox = IndexBox()
 
     public init(_ item: Annotation) { self.item = item }
 
     public func apply(_ s: inout CanvasState) {
+        indexBox.value = s.items.firstIndex { $0.id == item.id }
         s.items.removeAll { $0.id == item.id }
         if item.counterValue != nil { s.nextCounter = max(1, s.nextCounter - 1) }
     }
 
     public func revert(_ s: inout CanvasState) {
-        s.items.append(item)
+        let idx = min(indexBox.value ?? s.items.count, s.items.count)
+        s.items.insert(item, at: idx)
         if item.counterValue != nil { s.nextCounter += 1 }
-    }
-}
-
-public struct RemoveManyAnnotationCommand: CanvasCommand {
-    let items: [Annotation]   // 按原顺序保存，撤销时按序还原
-
-    public init(_ items: [Annotation]) { self.items = items }
-
-    public func apply(_ s: inout CanvasState) {
-        let ids = Set(items.map(\.id))
-        s.items.removeAll { ids.contains($0.id) }
-        for it in items where it.counterValue != nil {
-            s.nextCounter = max(1, s.nextCounter - 1)
-        }
-    }
-
-    public func revert(_ s: inout CanvasState) {
-        s.items.append(contentsOf: items)
-        for it in items where it.counterValue != nil { s.nextCounter += 1 }
     }
 }
 
@@ -180,11 +167,5 @@ public final class UndoEngine {
         guard let top = state.items.last else { return nil }
         perform(RemoveAnnotationCommand(top))
         return top
-    }
-
-    public func reset() {
-        state = CanvasState()
-        undoStack.removeAll()
-        redoStack.removeAll()
     }
 }

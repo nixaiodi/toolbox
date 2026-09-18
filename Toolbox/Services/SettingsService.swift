@@ -141,6 +141,6 @@ class SettingsService: ObservableObject {
     ToolboxStorage.ensureProtectedDirectory(ToolboxStorage.root)
     ToolboxStorage.ensureProtectedDirectory(ToolboxStorage.clipboardDirectory)
     ToolboxStorage.ensureProtectedDirectory(ToolboxStorage.screenshotSaveDirectory)
-    ToolboxStorage.ensureProtectedDirectory(ToolboxStorage.screenshotHistoryDirectory)
+    // F-4：ScreenshotHistory 目录已随截图历史归档功能整删，不再创建
   }
 }

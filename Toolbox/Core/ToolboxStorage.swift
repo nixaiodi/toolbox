@@ -40,9 +40,6 @@ enum ToolboxStorage {
   /// 截图保存目录（💾 导出的 PNG）
   static var screenshotSaveDirectory: URL { root.appendingPathComponent("Screenshots", isDirectory: true) }
 
-  /// 截图历史库目录（index.json 与历史 PNG）
-  static var screenshotHistoryDirectory: URL { root.appendingPathComponent("ScreenshotHistory", isDirectory: true) }
-
   /// 展示用路径：家目录前缀缩写为 ~（超长时中段截断）
   static func displayPath(_ url: URL, maxCharacters: Int = 64) -> String {
     var path = url.path

@@ -122,13 +122,3 @@ enum SaveFolder {
 }
 
 // F-1：上次区域（LastRegion/LastRegionStore）已随「上次区域截图」功能整删
-
-// MARK: - 小扩展
-
-extension NSScreen {
-    /// 光标当前所在的屏幕
-    static func screenContainingMouse() -> NSScreen? {
-        let mouse = NSEvent.mouseLocation
-        return screens.first { $0.frame.contains(mouse) }
-    }
-}

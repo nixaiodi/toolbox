@@ -83,10 +83,12 @@ class MissionControlDetector: NSObject, ObservableObject {
 
   /// macOS 26+：轮询检测 MC 开关（无事件通知可用）
   private var previousMCLayersPresent = false
-  /// 空间切换后的短时 burst：1s 内把探测间隔收紧到 90ms，之后回到 350ms。
-  /// 仅覆盖「刚可能打开 MC」的窗口，空闲期能耗不变。
+  /// 空间切换后的短时 burst：1s 内把探测间隔收紧到 90ms，之后回到空闲间隔。
+  /// MC 打开历史上都会触发 activeSpaceDidChangeNotification（P-8 一级触发），
+  /// 触发即 burst + 立即探测——激活延迟与轮询间隔无关。空闲轮询只是
+  /// 「通知不触发时的兜底」，故放缓到 1s 降能耗（能耗红线：空闲期无常驻高频唤醒）。
   private var burstUntil: Date?
-  private let basePollInterval: TimeInterval = 0.35
+  private let basePollInterval: TimeInterval = 1.0
   private let burstPollInterval: TimeInterval = 0.09
   private let burstDuration: TimeInterval = 1.0
 
@@ -122,7 +124,7 @@ class MissionControlDetector: NSObject, ObservableObject {
   private func startWindowManagerPolling() {
     stopFallbackPolling()
     previousMCLayersPresent = false
-    // 常态 350ms；空间切换后 1s 内 burst 到 90ms。每 tick 只做廉价 CGWindowList 检查，
+    // 空闲 1s 兜底轮询；空间切换后 1s 内 burst 到 90ms。每 tick 只做廉价 CGWindowList 检查，
     // 仅状态切换时才做完整 AX 遍历。
     scheduleWindowManagerTick()
   }
@@ -134,8 +136,8 @@ class MissionControlDetector: NSObject, ObservableObject {
       self.windowManagerPollTick()
       self.scheduleWindowManagerTick()
     }
-    // 系统可合并唤醒，降低定时器精度带来的能耗
-    fallbackTimer?.tolerance = interval * 0.2
+    // 宽 tolerance 让系统充分合并唤醒（空闲兜底 tick 不要求精度）
+    fallbackTimer?.tolerance = interval * 0.5
   }
 
   private func windowManagerPollTick() {

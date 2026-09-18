@@ -1350,11 +1350,15 @@ final class SelectionView: NSView {
     }
 
     /// 删除选中项；无选中则删除最顶层。keyDown 与协调器监视器双路复用（F4-12 优化#3）。
-    /// 删除按 id 校验：下标会因删除/撤销位移，stale 下标会删错对象。
+    /// 删除按 id 校验：下标会因删除/撤销位移，stale 下标会删错对象——
+    /// id 不匹配（选中已失效）时清选中并返回，不落入「删最顶层」分支误删别的标注。
     @discardableResult
     func deleteSelectedOrTop() -> Bool {
-        if let idx = selectedIndex, engine.items.indices.contains(idx),
-           engine.items[idx].id == selectedID {
+        if let idx = selectedIndex, engine.items.indices.contains(idx) {
+            guard engine.items[idx].id == selectedID else {
+                selectedIndex = nil   // 选中已失效：先清选中，本次 ⌫ 不动作
+                return false
+            }
             engine.perform(RemoveAnnotationCommand(engine.items[idx]))
             selectedIndex = nil
             selectionAutoSelected = false
@@ -1385,8 +1389,10 @@ final class SelectionView: NSView {
     // MARK: - F4-12 二级选项面板 → 视图（作用目标判定见方案 §4.4）
 
     /// 面板参数作用目标：有同类选中标注 → 调它（index 非 nil）；否则调工具默认。
+    /// 选中按 id 双校验：下标会因删除/撤销位移，只查下标会把参数调到别的标注上。
     private func panelTarget(for k: ToolKind) -> (colorIndex: Int, width: CGFloat, index: Int?) {
         if let idx = selectedIndex, engine.items.indices.contains(idx),
+           engine.items[idx].id == selectedID,
            engine.items[idx].kind == k {
             return (engine.items[idx].colorIndex, engine.items[idx].width, idx)
         }

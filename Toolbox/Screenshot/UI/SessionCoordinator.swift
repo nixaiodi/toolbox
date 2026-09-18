@@ -416,30 +416,6 @@ final class SessionCoordinator {
 
     // F-4：截图历史归档已整删（copyHistory/pinHistory 为无 UI 调用的死代码，一并移除）
 
-    /// 马赛克子模式弹层：画笔 / 方框（再次点击马赛克工具时出现）
-    func showMosaicModeMenu() {
-        let menu = NSMenu()
-        for (idx, title) in [(0, "画笔打码"), (1, "方框打码")] {
-            let it = NSMenuItem(title: title, action: #selector(mosaicModePicked(_:)), keyEquivalent: "")
-            it.tag = idx
-            let cur = activeView?.mosaicMode
-            it.state = (idx == 0 && cur == .brush) || (idx == 1 && cur == .rect) ? .on : .off
-            it.target = self
-            menu.addItem(it)
-        }
-        let loc = NSEvent.mouseLocation
-        menu.popUp(positioning: nil, at: NSPoint(x: loc.x + 8, y: loc.y - 8), in: nil)
-    }
-
-    @objc private func mosaicModePicked(_ sender: NSMenuItem) {
-        guard let v = activeView else { return }
-        v.mosaicMode = sender.tag == 0 ? .brush : .rect
-        HUD.show(sender.tag == 0 ? "画笔打码（拖拽涂抹）" : "方框打码（拖拽框选）")
-    }
-
-    var pinCount: Int { pinController?.count ?? 0 }
-    func closeAllPins() { pinController?.closeAll() }
-
     /// 自动保存到统一截图目录（F4-3：<数据根>/Screenshots），返回文件名
     static func saveToFile(_ png: Data) -> String? {
         let dir = SaveFolder.url

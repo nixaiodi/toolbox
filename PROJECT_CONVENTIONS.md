@@ -23,7 +23,7 @@
 4. 持久化 schema 兼容（旧记录必须可解码）
 5. 窗口策略（撤销区段判定 + 屏外救援落点）
 6. 排列条几何（绘制/命中共用几何）
-7. 截图 SelfTest（96 条用例）
+7. 截图 SelfTest（82 条用例）
 8. 截图 UI 探针
 9. 全量 `-O` 编译（**0 错误 0 警告**）
 
@@ -108,7 +108,7 @@
 | 排列触发热区 | 屏高 1/50 | `WindowArrangementManager` |
 | 悬停**放大动画** / 悬停**确认**时长 | 0.22s（ease-out，两侧滞后 15%） / 0.6s | `SnapLayoutsOverlayView` |
 | 分屏撤销窗口 | 同区段且 120s 内再 Snap | `ArrangementUndoPolicy` |
-| MC 激活稳定阈值 / MC 降级轮询 | 0.35s / 2.0s | `MissionControlDetector` |
+| MC 激活稳定阈值 / WM 兜底轮询 | 0.35s / 1.0s（空间切换 burst 90ms） | `MissionControlDetector`（2026-09-18 能耗审查放缓，激活走 P-8 空间通知 burst，延迟不变） |
 | 权限轮询间隔 | 5.0s（授权后自停） | `AccessibilityService` |
 | 剪切板轮询 / 闲置放宽 | 0.5s / 闲置 10 分钟放宽至 2.0s | `ClipboardMonitor` |
 

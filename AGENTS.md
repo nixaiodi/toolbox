@@ -16,11 +16,11 @@ macOS 菜单栏工具「工具箱」。纯本地、事件驱动、极低能耗�
 | EdgeDock 边缘吸附 | `Toolbox/EdgeDock/` | 招牌功能：拖到屏幕边缘隐藏成线、悬停预览、点击取回、⌃⌥ 钉住、热插拔迁移 |
 | 窗口排列 | `Toolbox/Core/` + `Toolbox/Overlay/` | 拖窗口到屏幕顶部 → 左半屏/全屏/右半屏（120s 内同区段再 Snap 即撤销） |
 | Mission Control 增强 | `Toolbox/Core/MissionControlDetector` 等 | 悬停缩略图关闭/最小化/最大化，⌘Q/⌘W |
-| 截图（原「轻截图」并入） | `Toolbox/Screenshot/` | 区域/全屏/上次区域/贴图 + 标注 + 历史，最大子系统 |
+| 截图（原「轻截图」并入） | `Toolbox/Screenshot/` | 区域/贴图 + 标注 + 剪贴板导出，最大子系统 |
 | 剪切板历史 | `Toolbox/Clipboard/` | ⌥V，全量记录 |
 | 清理模式 | `Toolbox/Core/CleaningModeController` | 锁键盘，长按 ⌘L 解锁 |
 
-规模：83 个 Swift 文件 / 约 2.1 万行；测试用例 6 个纯逻辑/兼容性二进制 + 截图 SelfTest（96 条）+ UIProbe。
+规模：76 个 Swift 文件 / 约 1.96 万行；测试用例 6 个纯逻辑/兼容性二进制 + 截图 SelfTest（82 条）+ UIProbe。
 目标环境：Apple Silicon / macOS 14.2+ / Xcode Command Line Tools（无 Xcode 工程，`swiftc` 直编）。
 
 ---
@@ -42,7 +42,7 @@ macOS 菜单栏工具「工具箱」。纯本地、事件驱动、极低能耗�
 | 4 | 持久化 schema 兼容 | 旧记录必须仍能整份解码（新增字段必须 Optional） |
 | 5 | 窗口策略 | 撤销只在同区段生效；屏外救援落点（`WindowVisibilityPolicy`） |
 | 6 | 排列条几何 | 绘制与命中检测共用几何，命中区跟随动画 |
-| 7 | 截图 SelfTest | 96 条像素/坐标用例 |
+| 7 | 截图 SelfTest | 82 条像素/坐标用例 |
 | 8 | 截图 UI 探针 | 离屏合成鼠标/滚轮交互 |
 | 9 | 全量 `-O` 编译 | 必须 0 错误 0 警告（新增警告即视为未完成） |
 
