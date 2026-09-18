@@ -34,6 +34,7 @@ extension SelectionView {
         // 3) 点选最上层可选元素：命中即选中并立即起手整体拖动
         if let idx = topmostSelectableItem(atViewPoint: p, normalized: n, in: sel) {
             selectedIndex = idx
+            selectedID = engine.items[idx].id
             selectionAutoSelected = false   // F4-11：手动点选恢复原语义（先点空白取消再落笔）
             window?.makeFirstResponder(self)   // 确保删除键/快捷键路由到本视图
             HUD.show("已选中：拖动移动 · 把手调整 · 滚轮大小 · ⌫删除 · Esc取消")

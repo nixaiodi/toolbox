@@ -345,19 +345,16 @@ final class SessionCoordinator {
             let png = ScreenCaptor.pngData(final)
 
             await MainActor.run {
-                let note = snap.annotations.isEmpty ? "" : "（含 \(snap.annotations.count) 个标注）"
                 switch destination {
                 case .clipboard:
                     if let png {
                         Clipboard.write(png)
                         FSPerf.mark("export,ms=\(Int((CFAbsoluteTimeGetCurrent()-Self.perfExportStart)*1000))")
                     }
-                    HUD.show("✓ 已复制到剪贴板\(note)", duration: 2.5)
+                    // 2026-09-18 用户裁定：导出成功后的描述性提示（已复制/含 N 个标注）不保留
                 case .pin:
                     self.pinController?.pin(image: final, at: pinRect)
-                    HUD.show("📌 已贴图（双击 / ⌘W 关闭，滚轮缩放）")
                 }
-                NSLog("[FSDBG] 导出耗时占位")
                 // F-4：截图历史归档已删除，导出只进剪贴板/贴图
             }
         }

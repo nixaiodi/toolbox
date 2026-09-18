@@ -95,8 +95,13 @@ final class SelectionView: NSView {
     var selMove: (orig: NSRect, start: NSPoint, snapshot: [Annotation])?
 
 
-    /// 当前选中的已有标注（点击选中，滚轮调整其大小）
-    var selectedIndex: Int?
+    /// 当前选中的已有标注（点击选中，滚轮调整其大小）。
+    /// selectedID 与 selectedIndex 成对维护：下标会因删除/撤销/重做位移，
+    /// 失效校验必须按 id 比对，否则选中/微调会落到别的标注上（数据丢失根因）。
+    var selectedIndex: Int? {
+        didSet { if selectedIndex == nil { selectedID = nil } }
+    }
+    var selectedID: UUID?
     /// 「画完即选中」标记（F4-11）：true = 该选中来自刚收笔/提交的标注，
     /// 下一次空白处落笔直接开画下一笔（不被"点空白取消选中"吞掉）；手动点选恢复原语义。
     var selectionAutoSelected = false
@@ -112,7 +117,8 @@ final class SelectionView: NSView {
     private var activeCalloutEditor: CalloutEditorView?
     private var pendingCalloutAnchor: CGPoint?      // 放置中：归一化锚点
     private var pendingCalloutSide: CalloutLayout.Side = .right   // 放置瞬间选边一次定死
-    private var editingCalloutIndex: Int?           // 编辑已有注释时记录（提交走 Replace 命令）
+    private var editingCalloutIndex: Int?           // 编辑已有注释时记录（视觉用；提交按 editingCalloutID 定位）
+    private var editingCalloutID: UUID?             // 编辑中注释的身份：提交/删除按 id 定位（stale 下标会覆盖别的标注）
     private var calloutResizeTimer: Timer?          // 滚轮调字号后延迟落撤销栈（一次滚动=一步撤销）
     private var itemPressPoint: NSPoint?            // 选中起手点：位移判别「点击=编辑 / 拖动=移动」
 
@@ -568,9 +574,14 @@ final class SelectionView: NSView {
     }
 
     /// 行内编辑器是否正占据 idx 引用标注的视觉（选中虚线让位给编辑器本体）
-    /// editingCalloutIndex == nil = 放置中（新气泡，编辑器即视觉）；== idx = 原位编辑中
+    /// editingCalloutIndex == nil = 放置中（新气泡，编辑器即视觉）；== idx 且 id 匹配 = 原位编辑中
     func isEditingCallout(at idx: Int) -> Bool {
-        activeCalloutEditor != nil && (editingCalloutIndex == nil || editingCalloutIndex == idx)
+        guard activeCalloutEditor != nil else { return false }
+        if editingCalloutIndex == nil { return true }   // 放置中
+        // 原位编辑中：下标与身份双校验（栈位移后 stale 下标不再误判）
+        return editingCalloutIndex == idx
+            && engine.items.indices.contains(idx)
+            && engine.items[idx].id == editingCalloutID
     }
 
     // MARK: 注释气泡行内编辑（F4-9；2026-08-29 方案④小尾巴+内容自适应重做）
@@ -605,7 +616,9 @@ final class SelectionView: NSView {
         pendingCalloutAnchor = ann.points[0]
         pendingCalloutSide = derivedCalloutSide(of: ann)
         editingCalloutIndex = index
+        editingCalloutID = ann.id   // 提交按 id 定位：下标会因删除/撤销位移，stale 下标会覆盖别的标注
         selectedIndex = index
+        selectedID = ann.id
         selectionAutoSelected = false   // F4-11：手动进入注释编辑，恢复原选中语义
         spawnCalloutEditor(anchor: ann.points[0], text: ann.text ?? "",
                            initialFrame: calloutBoxViewRect(ann), baseWidth: ann.width)
@@ -760,10 +773,11 @@ final class SelectionView: NSView {
         notifyInlineEditing()
         let text = ed.string.trimmingCharacters(in: .whitespacesAndNewlines)
         let anchor = pendingCalloutAnchor
-        let editIdx = editingCalloutIndex
+        let editID = editingCalloutID
         pendingCalloutAnchor = nil
         pendingCalloutSide = .right
         editingCalloutIndex = nil
+        editingCalloutID = nil
         ed.removeFromSuperview()
         if window?.firstResponder === ed { window?.makeFirstResponder(self) }
         guard committing, let anchor else { return true }
@@ -774,7 +788,10 @@ final class SelectionView: NSView {
         let boxSize = ed.frame.size
         let topLeftView = NSPoint(x: ed.frame.origin.x, y: ed.frame.origin.y + ed.frame.height)
         let originN = normalized(topLeftView)
-        if let idx = editIdx, engine.items.indices.contains(idx) {
+        // 编辑态按 id 定位：编辑期间标注栈可能增删（⌫/撤销），stale 下标会指向
+        // 别的标注——Replace 会把别的标注覆盖掉（2026-09-18 用户报告数据丢失根因）。
+        // id 已不存在（编辑中该注释被删）→ 丢弃提交，不复活已删除的标注。
+        if let idx = editID.flatMap({ id in engine.items.firstIndex { $0.id == id } }) {
             if text.isEmpty {
                 engine.perform(RemoveAnnotationCommand(engine.items[idx]))
                 HUD.show("已删除注释（⌘Z 可撤销）")
@@ -1326,15 +1343,18 @@ final class SelectionView: NSView {
     func autoSelectJustDrawn(announce: Bool = true) {
         guard let last = engine.items.last, isSelectable(last) else { return }
         selectedIndex = engine.items.count - 1
+        selectedID = last.id
         selectionAutoSelected = true
         window?.makeFirstResponder(self)   // ⌫/Esc 快捷键立即路由到视图
         if announce { HUD.show("已画好并选中：滚轮调大小 · 拖动移动 · ⌫删除") }
     }
 
     /// 删除选中项；无选中则删除最顶层。keyDown 与协调器监视器双路复用（F4-12 优化#3）。
+    /// 删除按 id 校验：下标会因删除/撤销位移，stale 下标会删错对象。
     @discardableResult
     func deleteSelectedOrTop() -> Bool {
-        if let idx = selectedIndex, engine.items.indices.contains(idx) {
+        if let idx = selectedIndex, engine.items.indices.contains(idx),
+           engine.items[idx].id == selectedID {
             engine.perform(RemoveAnnotationCommand(engine.items[idx]))
             selectedIndex = nil
             selectionAutoSelected = false
@@ -1350,11 +1370,12 @@ final class SelectionView: NSView {
         return false
     }
 
-    /// 撤销/重做后清理越界选中（被删项下标失效则清，防残留幽灵虚线框）；
+    /// 撤销/重做后清理失效选中（下标位移或被删项 id 不再匹配则清，防误操作别的标注）；
     /// 擦除即失效（2026-09-03）：选中项被（重做回来的）橡皮擦擦到时同样取消选中
     func clearSelectionIfInvalidated() {
         if let i = selectedIndex {
-            if !engine.items.indices.contains(i) || isErasedByLaterStroke(i) {
+            let idMatches = engine.items.indices.contains(i) && engine.items[i].id == selectedID
+            if !idMatches || isErasedByLaterStroke(i) {
                 selectedIndex = nil
                 selectionAutoSelected = false
             }
@@ -1429,11 +1450,13 @@ final class SelectionView: NSView {
         onStateChanged?()
     }
 
-    /// 滑条拖动收尾：有实际变化才落一条 Replace（一次拖动 = 一步撤销）
+    /// 滑条拖动收尾：有实际变化才落一条 Replace（一次拖动 = 一步撤销）。
+    /// 快照按 id 校验：下标会因删除/撤销位移，stale 快照还原会污染别的标注。
     func commitWidthEdit() {
         guard let e = widthEdit else { return }
         widthEdit = nil
-        guard engine.items.indices.contains(e.index) else { return }
+        guard engine.items.indices.contains(e.index),
+              engine.items[e.index].id == e.original.id else { return }
         let final = engine.items[e.index]
         guard final != e.original else { return }
         engine.mutateItem(at: e.index) { $0 = e.original }

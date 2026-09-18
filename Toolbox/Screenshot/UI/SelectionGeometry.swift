@@ -133,9 +133,19 @@ extension SelectionView {
                height: CGFloat(frozenFrame.image.height) / max(bounds.height, 1))
     }
 
-    /// 收笔：还原快照 → perform 批量替换（撤销完整往返）→ 重生成马赛克底图
+    /// 收笔：还原快照 → perform 批量替换（撤销完整往返）→ 重生成马赛克底图。
+    /// 数量对账：拖拽期间标注栈发生变化（新增/删除/撤销）时放弃整表替换——
+    /// ReplaceAllItemsCommand 是无 id 对账的整表赋值，会把中途落库的标注整个吞掉。
     private func finishGeometry(snapshot: [Annotation], orig: NSRect) {
         let newR = confirmedRect ?? orig
+        guard engine.items.count == snapshot.count else {
+            overlayDirty = true
+            changed()
+            regenerateMosaicBase()
+            onSelectionRectChanged?(newR)
+            needsDisplay = true
+            return
+        }
         applySilently(snapshot, from: orig, to: newR)
         let mapped = Self.remapped(snapshot, from: orig, to: newR, snapScale: pixelSnapScale)
         if !mapped.isEmpty, newR != orig {
