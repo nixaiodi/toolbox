@@ -57,11 +57,10 @@ class DockAXInspector {
     guard let pid = dockPID else { return (false, []) }
 
     let dockApp = AXUIElementCreateApplication(pid)
-    let primaryScreen = NSScreen.screens.first?.frame ?? CGRect(x: 0, y: 0, width: 1920, height: 1080)
-    let screenArea = primaryScreen.width * primaryScreen.height
+    let context = multiScreenContext
 
     var largeSizes: [CGSize] = []
-    collectLargeThumbnailSizes(element: dockApp, screenArea: screenArea, screen: primaryScreen, sizes: &largeSizes, depth: 0)
+    collectLargeThumbnailSizes(element: dockApp, screens: context.frames, fallbackArea: context.totalArea, sizes: &largeSizes, depth: 0)
 
     guard largeSizes.count >= 2 else { return (false, []) }
 
@@ -77,7 +76,7 @@ class DockAXInspector {
 
     // MC 已确认激活，收集完整缩略图（同一次遍历，不再额外调用 collectThumbnailFrames）
     var results: [MCThumbnail] = []
-    collectThumbnails(element: dockApp, screenArea: screenArea, screen: primaryScreen, results: &results, depth: 0)
+    collectThumbnails(element: dockApp, screens: context.frames, fallbackArea: context.totalArea, results: &results, depth: 0)
     resolveEmptyTitles(&results)
 
     return (true, results)
@@ -117,7 +116,7 @@ class DockAXInspector {
     Logger.debug("Thumbnail cache invalidated (reflow expected)", module: "DockAX")
   }
 
-  private func collectLargeThumbnailSizes(element: AXUIElement, screenArea: CGFloat, screen: CGRect, sizes: inout [CGSize], depth: Int) {
+  private func collectLargeThumbnailSizes(element: AXUIElement, screens: [CGRect], fallbackArea: CGFloat, sizes: inout [CGSize], depth: Int) {
     guard depth < 15, sizes.count < 20 else { return }
 
     let title = getStringAttribute(element, kAXTitleAttribute) ?? ""
@@ -128,13 +127,12 @@ class DockAXInspector {
        let pos = getPointAttribute(element, kAXPositionAttribute),
        let size = getSizeAttribute(element, kAXSizeAttribute),
        size.width > 50, size.height > 50 {
+      let frame = CGRect(origin: pos, size: size)
       let area = size.width * size.height
-      let areaRatio = area / screenArea
-      if areaRatio > 0.003, areaRatio < 0.6 {
-        let frame = CGRect(origin: pos, size: size)
-        if frame.minY < screen.height - 100 {
-          sizes.append(size)
-        }
+      let areaRatio = area / screenAreaForThumbnail(frame, frames: screens, fallbackArea: fallbackArea)
+      if areaRatio > 0.003, areaRatio < 0.6,
+         frameIntersectsAnyScreen(frame, frames: screens) {
+        sizes.append(size)
       }
     }
 
@@ -143,7 +141,7 @@ class DockAXInspector {
           let children = childrenRef as? [AXUIElement] else { return }
 
     for child in children {
-      collectLargeThumbnailSizes(element: child, screenArea: screenArea, screen: screen, sizes: &sizes, depth: depth + 1)
+      collectLargeThumbnailSizes(element: child, screens: screens, fallbackArea: fallbackArea, sizes: &sizes, depth: depth + 1)
     }
   }
 
@@ -415,11 +413,10 @@ class DockAXInspector {
   func collectThumbnailFrames() -> [(title: String, frame: CGRect)] {
     guard let pid = dockPID else { return [] }
     let dockApp = AXUIElementCreateApplication(pid)
-    let screen = NSScreen.main?.frame ?? CGRect(x: 0, y: 0, width: 1920, height: 1080)
-    let screenArea = screen.width * screen.height
+    let context = multiScreenContext
 
     var results: [MCThumbnail] = []
-    collectThumbnails(element: dockApp, screenArea: screenArea, screen: screen, results: &results, depth: 0)
+    collectThumbnails(element: dockApp, screens: context.frames, fallbackArea: context.totalArea, results: &results, depth: 0)
     return results.map { (title: $0.displayTitle, frame: $0.axFrame) }
   }
 
@@ -446,11 +443,10 @@ class DockAXInspector {
     guard let pid = dockPID else { return [] }
 
     let dockApp = AXUIElementCreateApplication(pid)
-    let screen = NSScreen.main?.frame ?? CGRect(x: 0, y: 0, width: 1920, height: 1080)
-    let screenArea = screen.width * screen.height
+    let context = multiScreenContext
 
     var results: [MCThumbnail] = []
-    collectThumbnails(element: dockApp, screenArea: screenArea, screen: screen, results: &results, depth: 0)
+    collectThumbnails(element: dockApp, screens: context.frames, fallbackArea: context.totalArea, results: &results, depth: 0)
     resolveEmptyTitles(&results)
     return results
   }
@@ -505,7 +501,32 @@ class DockAXInspector {
     }
   }
 
-  private func collectThumbnails(element: AXUIElement, screenArea: CGFloat, screen: CGRect, results: inout [MCThumbnail], depth: Int) {
+
+  /// 多屏上下文：全部屏幕 frame + 总面积（缩略图判定按所在屏校准，2026-09-18 修复
+  /// 外接屏在主屏上方/下方时缩略图被主屏校准过滤器误排除的缺陷）
+  private var multiScreenContext: (frames: [CGRect], totalArea: CGFloat) {
+    let frames = NSScreen.screens.map { $0.frame }
+    let totalArea = frames.reduce(0) { $0 + $1.width * $1.height }
+    return (frames, max(totalArea, 1))
+  }
+
+  /// 缩略图所在屏的面积（按中心点判定）；不在任何屏内则用最大屏面积
+  private func screenAreaForThumbnail(_ frame: CGRect, frames: [CGRect], fallbackArea: CGFloat) -> CGFloat {
+    let center = CGPoint(x: frame.midX, y: frame.midY)
+    let containing = frames.filter { $0.contains(center) }
+    if let s = containing.first {
+      return max(s.width * s.height, 1)
+    }
+    return fallbackArea
+  }
+
+  /// 缩略图是否落在任意屏幕范围内（替代旧的「minY < 主屏高度-100」单屏判定：
+  /// 外接屏在主屏上方/下方时该判定会误排除合法缩略图）
+  private func frameIntersectsAnyScreen(_ frame: CGRect, frames: [CGRect]) -> Bool {
+    frames.contains { $0.intersects(frame) }
+  }
+
+  private func collectThumbnails(element: AXUIElement, screens: [CGRect], fallbackArea: CGFloat, results: inout [MCThumbnail], depth: Int) {
     guard depth < 15 else { return }
 
     let role = getStringAttribute(element, kAXRoleAttribute) ?? "nil"
@@ -523,16 +544,16 @@ class DockAXInspector {
 
     if role == kAXButtonRole {
       if let p = pos, let s = size, s.width > 50, s.height > 50 {
+        let frame = CGRect(origin: p, size: s)
+        // 面积比按缩略图所在屏的面积校准（单窗口大缩略图不再被主屏校准误拒）
         let area = s.width * s.height
-        let areaRatio = area / screenArea
-        if areaRatio > 0.002, areaRatio < 0.6 {
-          let frame = CGRect(origin: p, size: s)
-          let cgScreenHeight = screen.height
-          if frame.minY < cgScreenHeight - 100 {
-            if !title.hasPrefix("桌面") && !title.hasPrefix("Desktop") {
-              Logger.debug("THUMB: title='\(title)' role=\(role) frame=(\(Int(p.x)),\(Int(p.y)),\(Int(s.width)),\(Int(s.height)))", module: "DockAX")
-              results.append(MCThumbnail(axElement: element, axFrame: frame, title: title, resolvedTitle: nil, pid: nil, windowID: nil))
-            }
+        let areaRatio = area / screenAreaForThumbnail(frame, frames: screens, fallbackArea: fallbackArea)
+        // 在屏判定：与任意屏幕相交（外接屏在主屏上方/下方时不再被排除）
+        if areaRatio > 0.002, areaRatio < 0.6,
+           frameIntersectsAnyScreen(frame, frames: screens) {
+          if !title.hasPrefix("桌面") && !title.hasPrefix("Desktop") {
+            Logger.debug("THUMB: title='\(title)' role=\(role) frame=(\(Int(p.x)),\(Int(p.y)),\(Int(s.width)),\(Int(s.height)))", module: "DockAX")
+            results.append(MCThumbnail(axElement: element, axFrame: frame, title: title, resolvedTitle: nil, pid: nil, windowID: nil))
           }
         }
       }
@@ -543,7 +564,7 @@ class DockAXInspector {
           let children = childrenRef as? [AXUIElement] else { return }
 
     for child in children {
-      collectThumbnails(element: child, screenArea: screenArea, screen: screen, results: &results, depth: depth + 1)
+      collectThumbnails(element: child, screens: screens, fallbackArea: fallbackArea, results: &results, depth: depth + 1)
     }
   }
 
