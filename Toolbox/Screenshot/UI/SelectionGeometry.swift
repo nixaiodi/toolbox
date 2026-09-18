@@ -119,7 +119,7 @@ extension SelectionView {
     /// 静默套用重映射结果（不进撤销栈；数量恒等，下标安全）
     private func applyGeometry(_ base: [Annotation], orig: NSRect, to newR: NSRect) {
         confirmedRect = newR
-        let mapped = Self.remapped(base, from: orig, to: newR)
+        let mapped = Self.remapped(base, from: orig, to: newR, snapScale: pixelSnapScale)
         guard mapped.count == engine.items.count else { return }
         for i in engine.items.indices { engine.mutateItem(at: i) { $0 = mapped[i] } }
         overlayDirty = true
@@ -127,11 +127,17 @@ extension SelectionView {
         needsDisplay = true
     }
 
+    /// 冻结帧像素网格（点 → 像素的吸附比例）：标注重映射时按它吸附，每帧落点恒定
+    private var pixelSnapScale: CGSize {
+        CGSize(width: CGFloat(frozenFrame.image.width) / max(bounds.width, 1),
+               height: CGFloat(frozenFrame.image.height) / max(bounds.height, 1))
+    }
+
     /// 收笔：还原快照 → perform 批量替换（撤销完整往返）→ 重生成马赛克底图
     private func finishGeometry(snapshot: [Annotation], orig: NSRect) {
         let newR = confirmedRect ?? orig
         applySilently(snapshot, from: orig, to: newR)
-        let mapped = Self.remapped(snapshot, from: orig, to: newR)
+        let mapped = Self.remapped(snapshot, from: orig, to: newR, snapScale: pixelSnapScale)
         if !mapped.isEmpty, newR != orig {
             engine.perform(ReplaceAllItemsCommand(old: snapshot, new: mapped))
         }
@@ -152,14 +158,25 @@ extension SelectionView {
     /// 旧实现漏了翻转（ay = minY + y·height，把 y 向下当 y 向上用），端到端效果
     /// = 标注垂直位移 2×选区中心位移 → 拖边框时标注 1:1 跟着边走（用户看到的
     /// 「标注反向移动」）；此前测试只验证两点相对位移一致，镜像不破坏相对关系故未拦截。
+    ///
+    /// snapScale != nil 时把绝对坐标吸附到冻结帧像素网格（2026-09-18 用户反馈）：
+    /// 调整选区大小时每帧反算的绝对坐标落在小数点上，合成图栅格化量化到不同
+    /// 像素 → 标注亚像素抖动。吸附后每帧落点恒为整数像素，零抖动（偏差 ≤ 半像素）。
     static func remapped(_ items: [Annotation], from old: NSRect,
-                         to new: NSRect) -> [Annotation] {
+                         to new: NSRect, snapScale: CGSize? = nil) -> [Annotation] {
         guard old.width > 0, old.height > 0, new.width > 0, new.height > 0 else { return [] }
+        func snap(_ v: CGFloat, scale: CGFloat) -> CGFloat {
+            scale > 0 ? (v * scale).rounded() / scale : v
+        }
         return items.map { item in
             var it = item
             it.points = item.points.map { pt in
-                let ax = old.minX + pt.x * old.width
-                let ay = old.minY + (1 - pt.y) * old.height
+                var ax = old.minX + pt.x * old.width
+                var ay = old.minY + (1 - pt.y) * old.height
+                if let s = snapScale {
+                    ax = snap(ax, scale: s.width)
+                    ay = snap(ay, scale: s.height)
+                }
                 return CGPoint(x: (ax - new.minX) / new.width,
                                y: 1 - (ay - new.minY) / new.height)
             }
@@ -169,7 +186,7 @@ extension SelectionView {
 
     /// 静默套用（供收笔前的还原动作）
     func applySilently(_ base: [Annotation], from old: NSRect, to new: NSRect) {
-        let mapped = Self.remapped(base, from: old, to: new)
+        let mapped = Self.remapped(base, from: old, to: new, snapScale: pixelSnapScale)
         guard mapped.count == engine.items.count else { return }
         for i in engine.items.indices { engine.mutateItem(at: i) { $0 = mapped[i] } }
     }
