@@ -149,6 +149,51 @@ class DockAXInspector {
 
   func getThumbnailAt(mouseLocation: CGPoint) -> MCThumbnail? {
     let thumbnails = getCachedThumbnails()
+    return hitTest(thumbnails: thumbnails, mouseLocation: mouseLocation)
+  }
+
+  /// 悬停路径专用（2026-09-18 用户反馈首悬停卡顿）：缓存未过期返回缓存；
+  /// 过期时返回旧缓存并**后台异步**刷新，绝不在鼠标移动路径同步重遍历 AX 树。
+  /// 缓存为空（无任何快照）才同步取一次。红点框短暂过期靠下一次 mouseMoved 自愈。
+  func getThumbnailAtForHover(mouseLocation: CGPoint) -> MCThumbnail? {
+    lock.lock()
+    let fresh = Date().timeIntervalSince(lastCacheTime) < cacheDuration
+    let cached = cachedThumbnails
+    lock.unlock()
+
+    if !fresh && cached.isEmpty {
+      // 完全没有快照：同步取一次（激活后播种的快照正常不会走到这里）
+      let thumbs = fetchThumbnails()
+      lock.lock()
+      cachedThumbnails = thumbs
+      lastCacheTime = Date()
+      lock.unlock()
+      return hitTest(thumbnails: thumbs, mouseLocation: mouseLocation)
+    }
+    if !fresh {
+      refreshCacheInBackground()
+    }
+    return hitTest(thumbnails: cached, mouseLocation: mouseLocation)
+  }
+
+  private func refreshCacheInBackground() {
+    // 防重入：已有后台刷新在跑就不重复（简单标记）
+    guard !isRefreshingInBackground else { return }
+    isRefreshingInBackground = true
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      guard let self else { return }
+      let thumbs = self.fetchThumbnails()
+      self.lock.lock()
+      self.cachedThumbnails = thumbs
+      self.lastCacheTime = Date()
+      self.lock.unlock()
+      self.isRefreshingInBackground = false
+    }
+  }
+  private var isRefreshingInBackground = false
+
+  /// 缓存命中判定（纯本地，无 AX 调用）
+  private func hitTest(thumbnails: [MCThumbnail], mouseLocation: CGPoint) -> MCThumbnail? {
     guard !thumbnails.isEmpty else { return nil }
 
     let cgMouse = CGWindowHelpers.flippedPointToCG(mouseLocation)

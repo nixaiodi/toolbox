@@ -169,7 +169,10 @@ class MissionControlDetector: NSObject, ObservableObject {
     } else if !layersNow && !isMissionControlActive {
       // MC 持续关闭：跳过
     } else {
-      // 兜底：状态不一致时做一次完整检测
+      // 兜底：状态不一致（layer 已在但未激活）——视为 pending 豁免稳定性双轮，
+      // 红点尽快出现（2026-09-18 用户反馈）；布局未稳的短暂偏差靠 hover 实时刷新自愈
+      pendingAXExposeActivation = true
+      if firstDetectedTime == nil { firstDetectedTime = Date() }
       performCheck()
     }
   }
@@ -182,14 +185,14 @@ class MissionControlDetector: NSObject, ObservableObject {
     guard axObserver == nil else { return }
     guard let wmPID = NSRunningApplication.runningApplications(
       withBundleIdentifier: "com.apple.WindowManager").first?.processIdentifier else {
-      Logger.debug("WindowManager process not found — polling fallback", module: "MCDetect")
+      Logger.info("MC detect: WindowManager process not found — polling fallback", module: "MCDetect")
       return
     }
     let wmApp = AXUIElementCreateApplication(wmPID)
     var observer: AXObserver?
     let status = AXObserverCreate(wmPID, axObserverCallback, &observer)
     guard status == .success, let observer = observer else {
-      Logger.debug("WM AXObserverCreate failed (status=\(status)) — polling fallback", module: "MCDetect")
+      Logger.info("MC detect: WM AXObserverCreate failed (status=\(status)) — polling fallback", module: "MCDetect")
       return
     }
     var installedAny = false
@@ -199,13 +202,29 @@ class MissionControlDetector: NSObject, ObservableObject {
       }
     }
     guard installedAny else {
-      Logger.debug("WM AXExpose notifications rejected — polling fallback", module: "MCDetect")
+      Logger.info("MC detect: WM AXExpose notifications rejected — polling fallback", module: "MCDetect")
       return
     }
     self.axObserver = observer
     self.dockElement = wmApp
     CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
     Logger.info("WM AXExpose observer installed — event-driven MC detection armed", module: "MCDetect")
+  }
+
+  /// 三指上滑 / F3 / ⌃↑ 直连（事件回调）：打开 MC 的主路径——
+  /// 触发即 arm burst + 立即探测，激活不等兜底轮询（空闲档最坏 3s 才看到小红点）。
+  /// 零轮询、零功耗增量（事件驱动）。
+  func armBurstFromKey() {
+    guard !isSleeping else { return }
+    guard !isMissionControlActive else { return }   // 已激活（F3 关闭 MC）不 arm
+    burstUntil = Date().addingTimeInterval(burstDuration)
+    lastActivityAt = Date()
+    if DockAXInspector.usesWindowManager {
+      windowManagerPollTick()
+    } else {
+      // 旧系统：Dock AXObserver 为主信号，手势/按键路径立即补一次 pending 检测
+      schedulePendingActivation()
+    }
   }
 
   /// 监听 MC 宿主进程重启（crash / killall），自动重新安装检测
@@ -396,7 +415,9 @@ class MissionControlDetector: NSObject, ObservableObject {
   private let requiredStableRounds: Int = 2
   private let frameTolerance: CGFloat = 5.0
   private var firstDetectedTime: Date?
-  private let minimumActivationDelay: TimeInterval = 0.35
+  /// 最小激活延迟：等 MC 动画起势（2026-09-18 用户反馈小红点太慢，0.35→0.2；
+  /// 激活后布局由 hover 实时刷新，动画中的轻微偏差无感知）
+  private let minimumActivationDelay: TimeInterval = 0.2
 
   func startDetection() {
     if isMissionControlActive {
@@ -524,4 +545,30 @@ private func axObserverCallback(
   DispatchQueue.main.async {
     detector.handleAXNotification(name)
   }
+}
+
+/// MC 打开按键监听（F3 / ⌃↑）：挂在统一 EventTap 上（keyDown 已在掩码内，
+/// 不新增 tap、不新增唤醒源），listen-only 零消费——按下即 arm burst，
+/// 激活不再等兜底轮询（2026-09-18 用户反馈小红点出现太慢）。
+final class MCOpenKeyWatcher: EventHandler {
+
+  var eventMask: CGEventMask { 1 << CGEventType.keyDown.rawValue }
+  var needsDefaultTap: Bool { false }   // listen-only：只看按键不消费
+  weak var detector: MissionControlDetector?
+
+  func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> EventTapResult {
+    guard type == .keyDown else { return .passthrough }
+    let flags = event.flags
+    let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+    let isF3 = keyCode == 99 && flags.intersection([.maskCommand, .maskAlternate, .maskControl]).isEmpty
+    let isCtrlUp = keyCode == 126 && flags.contains(.maskControl)
+        && flags.intersection([.maskCommand, .maskAlternate, .maskShift]).isEmpty
+    guard isF3 || isCtrlUp else { return .passthrough }
+    DispatchQueue.main.async { [weak self] in
+      self?.detector?.armBurstFromKey()
+    }
+    return .passthrough
+  }
+
+  func tapDisabled() {}
 }

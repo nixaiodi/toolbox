@@ -21,6 +21,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   // MARK: - Core Engine
 
   private var missionControlDetector: MissionControlDetector?
+  private var threeFingerSwipeDetector: ThreeFingerSwipeDetector?
   private var windowHoverTracker: WindowHoverTracker?
   private var keyboardInterceptor: KeyboardInterceptor?
   private var highlightManager: HighlightOverlayManager?
@@ -415,6 +416,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     self.highlightManager = highlight
     self.actionExecutor = executor
 
+    // --- 三指上滑手势监听（2026-09-18）：MultitouchSupport 私有框架，零权限零常驻成本。
+    // 手势即 arm burst + 立即探测，MC 激活不再等兜底轮询（空闲档最坏 3s）。
+    // 加载失败自动降级（键盘 F3/⌃↑ 直连 + 空间切换通知 + 兜底轮询仍在）。
+    let swipeDetector = ThreeFingerSwipeDetector()
+    swipeDetector.onSwipeUp = { [weak self] in
+      self?.missionControlDetector?.armBurstFromKey()
+    }
+    swipeDetector.start()
+    self.threeFingerSwipeDetector = swipeDetector
+
     Logger.info("Core engine initialized successfully (v7.0)", module: "AppDelegate")
   }
 
@@ -430,6 +441,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     scrollWheelFlipper?.uninstall()
     highlightManager?.endSession()   // P-7：会话期 tap 一并注销（eventTapManager.uninstall 也会整体拆，双保险）
     missionControlDetector?.stopDetection()
+    threeFingerSwipeDetector?.stop()
     windowHoverTracker?.stopTracking()
     eventTapManager?.uninstall()
     eventTapManager = nil

@@ -48,7 +48,7 @@ class WindowHoverTracker: NSObject, ObservableObject {
     guard isMCActive else { return nil }
     let mouseLocation = NSEvent.mouseLocation
 
-    guard let thumbnail = dockInspector.getThumbnailAt(mouseLocation: mouseLocation) else {
+    guard let thumbnail = dockInspector.getThumbnailAtForHover(mouseLocation: mouseLocation) else {
       return nil
     }
 
@@ -143,7 +143,7 @@ class WindowHoverTracker: NSObject, ObservableObject {
 
     let mouseLocation = NSEvent.mouseLocation
 
-    guard let thumbnail = dockInspector.getThumbnailAt(mouseLocation: mouseLocation) else {
+    guard let thumbnail = dockInspector.getThumbnailAtForHover(mouseLocation: mouseLocation) else {
       setCurrentHoverWindowIfChanged(nil)
       return
     }
