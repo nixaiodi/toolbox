@@ -59,9 +59,11 @@ class ScrollWheelFlipper: EventHandler {
     }
   }
 
-  /// 返回值仅表示安装是否成功；调用点（AppDelegate 启停/唤醒）有意忽略它
+  /// 返回值仅表示安装是否成功；调用点（AppDelegate 启停/唤醒）有意忽略它。
+  /// 功能关闭态不注册（滚轮事件不流经统一 tap，P-2 关干净）。
   @discardableResult
   func install() -> Bool {
+    guard isEnabled else { return false }
     guard let manager = eventTapManager else {
       Logger.error("ScrollWheelFlipper: EventTapManager not set", module: "ScrollFlip")
       return false

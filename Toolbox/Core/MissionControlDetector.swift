@@ -40,8 +40,11 @@ class MissionControlDetector: NSObject, ObservableObject {
 
     if DockAXInspector.usesWindowManager {
       // macOS 26+：Mission Control 由 WindowManager 渲染，Dock AXExpose 通知不再触发。
-      // 改为轮询 WindowManager AX 树（checkMissionControlActive 内部已指向 WM 进程）。
+      // 事件驱动首选：把 AXObserver 注册到 WindowManager 进程的 AXExpose 通知
+      // （AX 接口公开，WM 进程同样可注册；若通知触发即纯事件驱动）。
+      // 动态间隔兜底轮询：空间切换/刚有活动后 1s，闲置 1 分钟后放宽 3s（能耗优先）。
       Logger.info("Using WindowManager polling for MC detection (macOS 26+)", module: "MCDetect")
+      tryInstallWindowManagerAXObserver()
       startWindowManagerPolling()
       axObserverInstalled = true
       return
@@ -81,14 +84,17 @@ class MissionControlDetector: NSObject, ObservableObject {
     axObserverInstalled = true
   }
 
-  /// macOS 26+：轮询检测 MC 开关（无事件通知可用）
+  /// macOS 26+：轮询检测 MC 开关（无公开事件通知可用）
   private var previousMCLayersPresent = false
-  /// 空间切换后的短时 burst：1s 内把探测间隔收紧到 90ms，之后回到空闲间隔。
+  /// 空间切换后的短时 burst：1s 内把探测间隔收紧到 90ms，之后回动态档。
   /// MC 打开历史上都会触发 activeSpaceDidChangeNotification（P-8 一级触发），
-  /// 触发即 burst + 立即探测——激活延迟与轮询间隔无关。空闲轮询只是
-  /// 「通知不触发时的兜底」，故放缓到 1s 降能耗（能耗红线：空闲期无常驻高频唤醒）。
+  /// 触发即 burst + 立即探测——激活延迟与轮询间隔无关。轮询只是兜底。
   private var burstUntil: Date?
-  private let basePollInterval: TimeInterval = 1.0
+  /// 动态间隔：最近有活动（空间切换/状态跳变）1 分钟内 1s，闲置后放宽 3s（能耗红线：空闲期无常驻高频唤醒）
+  private var lastActivityAt = Date()
+  private let activePollInterval: TimeInterval = 1.0
+  private let idlePollInterval: TimeInterval = 3.0
+  private let idleAfter: TimeInterval = 60
   private let burstPollInterval: TimeInterval = 0.09
   private let burstDuration: TimeInterval = 1.0
 
@@ -117,15 +123,16 @@ class MissionControlDetector: NSObject, ObservableObject {
   }
 
   private func currentPollInterval() -> TimeInterval {
-    guard let burstUntil, Date() < burstUntil else { return basePollInterval }
-    return burstPollInterval
+    if let burstUntil, Date() < burstUntil { return burstPollInterval }
+    return Date().timeIntervalSince(lastActivityAt) < idleAfter ? activePollInterval : idlePollInterval
   }
 
   private func startWindowManagerPolling() {
     stopFallbackPolling()
     previousMCLayersPresent = false
-    // 空闲 1s 兜底轮询；空间切换后 1s 内 burst 到 90ms。每 tick 只做廉价 CGWindowList 检查，
-    // 仅状态切换时才做完整 AX 遍历。
+    lastActivityAt = Date()
+    // 动态间隔兜底轮询：活跃 1s / 闲置 3s；空间切换后 1s 内 burst 到 90ms。
+    // 每 tick 只做廉价 CGWindowList 检查，仅状态切换时才做完整 AX 遍历。
     scheduleWindowManagerTick()
   }
 
@@ -147,12 +154,14 @@ class MissionControlDetector: NSObject, ObservableObject {
 
     if layersNow && !wasPresent {
       // MC 刚打开：跳过稳定性等待，立即完整检测一次
+      lastActivityAt = Date()
       pendingAXExposeActivation = true
       firstDetectedTime = Date()
       Logger.debug("Exposé surface appeared — activating", module: "MCDetect")
       performCheck()
     } else if !layersNow && wasPresent {
       // MC 刚关闭：P-8 即时失活
+      lastActivityAt = Date()
       Logger.debug("Exposé surface disappeared — instant deactivation (P-8)", module: "MCDetect")
       deactivateMissionControl()
     } else if layersNow && isMissionControlActive {
@@ -163,6 +172,40 @@ class MissionControlDetector: NSObject, ObservableObject {
       // 兜底：状态不一致时做一次完整检测
       performCheck()
     }
+  }
+
+  /// macOS 26+：事件驱动首选——把 AXObserver 注册到 WindowManager 进程的 AXExpose
+  /// 通知（AX 接口公开，WM 进程同样可注册；此前只对 Dock 注册过，26+ Dock 通知失效）。
+  /// 注册失败/通知不触发时由动态间隔兜底轮询覆盖，零功能风险。
+  /// （李工 2026-09-18：私有/底层 API 放开，能耗优先，事件信号能用就用。）
+  private func tryInstallWindowManagerAXObserver() {
+    guard axObserver == nil else { return }
+    guard let wmPID = NSRunningApplication.runningApplications(
+      withBundleIdentifier: "com.apple.WindowManager").first?.processIdentifier else {
+      Logger.debug("WindowManager process not found — polling fallback", module: "MCDetect")
+      return
+    }
+    let wmApp = AXUIElementCreateApplication(wmPID)
+    var observer: AXObserver?
+    let status = AXObserverCreate(wmPID, axObserverCallback, &observer)
+    guard status == .success, let observer = observer else {
+      Logger.debug("WM AXObserverCreate failed (status=\(status)) — polling fallback", module: "MCDetect")
+      return
+    }
+    var installedAny = false
+    for name in ["AXExposeShowAllWindows", "AXExposeShowFrontWindows", "AXExposeShowDesktop", "AXExposeExit"] {
+      if AXObserverAddNotification(observer, wmApp, name as CFString, Unmanaged.passUnretained(self).toOpaque()) == .success {
+        installedAny = true
+      }
+    }
+    guard installedAny else {
+      Logger.debug("WM AXExpose notifications rejected — polling fallback", module: "MCDetect")
+      return
+    }
+    self.axObserver = observer
+    self.dockElement = wmApp
+    CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+    Logger.info("WM AXExpose observer installed — event-driven MC detection armed", module: "MCDetect")
   }
 
   /// 监听 MC 宿主进程重启（crash / killall），自动重新安装检测
@@ -316,7 +359,8 @@ class MissionControlDetector: NSObject, ObservableObject {
       return
     }
     // 打开 MC / 切空间：立即 arm 1s burst，并立刻做一次廉价 layer 探测——
-    // 不必等下一轮 350ms。若 layer 已出现则当场激活（pending 快路径）。
+    // 不必等下一轮动态间隔。若 layer 已出现则当场激活（pending 快路径）。
+    lastActivityAt = Date()
     burstUntil = Date().addingTimeInterval(burstDuration)
     if DockAXInspector.usesWindowManager {
       Logger.debug("Space changed while idle — arming burst + immediate probe", module: "MCDetect")

@@ -9,7 +9,9 @@
 //
 // 本模块的节能设计（李工红线：能耗最优）：
 // - 全模块唯一 Timer；功能关闭即 invalidate 归零（无任何残留）
-// - 动态间隔：面板打开 0.3s → 常态 0.5s → 面板关闭且闲置 10 分钟后放宽 2s
+// - 动态间隔：面板打开 0.3s → 常态 0.5s → 面板关闭且闲置 5 分钟后放宽 4s
+// - 事件驱动快路径：⌘C/⌘X 按键（CopyKeyWatcher，挂在统一事件 tap 上）立即触发一次
+//   检查并回到活跃间隔——键盘复制零延迟入库，兜底轮询因此可以大幅放缓
 // - timer.tolerance = 间隔 × 0.5，允许系统合并唤醒
 // - 轮询回调 O(1)：changeCount 未变化立即返回，不触碰剪贴板内容
 // - 清理/裁剪不另开定时器：搭轮询节拍车（约每分钟一次廉价检查）
@@ -31,10 +33,10 @@ final class ClipboardMonitor {
   private static let baseInterval: TimeInterval = 0.5
   /// 面板打开时的活跃间隔
   private static let activeInterval: TimeInterval = 0.3
-  /// 闲置放宽间隔（面板关闭 + 连续无变化超过 idleThreshold）
-  private static let idleInterval: TimeInterval = 2.0
+  /// 闲置放宽间隔（面板关闭 + 连续无变化超过 idleThreshold；⌘C/⌘X 快路径兜底，可放宽）
+  private static let idleInterval: TimeInterval = 4.0
   /// 进入闲置状态的阈值（秒）
-  private static let idleThreshold: TimeInterval = 600
+  private static let idleThreshold: TimeInterval = 300
   /// tolerance 占间隔的比例（tinycast 0.1/0.5=0.2，CopyQ 更激进；取 0.5 兼顾响应）
   private static let toleranceRatio: Double = 0.5
 
@@ -99,6 +101,17 @@ final class ClipboardMonitor {
     isPanelVisible = visible
     if isRunning {
       scheduleTimer()
+    }
+  }
+
+  /// ⌘C/⌘X 按键触发（CopyKeyWatcher）：立即检查一次并回到活跃间隔。
+  /// 事件驱动快路径——键盘复制零延迟入库；兜底轮询因此可放宽到 4s。
+  func notePossibleCopy() {
+    guard isRunning else { return }
+    poll()
+    if !isPanelVisible, timer != nil,
+       timer?.timeInterval != Self.baseInterval, timer?.timeInterval != Self.activeInterval {
+      scheduleTimer()   // 闲置档回到活跃档（仅状态切换时重建一次）
     }
   }
 
@@ -323,4 +336,28 @@ final class ClipboardMonitor {
       maxItems: settingsService.clipboardMaxItems
     )
   }
+}
+
+/// ⌘C/⌘X 按键监听（事件驱动捕获触发）：键盘复制立即触发一次剪切板检查。
+/// 挂在统一 EventTap 上（键盘 keyDown 已在掩码内，不新增 tap、不新增唤醒源）；
+/// 只看 ⌘C/⌘X 不消费任何事件；右键菜单/菜单栏复制由慢速兜底轮询覆盖。
+final class CopyKeyWatcher: EventHandler {
+
+  var eventMask: CGEventMask { 1 << CGEventType.keyDown.rawValue }
+  var needsDefaultTap: Bool { false }   // listen-only：只看按键不消费
+  /// 命中 ⌘C/⌘X（主队列回调）
+  var onPossibleCopy: (() -> Void)?
+
+  func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> EventTapResult {
+    guard type == .keyDown,
+          event.flags.contains(.maskCommand),
+          event.getIntegerValueField(.keyboardEventKeycode) == 8
+              || event.getIntegerValueField(.keyboardEventKeycode) == 7 else {   // C / X
+      return .passthrough
+    }
+    DispatchQueue.main.async { [weak self] in self?.onPossibleCopy?() }
+    return .passthrough
+  }
+
+  func tapDisabled() {}
 }

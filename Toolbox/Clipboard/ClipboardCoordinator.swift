@@ -23,7 +23,16 @@ final class ClipboardCoordinator {
   /// 键盘 keyDown 已在统一 tap 掩码内，不新增 tap、不新增唤醒源）
   func register(with manager: EventTapManager) {
     hotkeyManager.register(with: manager)
+    tapManager = manager
   }
+
+  private weak var tapManager: EventTapManager?
+  /// ⌘C/⌘X 快路径：键盘复制立即触发捕获（事件驱动，能量耗优先）
+  private lazy var copyKeyWatcher: CopyKeyWatcher = {
+    let watcher = CopyKeyWatcher()
+    watcher.onPossibleCopy = { [weak self] in self?.monitor.notePossibleCopy() }
+    return watcher
+  }()
 
   /// 面板懒创建：首次呼出才构建窗口
   private var panelController: ClipboardPanelController?
@@ -50,6 +59,7 @@ final class ClipboardCoordinator {
     store.open(at: ToolboxStorage.clipboardDirectory)
     applyHotkey()
     monitor.start()
+    if let tapManager { tapManager.register(copyKeyWatcher) }
     Logger.info("剪切板功能已启用", module: "Clipboard")
   }
 
@@ -57,6 +67,7 @@ final class ClipboardCoordinator {
     guard isActive else { return }
     isActive = false
     hotkeyManager.uninstall()
+    tapManager?.unregister(copyKeyWatcher)
     panelController?.hide()
     panelController = nil  // 连面板窗口/SwiftUI 树一起释放，做到零残留
     monitor.stop()
