@@ -25,31 +25,33 @@ import AppKit
 import CoreGraphics
 
 // CGSMainConnectionID() 由 EdgeDockCoordinator 声明（返回 CInt），此处复用
-private let CGS_CONNECTION = CGSConnectionID(UInt32(CGSMainConnectionID()))
+let CGS_CONNECTION = CGSConnectionID(UInt32(CGSMainConnectionID()))
 
-private typealias CGSConnectionID = UInt32
+typealias CGSConnectionID = UInt32
 
-private typealias CGSConnectionNotifyProc = @convention(c) (
+typealias CGSConnectionNotifyProc = @convention(c) (
   _ event: UInt32, _ data: UnsafeMutableRawPointer?, _ dataLength: Int,
   _ context: UnsafeMutableRawPointer?, _ cid: CGSConnectionID
 ) -> Void
 
-// SkyLight 符号在 macOS 27 上不进链接器 tbd（未导出），全部 dlopen/dlsym 动态加载
-private let skyLightHandle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
-private typealias SLSRegisterConnectionNotifyProcFn = @convention(c) (
+// SkyLight 符号在 macOS 27 上不进链接器 tbd（未导出），dlopen/dlsym 动态加载（函数作用域）
+typealias SLSRegisterConnectionNotifyProcFn = @convention(c) (
   CGSConnectionID, CGSConnectionNotifyProc, UInt32, UnsafeMutableRawPointer?
 ) -> CGError
-private let slsRegisterConnectionNotifyProc: SLSRegisterConnectionNotifyProcFn? = {
-  guard let sym = dlsym(skyLightHandle, "SLSRegisterConnectionNotifyProc") else { return nil }
-  return unsafeBitCast(sym, to: SLSRegisterConnectionNotifyProcFn.self)
-}()
-private typealias SLSRequestNotificationsForWindowsFn = @convention(c) (
+typealias SLSRequestNotificationsForWindowsFn = @convention(c) (
   CGSConnectionID, UnsafeMutablePointer<CGWindowID>, Int32
 ) -> CGError
-private let slsRequestNotifications: SLSRequestNotificationsForWindowsFn? = {
-  guard let sym = dlsym(skyLightHandle, "SLSRequestNotificationsForWindows") else { return nil }
-  return unsafeBitCast(sym, to: SLSRequestNotificationsForWindowsFn.self)
-}()
+func loadSkyLightSymbols() -> (register: SLSRegisterConnectionNotifyProcFn?, request: SLSRequestNotificationsForWindowsFn?) {
+  let handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
+  guard let handle else { return (nil, nil) }
+  let register = dlsym(handle, "SLSRegisterConnectionNotifyProc").map {
+    unsafeBitCast($0, to: SLSRegisterConnectionNotifyProcFn.self)
+  }
+  let request = dlsym(handle, "SLSRequestNotificationsForWindows").map {
+    unsafeBitCast($0, to: SLSRequestNotificationsForWindowsFn.self)
+  }
+  return (register, request)
+}
 
 /// WindowServer 窗口生命周期事件源（Mission Control 开/关的纯事件信号）
 final class WindowServerEvents {
@@ -62,7 +64,7 @@ final class WindowServerEvents {
   var onSpaceTransitionLeadingEdge: (() -> Void)?
 
   private var started = false
-  nonisolated(unsafe) private static var sharedForCallback: WindowServerEvents?
+  nonisolated(unsafe) static var sharedForCallback: WindowServerEvents?
   /// 空间切换的风暴静默窗：1329/1401 会引发大量瞬时动画/快照窗口，0.5s 内忽略 create/destroy
   private var spaceTransitionUntil: TimeInterval = 0
   /// 节流：surfacesChanged 最小间隔（事件风暴下合并成一次廉价检查）
@@ -70,7 +72,7 @@ final class WindowServerEvents {
   private let minSurfacesInterval: TimeInterval = 0.15
   private var surfacesWorkItem: DispatchWorkItem?
 
-  private enum WsEvent: UInt32 {
+  enum WsEvent: UInt32 {
     case windowCreated = 811
     case windowDestroyed = 804
     case windowOrderedIn = 815
@@ -88,7 +90,7 @@ final class WindowServerEvents {
     started = true
     Self.sharedForCallback = self
 
-    guard let registerProc = slsRegisterConnectionNotifyProc else {
+    guard let registerProc = loadSkyLightSymbols().register else {
       Logger.info("WindowServerEvents: SkyLight symbols unavailable — event stream off, polling fallback", module: "MCDetect")
       return
     }
@@ -106,24 +108,37 @@ final class WindowServerEvents {
     Logger.info("WindowServerEvents: notify procs registered on cid \(CGS_CONNECTION)", module: "MCDetect")
   }
 
+  /// 事件流的锚点窗口（自建 1×1 无边框窗，保证 wid 合法——app 的第一个窗口可能是
+  /// 状态栏等特殊窗口，SkyLight opt-in 会陷阱，2026-09-18 实测）
+  private var anchorWindow: NSWindow?
+
   /// opt-in 至少一个窗口（事件流的开关，实测跳过连 811 都收不到）。
-  /// 用本进程任一有 windowNumber 的窗口（面板/HUD 常驻）；没有则交给 startDetection 重试。
+  /// 用自建锚点窗口（wid 保证合法）。
   func optInAtLeastOneWindow() {
-    guard let request = slsRequestNotifications else {
+    guard let request = loadSkyLightSymbols().request else {
       Logger.info("WindowServerEvents: SLSRequestNotificationsForWindows unavailable — event stream off", module: "MCDetect")
       return
     }
-    let wid = NSApplication.shared.windows
-      .compactMap { $0.windowNumber > 0 ? CGWindowID($0.windowNumber) : nil }
-      .first
-    guard let wid else {
-      Logger.info("WindowServerEvents: no own window to opt in yet — will retry", module: "MCDetect")
+    if anchorWindow == nil {
+      let w = NSWindow(contentRect: NSRect(x: -20, y: -20, width: 1, height: 1),
+                       styleMask: .borderless, backing: .buffered, defer: false)
+      w.isOpaque = false
+      w.backgroundColor = .clear
+      w.hasShadow = false
+      w.ignoresMouseEvents = true
+      w.alphaValue = 0.01
+      w.orderFrontRegardless()
+      anchorWindow = w
+    }
+    guard let anchor = anchorWindow, anchor.windowNumber > 0 else {
+      Logger.info("WindowServerEvents: anchor window unavailable", module: "MCDetect")
       return
     }
-    var list: [CGWindowID] = [wid]
-    let status = list.withUnsafeMutableBufferPointer { buffer in
-      request(CGS_CONNECTION, buffer.baseAddress!, 1)
-    }
+    let wid = CGWindowID(UInt32(anchor.windowNumber))
+    let pointer = UnsafeMutablePointer<CGWindowID>.allocate(capacity: 1)
+    pointer.initialize(to: wid)
+    defer { pointer.deinitialize(count: 1); pointer.deallocate() }
+    let status = request(CGS_CONNECTION, pointer, 1)
     Logger.info("WindowServerEvents: opted in wid \(wid) (status=\(status.rawValue))", module: "MCDetect")
   }
 

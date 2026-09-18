@@ -462,17 +462,16 @@ class MissionControlDetector: NSObject, ObservableObject {
     installAXObserver()
     installDockRelaunchObserver()
     // SkyLight 事件源（纯事件驱动）：窗口 create/destroy/进出层 → MC 开/关探测。
-    // opt-in 失败（启动时无自身窗口）时启动后 2s 重试一次。
-    WindowServerEvents.shared.onSurfacesChanged = { [weak self] in
-      self?.surfacesChangedFromWindowServer()
-    }
-    WindowServerEvents.shared.onSpaceTransitionLeadingEdge = { [weak self] in
-      self?.surfacesChangedFromWindowServer()
-    }
-    WindowServerEvents.shared.observe()
-    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+    // 延迟 0.5s 启动（移出引擎初始化调用栈，排查启动期崩溃）。
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+      WindowServerEvents.shared.onSurfacesChanged = { [weak self] in
+        self?.surfacesChangedFromWindowServer()
+      }
+      WindowServerEvents.shared.onSpaceTransitionLeadingEdge = { [weak self] in
+        self?.surfacesChangedFromWindowServer()
+      }
+      WindowServerEvents.shared.observe()
       WindowServerEvents.shared.optInAtLeastOneWindow()
-      _ = self // 捕获仅为了延迟语义
     }
   }
 
