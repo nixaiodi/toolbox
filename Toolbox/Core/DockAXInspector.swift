@@ -190,11 +190,15 @@ class DockAXInspector {
     }
   }
 
-  /// 延迟重遍历（合并去抖：连续触发只留最后一个；默认 0.6s 覆盖关闭窗口后的重排动画）
+  /// 延迟重遍历（合并去抖 + 最小间隔 1s：悬停未命中的连续触发不会饿死重遍历；
+  /// force=true 跳过节流，用于激活时的确定性双遍历。默认 0.6s 覆盖关闭后的重排动画）
   private var refreshWorkItem: DispatchWorkItem?
-  func scheduleSnapshotRefresh(delay: TimeInterval = 0.6) {
+  nonisolated(unsafe) private static var lastRefreshAt: TimeInterval = 0
+  func scheduleSnapshotRefresh(delay: TimeInterval = 0.6, force: Bool = false) {
+    if !force, Date().timeIntervalSince1970 - Self.lastRefreshAt < 1.0 { return }
     refreshWorkItem?.cancel()
     let work = DispatchWorkItem { [weak self] in
+      Self.lastRefreshAt = Date().timeIntervalSince1970
       self?.refreshSnapshotNow()
     }
     refreshWorkItem = work

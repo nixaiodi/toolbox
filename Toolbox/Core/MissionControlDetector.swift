@@ -480,7 +480,8 @@ class MissionControlDetector: NSObject, ObservableObject {
           self.dockInspector.setMCSnapshot(result.thumbnails)
           // 双遍历（2026-09-18 用户裁定）：0.5s 后再遍历一次，确保缩略图
           // 全部就位（外接屏/慢速弹出的缩略图），主屏外接屏都覆盖
-          self.dockInspector.scheduleSnapshotRefresh(delay: 0.5)
+          self.dockInspector.scheduleSnapshotRefresh(delay: 0.5, force: true)
+          self.dockInspector.scheduleSnapshotRefresh(delay: 1.5, force: true)
           self.onMissionControlActivated?()
         } else {
           Logger.info("Mission Control deactivated", module: "MCDetect")

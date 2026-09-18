@@ -135,6 +135,12 @@ class WindowHoverTracker: NSObject, ObservableObject {
     pollUpdate()
   }
 
+  /// 悬停未命中时的自愈重遍历（2026-09-18：MC 打开动画会持续数秒，慢速弹出的
+  /// 缩略图只有重遍历才能进快照；节流 1s，代价只发生在"本该有红点却没有"的时刻）
+  func scheduleMissHeal() {
+    dockInspector.scheduleSnapshotRefresh(delay: 0.3)
+  }
+
   func stopTracking() {
     guard isTracking else { return }
     isTracking = false
@@ -153,6 +159,9 @@ class WindowHoverTracker: NSObject, ObservableObject {
     let mouseLocation = NSEvent.mouseLocation
 
     guard let thumbnail = dockInspector.getThumbnailAtForHover(mouseLocation: mouseLocation) else {
+      // 未命中自愈：MC 打开动画会持续数秒，慢速弹出的缩略图需重遍历进快照
+      //（节流 1s；代价只发生在"本该有红点却没有"的时刻）
+      scheduleMissHeal()
       setCurrentHoverWindowIfChanged(nil)
       return
     }
