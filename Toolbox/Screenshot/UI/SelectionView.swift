@@ -940,9 +940,14 @@ final class SelectionView: NSView {
     /// 裁剪底图（缓存；预览与导出共用同一 cropping 结果；几何扩展亦复用）
     @discardableResult
     func cropImage(for sel: NSRect) -> CGImage? {
-        let pixel = CoordinateMapper.pixelRect(
+        var pixel = CoordinateMapper.pixelRect(
             fromViewRect: sel, viewSize: bounds.size,
             imageSize: CGSize(width: frozenFrame.image.width, height: frozenFrame.image.height))
+        // 钳制到图像范围：跨屏拖拽/悬停时 sel 可能越出本屏冻结帧
+        // （实测 pixel=(3930,-638) 越界，cropping 返回填充垃圾图 = 画面模糊）
+        pixel = pixel.intersection(CGRect(x: 0, y: 0, width: frozenFrame.image.width,
+                                          height: frozenFrame.image.height))
+        guard !pixel.isNull, pixel.width >= 1, pixel.height >= 1 else { return nil }
         if pixel != cachedCropPixel {
             cachedCropImage = frozenFrame.image.cropping(to: pixel)
             cachedCropPixel = pixel
@@ -950,11 +955,23 @@ final class SelectionView: NSView {
         return cachedCropImage
     }
 
-    /// 选区内"去遮罩"：复用导出同款 cropping 路径（AGENTS.md 决策 2026-08-23）
+    /// 裁剪图的像素精确目标矩形：由取整后的像素矩形反解回点空间，
+    /// 保证「N 像素 → N×scale 像素」严格 1:1，无每帧重采样（框选画面模糊/游动根因）。
+    private func pixelExactRect(for pixel: CGRect) -> NSRect {
+        let sx = CGFloat(frozenFrame.image.width) / max(bounds.width, 1)
+        let sy = CGFloat(frozenFrame.image.height) / max(bounds.height, 1)
+        return NSRect(x: CGFloat(pixel.minX) / sx,
+                      y: bounds.height - CGFloat(pixel.maxY) / sy,
+                      width: CGFloat(pixel.width) / sx,
+                      height: CGFloat(pixel.height) / sy)
+    }
+
+    /// 选区内"去遮罩"：像素精确 1:1 绘制（不进 NSImage 双线性重采样）
     private func drawUndimmed(_ sel: NSRect) {
-        if let sub = cropImage(for: sel) {
-            NSImage(cgImage: sub, size: sel.size).draw(in: sel, from: .zero, operation: .copy, fraction: 1)
-        }
+        guard let sub = cropImage(for: sel), let pixel = cachedCropPixel,
+              let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ctx.interpolationQuality = .none
+        ctx.draw(sub, in: pixelExactRect(for: pixel))
     }
 
     /// 标注阶段整图预览：直接调用导出用的 AnnotationRenderer.composite(base:)，
@@ -972,8 +989,10 @@ final class SelectionView: NSView {
             cachedComposed = (sig, image)
             overlayDirty = false
         }
-        if let image = cachedComposed?.image {
-            NSImage(cgImage: image, size: sel.size).draw(in: sel, from: .zero, operation: .copy, fraction: 1)
+        if let image = cachedComposed?.image, let pixel = cachedCropPixel,
+           let ctx = NSGraphicsContext.current?.cgContext {
+            ctx.interpolationQuality = .none
+            ctx.draw(image, in: pixelExactRect(for: pixel))
         }
     }
 
