@@ -81,6 +81,13 @@ class DockAXInspector {
     collectThumbnails(element: dockApp, screens: context.frames, fallbackArea: context.totalArea, results: &results, depth: 0)
     resolveEmptyTitles(&results)
 
+    // 回写快照（2026-09-18）：本遍历是最新最全的枚举——慢速弹出的缩略图
+    // （副屏/谷歌窗口实测）只有这里能发现，不回写则悬停快照永久缺失
+    lock.lock()
+    cachedThumbnails = results
+    lastCacheTime = Date()
+    lock.unlock()
+
     return (true, results)
   }
 
