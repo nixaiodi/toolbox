@@ -19,7 +19,6 @@ class MissionControlDetector: NSObject, ObservableObject {
     NSWorkspace.shared.notificationCenter.removeObserver(self)
     pendingActivationTimer?.invalidate()
     pendingActivationTimer = nil
-    stopFallbackPolling()
     uninstallAXObserver()
     removeDockRelaunchObserver()
   }
@@ -29,7 +28,6 @@ class MissionControlDetector: NSObject, ObservableObject {
   private var axObserver: AXObserver?
   private var dockElement: AXUIElement?
   private var pendingActivationTimer: Timer?
-  private var fallbackTimer: Timer?
   private var axObserverInstalled = false
   private var pendingAXExposeActivation = false
   private var dockLaunchObserver: NSObjectProtocol?
@@ -45,14 +43,12 @@ class MissionControlDetector: NSObject, ObservableObject {
       // 动态间隔兜底轮询：空间切换/刚有活动后 1s，闲置 1 分钟后放宽 3s（能耗优先）。
       Logger.info("Using WindowManager polling for MC detection (macOS 26+)", module: "MCDetect")
       tryInstallWindowManagerAXObserver()
-      startWindowManagerPolling()
       axObserverInstalled = true
       return
     }
 
     guard let dockPID = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier else {
       Logger.warning("Dock process not found", module: "MCDetect")
-      fallbackToPolling()
       return
     }
 
@@ -63,7 +59,6 @@ class MissionControlDetector: NSObject, ObservableObject {
     let status = AXObserverCreate(dockPID, axObserverCallback, &observer)
     guard status == .success, let observer = observer else {
       Logger.warning("AXObserverCreate failed (status=\(status))", module: "MCDetect")
-      fallbackToPolling()
       return
     }
 
@@ -86,17 +81,10 @@ class MissionControlDetector: NSObject, ObservableObject {
 
   /// macOS 26+：轮询检测 MC 开关（无公开事件通知可用）
   private var previousMCLayersPresent = false
-  /// 空间切换后的短时 burst：1s 内把探测间隔收紧到 90ms，之后回动态档。
-  /// MC 打开历史上都会触发 activeSpaceDidChangeNotification（P-8 一级触发），
-  /// 触发即 burst + 立即探测——激活延迟与轮询间隔无关。轮询只是兜底。
-  private var burstUntil: Date?
+  /// MC 开/关的信号结构（2026-09-18 轮询完全移除，纯事件驱动）：
+  /// SkyLight 窗口 create/destroy 事件（主信号，已实证调通）+ 三指手势 tap +
+  /// F3/⌃↑/Esc/点击事件直判。无任何 Timer，空闲期零唤醒。
   /// 动态间隔：最近有活动（空间切换/状态跳变）1 分钟内 1s，闲置后放宽 3s（能耗红线：空闲期无常驻高频唤醒）
-  private var lastActivityAt = Date()
-  private let activePollInterval: TimeInterval = 1.0
-  private let idlePollInterval: TimeInterval = 5.0
-  private let idleAfter: TimeInterval = 60
-  private let burstPollInterval: TimeInterval = 0.09
-  private let burstDuration: TimeInterval = 1.0
 
   /// 廉价检测：Dock / WindowManager 是否持有 exposé 覆盖窗。
   /// 学 CloseUp MissionControlSurface：PID + 精确 layer（两代 OR，不写死版本号）：
@@ -124,30 +112,8 @@ class MissionControlDetector: NSObject, ObservableObject {
     return false
   }
 
-  private func currentPollInterval() -> TimeInterval {
-    if let burstUntil, Date() < burstUntil { return burstPollInterval }
-    return Date().timeIntervalSince(lastActivityAt) < idleAfter ? activePollInterval : idlePollInterval
-  }
 
-  private func startWindowManagerPolling() {
-    stopFallbackPolling()
-    previousMCLayersPresent = false
-    lastActivityAt = Date()
-    // 动态间隔兜底轮询：活跃 1s / 闲置 3s；空间切换后 1s 内 burst 到 90ms。
-    // 每 tick 只做廉价 CGWindowList 检查，仅状态切换时才做完整 AX 遍历。
-    scheduleWindowManagerTick()
-  }
 
-  private func scheduleWindowManagerTick() {
-    let interval = currentPollInterval()
-    fallbackTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
-      guard let self, !self.isSleeping else { return }
-      self.windowManagerPollTick()
-      self.scheduleWindowManagerTick()
-    }
-    // 宽 tolerance 让系统充分合并唤醒（空闲兜底 tick 不要求精度）
-    fallbackTimer?.tolerance = interval * 0.5
-  }
 
   private func windowManagerPollTick() {
     let layersNow = exposeSurfacePresent()
@@ -156,15 +122,13 @@ class MissionControlDetector: NSObject, ObservableObject {
 
     if layersNow && !wasPresent {
       // MC 刚打开：跳过稳定性等待，立即完整检测一次
-      lastActivityAt = Date()
-      pendingAXExposeActivation = true
+        pendingAXExposeActivation = true
       firstDetectedTime = Date()
       Logger.debug("Exposé surface appeared — activating", module: "MCDetect")
       performCheck()
     } else if !layersNow && wasPresent {
       // MC 刚关闭：P-8 即时失活
-      lastActivityAt = Date()
-      Logger.debug("Exposé surface disappeared — instant deactivation (P-8)", module: "MCDetect")
+        Logger.debug("Exposé surface disappeared — instant deactivation (P-8)", module: "MCDetect")
       deactivateMissionControl()
     } else if layersNow && isMissionControlActive {
       // MC 持续打开：跳过 AX 遍历（布局由 hover 短缓存负责刷新）
@@ -214,14 +178,11 @@ class MissionControlDetector: NSObject, ObservableObject {
   }
 
   /// 三指上滑 / F3 / ⌃↑ 直连（事件回调）：打开 MC 的主路径——
-  /// 触发即 arm burst + 立即探测，激活不等兜底轮询（空闲档最坏 3s 才看到小红点）。
-  /// 零轮询、零功耗增量（事件驱动）。
+  /// 触发即立即探测（SkyLight 窗口事件同路），空闲期零唤醒。
   func armBurstFromKey() {
     guard !isSleeping else { return }
     // 已激活时不再拦截：手势/Esc/点击可能关闭 MC——探测一次即事件驱动关闭检测
     //（layer 消失 → deactivateMissionControl；layer 还在 → 零副作用）
-    burstUntil = Date().addingTimeInterval(burstDuration)
-    lastActivityAt = Date()
     if DockAXInspector.usesWindowManager {
       windowManagerPollTick()
     } else {
@@ -266,7 +227,6 @@ class MissionControlDetector: NSObject, ObservableObject {
             app.bundleIdentifier == hostBundleID else { return }
       Logger.info("MC host relaunched (\(hostBundleID) PID=\(app.processIdentifier)), reinstalling detection", module: "MCDetect")
       self.uninstallAXObserver()
-      self.stopFallbackPolling()
       DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
         self.installAXObserver()
       }
@@ -282,7 +242,6 @@ class MissionControlDetector: NSObject, ObservableObject {
     dockElement = nil
     axObserverInstalled = false
     if DockAXInspector.usesWindowManager {
-      stopFallbackPolling()
     }
   }
 
@@ -345,19 +304,7 @@ class MissionControlDetector: NSObject, ObservableObject {
 
   // MARK: - 回退轮询（AXObserver 不可用时）
 
-  private func fallbackToPolling() {
-    guard fallbackTimer == nil else { return }
-    Logger.warning("Falling back to polling-based MC detection (2s interval)", module: "MCDetect")
-    fallbackTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-      guard let self = self, !self.isSleeping else { return }
-      self.performCheck()
-    }
-  }
 
-  private func stopFallbackPolling() {
-    fallbackTimer?.invalidate()
-    fallbackTimer = nil
-  }
 
   // MARK: - 睡眠/唤醒
 
@@ -372,7 +319,6 @@ class MissionControlDetector: NSObject, ObservableObject {
     pendingActivationTimer?.invalidate()
     pendingActivationTimer = nil
     pendingAXExposeActivation = false
-    stopFallbackPolling()
     uninstallAXObserver()
     removeDockRelaunchObserver()
   }
@@ -406,8 +352,6 @@ class MissionControlDetector: NSObject, ObservableObject {
     }
     // 打开 MC / 切空间：立即 arm 1s burst，并立刻做一次廉价 layer 探测——
     // 不必等下一轮动态间隔。若 layer 已出现则当场激活（pending 快路径）。
-    lastActivityAt = Date()
-    burstUntil = Date().addingTimeInterval(burstDuration)
     if DockAXInspector.usesWindowManager {
       Logger.debug("Space changed while idle — arming burst + immediate probe", module: "MCDetect")
       windowManagerPollTick()
@@ -478,7 +422,6 @@ class MissionControlDetector: NSObject, ObservableObject {
   func stopDetection() {
     pendingActivationTimer?.invalidate()
     pendingActivationTimer = nil
-    stopFallbackPolling()
     uninstallAXObserver()
     removeDockRelaunchObserver()
   }
