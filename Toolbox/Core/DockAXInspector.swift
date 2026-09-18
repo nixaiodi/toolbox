@@ -177,17 +177,19 @@ class DockAXInspector {
   }
 
   private func refreshCacheInBackground() {
-    // 防重入：已有后台刷新在跑就不重复（简单标记）
-    guard !isRefreshingInBackground else { return }
+    // 防重入：锁内检查（主线程读/后台写，良性竞态按审查建议收口）
+    lock.lock()
+    if isRefreshingInBackground { lock.unlock(); return }
     isRefreshingInBackground = true
+    lock.unlock()
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       guard let self else { return }
       let thumbs = self.fetchThumbnails()
       self.lock.lock()
       self.cachedThumbnails = thumbs
       self.lastCacheTime = Date()
-      self.lock.unlock()
       self.isRefreshingInBackground = false
+      self.lock.unlock()
     }
   }
   private var isRefreshingInBackground = false

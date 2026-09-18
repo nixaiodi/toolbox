@@ -89,7 +89,7 @@ final class ThreeFingerSwipeDetector {
     Logger.info("Gesture event tap removed", module: "Swipe")
   }
 
-  // MARK: - 手势处理（tap 回调线程独占）
+  // MARK: - 手势处理（tap runLoopSource 挂主 RunLoop → 回调主线程独占，状态免锁）
 
   private func handleGestureEvent(_ event: CGEvent) {
     // NSEvent 转换（alt-tab 同款路径；gesture 事件可转换）。

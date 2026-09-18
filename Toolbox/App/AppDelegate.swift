@@ -411,6 +411,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     highlight.actionExecutor = executor
 
     self.missionControlDetector = detector
+    // F3/⌃↑ 直连（键盘打开 MC 的降级链）：必须显式注册到统一 tap（漏注册即死代码）
+    let mcKeyWatcher = MCOpenKeyWatcher()
+    mcKeyWatcher.detector = detector
+    tapManager.register(mcKeyWatcher)
     self.windowHoverTracker = tracker
     self.keyboardInterceptor = interceptor
     self.highlightManager = highlight

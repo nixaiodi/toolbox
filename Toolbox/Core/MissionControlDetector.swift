@@ -549,7 +549,8 @@ private func axObserverCallback(
 
 /// MC 打开按键监听（F3 / ⌃↑）：挂在统一 EventTap 上（keyDown 已在掩码内，
 /// 不新增 tap、不新增唤醒源），listen-only 零消费——按下即 arm burst，
-/// 激活不再等兜底轮询（2026-09-18 用户反馈小红点出现太慢）。
+/// 激活不等兜底轮询（空闲档最坏 3s 才看到小红点）。
+/// ⚠ 必须显式 EventTapManager.register()（审查发现：定义后不注册即死代码）。
 final class MCOpenKeyWatcher: EventHandler {
 
   var eventMask: CGEventMask { 1 << CGEventType.keyDown.rawValue }
