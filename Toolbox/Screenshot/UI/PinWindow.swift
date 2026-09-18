@@ -259,7 +259,7 @@ final class PinView: NSView {
 
     @objc private func saveAction() {
         guard let png = ScreenCaptor.pngData(renderCurrent()),
-              let name = SessionCoordinator.saveToFile(png) else {
+              SessionCoordinator.saveToFile(png) != nil else {
             HUD.show("保存失败"); return
         }
         // 2026-09-18 用户裁定：保存成功后的路径/信息提示不保留

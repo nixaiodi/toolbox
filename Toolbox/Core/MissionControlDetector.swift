@@ -93,7 +93,7 @@ class MissionControlDetector: NSObject, ObservableObject {
   /// 动态间隔：最近有活动（空间切换/状态跳变）1 分钟内 1s，闲置后放宽 3s（能耗红线：空闲期无常驻高频唤醒）
   private var lastActivityAt = Date()
   private let activePollInterval: TimeInterval = 1.0
-  private let idlePollInterval: TimeInterval = 3.0
+  private let idlePollInterval: TimeInterval = 5.0
   private let idleAfter: TimeInterval = 60
   private let burstPollInterval: TimeInterval = 0.09
   private let burstDuration: TimeInterval = 1.0
@@ -111,8 +111,10 @@ class MissionControlDetector: NSObject, ObservableObject {
     for w in list {
       guard let pid = w[kCGWindowOwnerPID as String] as? pid_t,
             let layer = w[kCGWindowLayer as String] as? Int else { continue }
+      // mac-mouse-fix PR#1875（macOS 27.0 实测）：MC/App Exposé 打开时 WM 进程持有
+      // layer 16–19 的屏幕窗口，关闭时全部落回 kCGMinimumWindowLevel——精确判据
+      if let wmPID, pid == wmPID, layer >= 16, layer <= 19 { return true }
       if let dockPID, pid == dockPID, layer == 18 { return true }
-      if let wmPID, pid == wmPID, layer == 19 { return true }
       // 宽松兜底：26 早期实测 WM 曾出现 layer 1–19；owner 名仅作辅助，优先 PID
       if wmPID == nil, let owner = w[kCGWindowOwnerName as String] as? String,
          owner == "WindowManager", layer >= 1, layer <= 19 {
@@ -216,7 +218,8 @@ class MissionControlDetector: NSObject, ObservableObject {
   /// 零轮询、零功耗增量（事件驱动）。
   func armBurstFromKey() {
     guard !isSleeping else { return }
-    guard !isMissionControlActive else { return }   // 已激活（F3 关闭 MC）不 arm
+    // 已激活时不再拦截：手势/Esc/点击可能关闭 MC——探测一次即事件驱动关闭检测
+    //（layer 消失 → deactivateMissionControl；layer 还在 → 零副作用）
     burstUntil = Date().addingTimeInterval(burstDuration)
     lastActivityAt = Date()
     if DockAXInspector.usesWindowManager {
@@ -225,6 +228,30 @@ class MissionControlDetector: NSObject, ObservableObject {
       // 旧系统：Dock AXObserver 为主信号，手势/按键路径立即补一次 pending 检测
       schedulePendingActivation()
     }
+  }
+
+  /// MC 激活期间按 Esc：系统必然关闭 MC → 直接判定关闭（事件驱动，不等探测）。
+  /// 未激活时 Esc 无意义，静默返回。
+  func dismissViaEscape() {
+    guard !isSleeping, isMissionControlActive else { return }
+    Logger.debug("Esc during MC active — instant deactivation (event-driven)", module: "MCDetect")
+    deactivateMissionControl()
+  }
+
+  /// MC 激活期间点击左键（切空间/点桌面 = 可能关闭 MC）→ 短延迟后探测一次
+  /// （事件驱动关闭检测；layer 消失 → deactivate，还在 → 零副作用）
+  func probeAfterDismissalAction() {
+    guard !isSleeping, isMissionControlActive else { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+      guard let self, !self.isSleeping, self.isMissionControlActive else { return }
+      self.windowManagerPollTick()
+    }
+  }
+
+  /// WindowServer 事件源（SkyLight 连接通知）回报：MC 覆盖层有变化。
+  /// 纯事件驱动：MC 开/关由窗口 create/destroy 事件触发探测，不再依赖轮询发现。
+  func surfacesChangedFromWindowServer() {
+    windowManagerPollTick()
   }
 
   /// 监听 MC 宿主进程重启（crash / killall），自动重新安装检测
@@ -434,6 +461,19 @@ class MissionControlDetector: NSObject, ObservableObject {
     pendingActivationTimer = nil
     installAXObserver()
     installDockRelaunchObserver()
+    // SkyLight 事件源（纯事件驱动）：窗口 create/destroy/进出层 → MC 开/关探测。
+    // opt-in 失败（启动时无自身窗口）时启动后 2s 重试一次。
+    WindowServerEvents.shared.onSurfacesChanged = { [weak self] in
+      self?.surfacesChangedFromWindowServer()
+    }
+    WindowServerEvents.shared.onSpaceTransitionLeadingEdge = { [weak self] in
+      self?.surfacesChangedFromWindowServer()
+    }
+    WindowServerEvents.shared.observe()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+      WindowServerEvents.shared.optInAtLeastOneWindow()
+      _ = self // 捕获仅为了延迟语义
+    }
   }
 
   func stopDetection() {
@@ -547,20 +587,39 @@ private func axObserverCallback(
   }
 }
 
-/// MC 打开按键监听（F3 / ⌃↑）：挂在统一 EventTap 上（keyDown 已在掩码内，
-/// 不新增 tap、不新增唤醒源），listen-only 零消费——按下即 arm burst，
-/// 激活不等兜底轮询（空闲档最坏 3s 才看到小红点）。
+/// MC 打开按键监听（F3 / ⌃↑ / Esc / 鼠标点击）：挂在统一 EventTap 上
+/// （keyDown/leftMouseDown 已在掩码内，不新增 tap、不新增唤醒源），listen-only 零消费。
+/// - F3/⌃↑：手势之外打开 MC 的键盘路径 → arm burst + 立即探测
+/// - Esc：MC 激活期间按 Esc = 系统必然关闭 MC → 直接判定关闭（不等探测）
+/// - 左键点击：MC 激活期间点击其他空间/桌面 = 关闭 MC → 短延迟后探测一次
+/// （事件驱动的关闭检测：MC 激活期外的点击零开销，兜底轮询因此可大幅放宽）
 /// ⚠ 必须显式 EventTapManager.register()（审查发现：定义后不注册即死代码）。
 final class MCOpenKeyWatcher: EventHandler {
 
-  var eventMask: CGEventMask { 1 << CGEventType.keyDown.rawValue }
-  var needsDefaultTap: Bool { false }   // listen-only：只看按键不消费
+  var eventMask: CGEventMask {
+    (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.leftMouseDown.rawValue)
+  }
+  var needsDefaultTap: Bool { false }   // listen-only：只看事件不消费
   weak var detector: MissionControlDetector?
 
   func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> EventTapResult {
+    if type == .leftMouseDown {
+      // MC 激活期间点击 = 可能关闭 MC（切空间/点桌面）→ 短延迟后探测一次
+      DispatchQueue.main.async { [weak self] in
+        self?.detector?.probeAfterDismissalAction()
+      }
+      return .passthrough
+    }
     guard type == .keyDown else { return .passthrough }
     let flags = event.flags
     let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+    // Esc：MC 激活期间系统必然关闭 MC → 直接判定关闭（事件驱动，不等探测）
+    if keyCode == 53 && flags.intersection([.maskCommand, .maskAlternate, .maskControl]).isEmpty {
+      DispatchQueue.main.async { [weak self] in
+        self?.detector?.dismissViaEscape()
+      }
+      return .passthrough
+    }
     let isF3 = keyCode == 99 && flags.intersection([.maskCommand, .maskAlternate, .maskControl]).isEmpty
     let isCtrlUp = keyCode == 126 && flags.contains(.maskControl)
         && flags.intersection([.maskCommand, .maskAlternate, .maskShift]).isEmpty

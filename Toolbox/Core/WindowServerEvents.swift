@@ -1,0 +1,160 @@
+// Copyright 2026 Toolbox. All rights reserved.
+//
+// WindowServerEvents.swift
+// SkyLight（CGS）连接通知：窗口创建/销毁/进出层事件的纯事件源
+//
+// 为什么用它（2026-09-18 调研实证）：
+// - macOS 26/27 的 Mission Control 由 com.apple.WindowManager 进程渲染，打开时
+//   创建大量覆盖窗口、关闭时销毁——窗口 create/destroy 事件必然流动。
+// - 覆盖层判据（mac-mouse-fix PR#1875，macOS 27.0 实测）：WM 进程持有 layer 16–19
+//   的屏幕窗口 = MC 打开；关闭时全部落回 kCGMinimumWindowLevel。
+// - 实证来源：alt-tab-macos（macOS 26.5，2026-07 起全量改用此事件流，事件 ID
+//   811/804/815/816/1329/1401；**无需辅助功能权限**）。
+//
+// 机制（alt-tab SkyLight.framework.swift 逆向 + yabai 交叉验证）：
+// - SLSRegisterConnectionNotifyProc 在主连接上注册回调；
+// - **必须** SLSRequestNotificationsForWindows opt-in 至少一个窗口，事件流才会流动
+//   （实测跳过该调用连 811 都收不到）；
+// - 回调在任意线程（常为 _NSEventThread），保持轻量、自己跳主队列；
+// - **不要**调 SLSConnectionDispatchNotificationsToMainQueueIfNotMainThread：
+//   会挤掉 AppKit 在同一连接上的协同通知路由（activeSpaceChanged 等会跑错线程）。
+//
+// 能耗：零 Timer、零轮询——只有窗口事件到来时才有一次廉价 CGWindowList 检查。
+
+import AppKit
+import CoreGraphics
+
+// CGSMainConnectionID() 由 EdgeDockCoordinator 声明（返回 CInt），此处复用
+private let CGS_CONNECTION = CGSConnectionID(UInt32(CGSMainConnectionID()))
+
+private typealias CGSConnectionID = UInt32
+
+private typealias CGSConnectionNotifyProc = @convention(c) (
+  _ event: UInt32, _ data: UnsafeMutableRawPointer?, _ dataLength: Int,
+  _ context: UnsafeMutableRawPointer?, _ cid: CGSConnectionID
+) -> Void
+
+// SkyLight 符号在 macOS 27 上不进链接器 tbd（未导出），全部 dlopen/dlsym 动态加载
+private let skyLightHandle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
+private typealias SLSRegisterConnectionNotifyProcFn = @convention(c) (
+  CGSConnectionID, CGSConnectionNotifyProc, UInt32, UnsafeMutableRawPointer?
+) -> CGError
+private let slsRegisterConnectionNotifyProc: SLSRegisterConnectionNotifyProcFn? = {
+  guard let sym = dlsym(skyLightHandle, "SLSRegisterConnectionNotifyProc") else { return nil }
+  return unsafeBitCast(sym, to: SLSRegisterConnectionNotifyProcFn.self)
+}()
+private typealias SLSRequestNotificationsForWindowsFn = @convention(c) (
+  CGSConnectionID, UnsafeMutablePointer<CGWindowID>, Int32
+) -> CGError
+private let slsRequestNotifications: SLSRequestNotificationsForWindowsFn? = {
+  guard let sym = dlsym(skyLightHandle, "SLSRequestNotificationsForWindows") else { return nil }
+  return unsafeBitCast(sym, to: SLSRequestNotificationsForWindowsFn.self)
+}()
+
+/// WindowServer 窗口生命周期事件源（Mission Control 开/关的纯事件信号）
+final class WindowServerEvents {
+
+  static let shared = WindowServerEvents()
+
+  /// MC 覆盖层有变化（窗口创建/销毁/进出层；空间切换去抖后）——主队列回调
+  var onSurfacesChanged: (() -> Void)?
+  /// 空间切换的前沿信号（1329/1401 首发即到，~3ms 延迟）——主队列回调
+  var onSpaceTransitionLeadingEdge: (() -> Void)?
+
+  private var started = false
+  nonisolated(unsafe) private static var sharedForCallback: WindowServerEvents?
+  /// 空间切换的风暴静默窗：1329/1401 会引发大量瞬时动画/快照窗口，0.5s 内忽略 create/destroy
+  private var spaceTransitionUntil: TimeInterval = 0
+  /// 节流：surfacesChanged 最小间隔（事件风暴下合并成一次廉价检查）
+  private var lastSurfacesHandledAt: TimeInterval = 0
+  private let minSurfacesInterval: TimeInterval = 0.15
+  private var surfacesWorkItem: DispatchWorkItem?
+
+  private enum WsEvent: UInt32 {
+    case windowCreated = 811
+    case windowDestroyed = 804
+    case windowOrderedIn = 815
+    case windowOrderedOut = 816
+    case spaceCurrentChanged = 1329
+    case activeSpaceChanged = 1401
+  }
+
+  private init() {}
+
+  // MARK: - 启动
+
+  func observe() {
+    guard !started else { return }
+    started = true
+    Self.sharedForCallback = self
+
+    guard let registerProc = slsRegisterConnectionNotifyProc else {
+      Logger.info("WindowServerEvents: SkyLight symbols unavailable — event stream off, polling fallback", module: "MCDetect")
+      return
+    }
+    let notifyProc: CGSConnectionNotifyProc = { event, _, _, _, _ in
+      guard let e = WsEvent(rawValue: event), let shared = WindowServerEvents.sharedForCallback else { return }
+      DispatchQueue.main.async {
+        shared.handle(e)
+      }
+    }
+    for e in [WsEvent.windowCreated, .windowDestroyed, .windowOrderedIn,
+              .windowOrderedOut, .spaceCurrentChanged, .activeSpaceChanged] {
+      _ = registerProc(CGS_CONNECTION, notifyProc, e.rawValue, nil)
+    }
+    optInAtLeastOneWindow()
+    Logger.info("WindowServerEvents: notify procs registered on cid \(CGS_CONNECTION)", module: "MCDetect")
+  }
+
+  /// opt-in 至少一个窗口（事件流的开关，实测跳过连 811 都收不到）。
+  /// 用本进程任一有 windowNumber 的窗口（面板/HUD 常驻）；没有则交给 startDetection 重试。
+  func optInAtLeastOneWindow() {
+    guard let request = slsRequestNotifications else {
+      Logger.info("WindowServerEvents: SLSRequestNotificationsForWindows unavailable — event stream off", module: "MCDetect")
+      return
+    }
+    let wid = NSApplication.shared.windows
+      .compactMap { $0.windowNumber > 0 ? CGWindowID($0.windowNumber) : nil }
+      .first
+    guard let wid else {
+      Logger.info("WindowServerEvents: no own window to opt in yet — will retry", module: "MCDetect")
+      return
+    }
+    var list: [CGWindowID] = [wid]
+    let status = list.withUnsafeMutableBufferPointer { buffer in
+      request(CGS_CONNECTION, buffer.baseAddress!, 1)
+    }
+    Logger.info("WindowServerEvents: opted in wid \(wid) (status=\(status.rawValue))", module: "MCDetect")
+  }
+
+  // MARK: - 事件处理（主队列）
+  private func handle(_ e: WsEvent) {
+    switch e {
+    case .spaceCurrentChanged, .activeSpaceChanged:
+      // 风暴静默：切换期间忽略 create/destroy（瞬时动画/快照窗口噪声）
+      let wasIdle = ProcessInfo.processInfo.systemUptime >= spaceTransitionUntil
+      spaceTransitionUntil = ProcessInfo.processInfo.systemUptime + 0.5
+      if wasIdle {
+        onSpaceTransitionLeadingEdge?()   // 前沿 ~3ms：切空间可能关闭 MC，立即探测
+        surfacesChanged()
+      }
+    case .windowCreated, .windowDestroyed, .windowOrderedIn, .windowOrderedOut:
+      if ProcessInfo.processInfo.systemUptime < spaceTransitionUntil { return }   // 风暴静默
+      surfacesChanged()
+    }
+  }
+
+  /// 合并节流：事件风暴只触发一次廉价检查
+  private func surfacesChanged() {
+    let now = Date().timeIntervalSince1970
+    guard now - lastSurfacesHandledAt >= minSurfacesInterval else {
+      surfacesWorkItem?.cancel()
+      let work = DispatchWorkItem { [weak self] in self?.surfacesChanged() }
+      surfacesWorkItem = work
+      DispatchQueue.main.asyncAfter(deadline: .now() + minSurfacesInterval, execute: work)
+      return
+    }
+    lastSurfacesHandledAt = now
+    onSurfacesChanged?()
+  }
+}
