@@ -12,8 +12,11 @@ class WindowHoverTracker: NSObject, ObservableObject {
   private let dockInspector: DockAXInspector
   private let lock = NSLock()
   private var pollingTimer: Timer?
+  private var refreshTimer: Timer?
   private var isTracking: Bool = false
   private var isSleeping = false
+  /// 最近一次鼠标移动时间（驱动「鼠标移动期间每秒重遍历快照」，2026-09-18 用户方案）
+  private var lastMouseMoveAt: Date = .distantPast
 
   init(dockInspector: DockAXInspector) {
     self.dockInspector = dockInspector
@@ -116,13 +119,22 @@ class WindowHoverTracker: NSObject, ObservableObject {
       guard !(self?.isSleeping ?? true) else { return }
       self?.pollUpdate()
     }
-    Logger.info("Window hover tracking started (event-driven + 250ms fallback)", module: "HoverTrack")
+    // 用户方案（2026-09-18）：鼠标移动期间每秒重遍历一次快照（MC 期间后台队列执行，
+    // 空闲/静止零遍历）——彻底消除缩略图快照与实际布局的时差
+    refreshTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+      guard let self, !(self.isSleeping), self.isMCActive else { return }
+      guard Date().timeIntervalSince(self.lastMouseMoveAt) < 1.5 else { return }   // 鼠标静止则跳过
+      self.dockInspector.refreshSnapshotNow()
+    }
+    refreshTimer?.tolerance = 0.3
+    Logger.info("Window hover tracking started (event-driven + 250ms fallback + 1s moving refresh)", module: "HoverTrack")
   }
 
   /// P-7：事件驱动即时悬停更新（mouseMoved 转发入口）。
   /// AX 缩略图有 200ms 缓存（DockAXInspector），30ms 节流下绝大多数是缓存命中，开销极低。
   func updateHoverNow() {
     guard isTracking, !isSleeping else { return }
+    lastMouseMoveAt = Date()
     pollUpdate()
   }
 
@@ -146,6 +158,8 @@ class WindowHoverTracker: NSObject, ObservableObject {
     isTracking = false
     pollingTimer?.invalidate()
     pollingTimer = nil
+    refreshTimer?.invalidate()
+    refreshTimer = nil
     clearHoverWindow()
     Logger.info("Window hover tracking stopped", module: "HoverTrack")
   }
