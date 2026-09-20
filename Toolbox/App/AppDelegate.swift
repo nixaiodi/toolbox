@@ -368,6 +368,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       self?.edgeDockCoordinator?.setMCActive(false)
       self?.keyboardInterceptor?.deactivate()
     }
+    // 点击预测性抑制的自愈（2026-09-20）：点击后 1.0s 探测发现 MC 仍在
+    // （点击未真正退出 MC，如点空白区）→ 清除抑制，红点恢复正常点亮
+    detector.onDismissProbeStillActive = { [weak self] in
+      self?.highlightManager?.clearDismissSuppression()
+    }
 
     hoverWindowCancellable = tracker.$currentHoverWindow
       .receive(on: DispatchQueue.main)
@@ -375,6 +380,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // 会话状态校验（2026-09-20 修复红点残留）：endSession 之后迟到的悬停事件
         // （Combine receive(on:) 异步派发）不得重新点亮红点
         guard tracker.isMCActive else {
+          self?.highlightManager?.hideHighlightNow()
+          return
+        }
+        // 点击退出 MC 的预测性抑制（2026-09-20 用户需求：点击窗口后红点立刻消失且不再亮）：
+        // 点击熄灭红点后，退出动画 + 失活确认期间悬停仍会命中动画中的缩略图，
+        // 此处必须保持隐藏——否则红点被重新点亮跟着动画跑，直到失活确认才熄灭。
+        // 解除：endSession（失活确认）/ beginSession（重开 MC）/ TTL 过期或 1.0s 探测自愈。
+        if self?.highlightManager?.isDismissSuppressed == true {
           self?.highlightManager?.hideHighlightNow()
           return
         }

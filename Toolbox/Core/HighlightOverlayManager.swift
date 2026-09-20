@@ -38,17 +38,51 @@ class HighlightOverlayManager: EventHandler {
   var onDockedWindowClicked: ((CGWindowID, pid_t) -> Void)?
   private weak var eventTapManager: EventTapManager?
 
+  /// 点击退出 MC 的预测性抑制窗口（2026-09-20 用户需求：点击窗口后红点必须立刻消失且不再亮）。
+  ///
+  /// 背景：P-8b 在 leftMouseDown 时已经 `hideHighlightNow()` 熄灭红点，但 MC 退出
+  /// 动画 + 失活 2 帧确认期间（~0.3-0.6s），0.25s 兜底轮询 / mouseMoved 仍会命中
+  /// **动画中的缩略图**（bounds 持续变化 → sink 触发）→ `showHighlight` 把红点
+  /// 重新点亮并跟着动画跑，直到失活确认才熄灭——用户体感"点了之后等一会儿才消失"。
+  ///
+  /// 抑制窗口内宿主的 sink 不执行 `showHighlight`（AppDelegate 侧判
+  /// `isDismissSuppressed`）。解除条件三路：
+  /// 1. `endSession()`（失活确认 = 权威信号，正常路径在 ~0.6s 内解除）
+  /// 2. `beginSession()`（抑制期内重开 MC——否则新会话红点点不亮）
+  /// 3. TTL 过期自愈（点击并未退出 MC 的边缘情况，如点 MC 空白区；
+  ///    另有 `onDismissProbeStillActive` 探测在 1.0s 提前解除）
+  private var dismissSuppressUntil: CFAbsoluteTime = 0
+  private let dismissSuppressTTL: TimeInterval = 1.5
+
+  /// 是否处于"点击后禁止重新点亮"的抑制窗口内
+  var isDismissSuppressed: Bool {
+    CFAbsoluteTimeGetCurrent() < dismissSuppressUntil
+  }
+
+  /// 点击熄灭红点的同时开启抑制（只在点击退出路径调用；红点按钮点击不设）
+  func beginDismissSuppression() {
+    dismissSuppressUntil = CFAbsoluteTimeGetCurrent() + dismissSuppressTTL
+  }
+
+  /// 清除抑制（失活确认 / 重开 MC / 探测发现 MC 仍在）
+  func clearDismissSuppression() {
+    dismissSuppressUntil = 0
+  }
+
   // MARK: - Public Methods
 
   /// P-7：MC 会话开始——tap 注册覆盖**整个会话期**（含无高亮时刻），
   /// mouseMoved 才能从"空白处进入缩略图"的第一刻就被捕获，实现即时显点。
   /// 会话结束时 endSession() 注销；MC 非激活期 tap 仍为零开销（P-1 语义不变）。
   func beginSession() {
+    clearDismissSuppression()   // 抑制期内重开 MC：新会话红点必须正常点亮
     enableBadgeEventTap()
   }
 
   /// P-7：MC 会话结束——隐藏高亮并注销 tap（会话期注册的对称收口）。
+  /// 失活确认 = 预测性抑制的权威解除信号（点击路径的 TTL 只是兜底）。
   func endSession() {
+    clearDismissSuppression()
     hideHighlightNow()
     disableBadgeEventTap()
   }
@@ -185,16 +219,22 @@ class HighlightOverlayManager: EventHandler {
     // 红点优先
     if processCloseDotClick(event: event) == .consume { return .consume }
 
-    // 已吸附窗口主体点击
+    // 已吸附窗口主体点击（点吸附窗 MC 同样退出 → 同样需要预测性抑制）
     if let hover = hoverTracker?.queryHoverWindowAtMouse(), hover.isDocked, hover.windowID > 0 {
+      beginDismissSuppression()
       hideHighlightNow()
       onDockedWindowClicked?(hover.windowID, hover.pid)
       return .consume
     }
 
     // P-8b：MC 里点击缩略图（非吸附窗）= 选中窗口退出 MC——预测性熄灭红点。
-    // 事件继续 passthrough（原生选中不受影响）；若点击并未真正退出 MC
-    // （边缘情况），悬停轮询会自愈性重新点亮，无害。
+    // 事件继续 passthrough（原生选中不受影响）。
+    // ⚠ 2026-09-20 用户需求：点击窗口后红点必须立刻消失且**不再被重新点亮**。
+    // 此前熄灭后，退出动画 + 失活确认期间的兜底轮询/ mouseMoved 会命中动画中的
+    // 缩略图，经 sink 的 showHighlight 把红点重新点亮——现在由抑制窗口挡住
+    //（AppDelegate sink 判 isDismissSuppressed；解除见 dismissSuppressUntil 注释）。
+    // 若点击并未真正退出 MC（点空白区等边缘情况），TTL 过期或 1.0s 探测自愈。
+    beginDismissSuppression()
     hideHighlightNow()
     return .passthrough
   }

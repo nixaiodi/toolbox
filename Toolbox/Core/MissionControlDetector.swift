@@ -215,6 +215,14 @@ class MissionControlDetector: NSObject, ObservableObject {
       guard let self, !self.isSleeping, self.isMissionControlActive else { return }
       self.windowManagerPollTick()
     }
+    // 点击预测性抑制的自愈探测（2026-09-20）：1.0s 后 MC 仍在 = 本次点击并未
+    // 退出 MC（点空白区等边缘情况）→ 通知宿主清除抑制，红点恢复正常点亮。
+    // 用 1.0s 而非 0.3s：退出动画 + 失活 2 帧确认通常 ~0.6s 内完成，0.3s 时
+    // isMissionControlActive 仍为 true（动画未完），提前清除会误放行重新点亮。
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+      guard let self, !self.isSleeping, self.isMissionControlActive else { return }
+      self.onDismissProbeStillActive?()
+    }
   }
 
   /// WindowServer 事件源（SkyLight 连接通知）回报：MC 覆盖层有变化。
@@ -389,6 +397,8 @@ class MissionControlDetector: NSObject, ObservableObject {
 
   var onMissionControlActivated: (() -> Void)?
   var onMissionControlDeactivated: (() -> Void)?
+  /// 点击后 1.0s 探测发现 MC 仍在（点击未真正退出 MC）→ 宿主据此清除预测性抑制
+  var onDismissProbeStillActive: (() -> Void)?
 
   private var previousState: Bool = false
   private let dockInspector: DockAXInspector
