@@ -266,11 +266,6 @@ final class SessionCoordinator {
         // 子窗口被约束在父窗口的屏幕空间 → 工具栏在框选屏上不可见，2026-09-18 用户报告）
         window.addChildWindow(panel, ordered: .above)
         panel.orderFrontRegardless()
-        // 新交互模型可发现性提示（进程生命周期内仅首会话一次）
-        if !SelectionCoordinatorHints.shownMoveTip {
-            SelectionCoordinatorHints.shownMoveTip = true
-            HUD.show("拖边框调大小 · 空白处拖动移动 · 双击复制", duration: 2.6)
-        }
         auxPanels.append(panel)
         refreshToolbarState()
 
@@ -459,10 +454,4 @@ final class SessionCoordinator {
         keyPanel = nil
         active = false
     }
-}
-
-
-/// 会话级一次性提示标记（进程生命周期，非单例状态——不持有任何会话对象）
-enum SelectionCoordinatorHints {
-    nonisolated(unsafe) static var shownMoveTip = false
 }
