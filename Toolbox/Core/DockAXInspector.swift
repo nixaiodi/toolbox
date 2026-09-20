@@ -532,10 +532,17 @@ class DockAXInspector {
   }
 
 
-  /// 多屏上下文：全部屏幕 frame + 总面积（缩略图判定按所在屏校准，2026-09-18 修复
-  /// 外接屏在主屏上方/下方时缩略图被主屏校准过滤器误排除的缺陷）
+  /// 多屏上下文：全部屏幕 frame（**已转换到 CG/AX 坐标系**）+ 总面积。
+  /// ⚠ 坐标系纪律（2026-09-20 实证）：缩略图 frame 来自 AX 属性 = 左上原点 y 向下
+  /// （与 CG 全局一致，原点 = 主屏左上角）；NSScreen.frame = 左下原点 y 向上。
+  /// 两个坐标系直接比较时，主屏（全局原点）恰好重合而外接屏永远不相交——
+  /// 这正是「外屏缩略图随机缺失、主屏正常」的总根源。转换：cgY = 主屏高 - appkitMaxY。
   private var multiScreenContext: (frames: [CGRect], totalArea: CGFloat) {
-    let frames = NSScreen.screens.map { $0.frame }
+    let primaryHeight = NSScreen.screens.first?.frame.height ?? 1112
+    let frames = NSScreen.screens.map { s -> CGRect in
+      let f = s.frame
+      return CGRect(x: f.minX, y: primaryHeight - f.maxY, width: f.width, height: f.height)
+    }
     let totalArea = frames.reduce(0) { $0 + $1.width * $1.height }
     return (frames, max(totalArea, 1))
   }
