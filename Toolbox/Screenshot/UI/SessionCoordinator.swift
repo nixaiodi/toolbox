@@ -354,6 +354,9 @@ final class SessionCoordinator {
                     if let png {
                         Clipboard.write(png)
                         FSPerf.mark("export,ms=\(Int((CFAbsoluteTimeGetCurrent()-Self.perfExportStart)*1000))")
+                    } else {
+                        // BUG-2g：导出失败必须给反馈，不能静默吞掉（用户点复制无任何响应）
+                        HUD.show("导出失败，请重试", duration: 2.0)
                     }
                     // 2026-09-18 用户裁定：导出成功后的描述性提示（已复制/含 N 个标注）不保留
                 case .pin:

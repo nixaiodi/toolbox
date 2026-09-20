@@ -77,7 +77,10 @@ class EdgeDockCoordinator {
   // MARK: - Peek State
   /// 当前处于呼出态（peek 或锁定呼出）的会话集合（v2 支持多窗同时呼出）。
   private var peekedSessionIDs: Set<String> = []
-  private var peekAnimator = EdgeDockAnimator()
+  /// peek 动画器按会话 key 一窗一个：EdgeDockAnimator.animateSmoothX 入口即
+  /// cancelAnimation()，单实例会让多窗并发 peek 互相取消（BUG-13）。
+  /// 模式与 restoreAnimators 一致；条目在 unpeek 结束或动画完成后移除，防积累。
+  private var peekAnimators: [String: EdgeDockAnimator] = [:]
   private var restoreAnimators: [CGWindowID: EdgeDockAnimator] = [:]
   
   // MARK: - Lock State
@@ -88,6 +91,8 @@ class EdgeDockCoordinator {
   private var appTerminationObserver: NSObjectProtocol?
   private var screenChangeObserver: NSObjectProtocol?
   private var lastReconcileTime: Date = .distantPast
+  /// 上次 Dock AX 查询时刻（mouseUp 节流，见 handleDockApplicationClick）
+  private var lastDockQueryTime: CFAbsoluteTime = 0
 
   // MARK: - Auto-Hide Timer (2s)
   private var autoHideTimer: Timer?
@@ -214,15 +219,26 @@ class EdgeDockCoordinator {
     // synchronous 进一步保证小米互联的 jump 分支也同步写完（该分支原本
     // 走 DispatchQueue.global().async + [weak self]，而调用方紧接着就会
     // 释放 coordinator，任务必然被 guard let self 丢弃）。
+    // BUG-12：任一窗口恢复失败（无屏幕 / AX 写入被拒）时**不删**持久化记录
+    // 并记 warning，下次启动 recoverPersistedSessions 还能继续恢复这些窗口。
+    var restoreFailed = 0
+    if NSScreen.screens.isEmpty { restoreFailed += 1 }
     for session in sessions.values where session.isSnapped {
-      restoreWindowToVisible(session: session, animated: false, synchronous: true)
+      if !restoreWindowToVisible(session: session, animated: false, synchronous: true) {
+        restoreFailed += 1
+        Logger.warning("uninstall: 恢复失败，保留持久化记录 \(session.appName)", module: "EdgeDock")
+      }
     }
     sessions.removeAll()
 
     leftOverlay?.hideOverlay()
     rightOverlay?.hideOverlay()
     leftOverlay = nil; rightOverlay = nil
-    UserDefaults.standard.removeObject(forKey: persistenceKey)
+    if restoreFailed == 0 {
+      UserDefaults.standard.removeObject(forKey: persistenceKey)
+    } else {
+      Logger.warning("uninstall: \(restoreFailed) 个窗口恢复失败，保留持久化记录待下次启动恢复", module: "EdgeDock")
+    }
     Logger.info("EdgeDock coordinator uninstalled", module: "EdgeDock")
   }
 
@@ -268,11 +284,49 @@ class EdgeDockCoordinator {
     let snappedSessions = sessions.values.filter { $0.isSnapped }
     guard !snappedSessions.isEmpty else { return }
 
-    for session in snappedSessions {
-      restoreWindowToVisible(session: session, animated: false)
+    // BUG-11：与 uninstall() 对齐的状态清理。这是用户手动恢复/权限吊销恢复
+    // 路径，动画必须全部停掉——在飞的 peek/restore Timer 会把刚恢复的窗口
+    // 写回屏外，旧锁定集合会让同窗口再吸附被误判。
+    cancelPeekAnimation()
+    // 取消所有在飞的 restore 动画（照 restoreAnimators 字典模式逐个取消）
+    for (windowID, animator) in restoreAnimators {
+      animator.cancelAnimation()
+      restoreAnimators.removeValue(forKey: windowID)
     }
+    stopAutoHideTimer()
+    dragIndicator.hide(animated: false)
+
+    // 取消各窗口的隐藏 settle 重试链：异步回调若在恢复后触发，会把刚
+    // 拉回屏幕内的窗口重新写回屏幕外（2026-09-09 P1-2 同款场景）。
+    for session in snappedSessions {
+      cancelHideSettle(windowID: session.windowID)
+    }
+
+    // BUG-12：恢复失败（无屏幕 / AX 写入被拒）时**不删**持久化记录并记
+    // warning，下次启动 recoverPersistedSessions 继续恢复。
+    var restoreFailed = 0
+    for session in snappedSessions {
+      if !restoreWindowToVisible(session: session, animated: false) {
+        restoreFailed += 1
+        Logger.warning("restoreAllWindows: 恢复失败 \(session.appName)", module: "EdgeDock")
+      }
+    }
+
+    // 状态复位（与 uninstall() 对齐）：锁定/呼出/目标集合全部清空，
+    // 防止旧锁定集合导致同窗口再吸附时被误判为已锁定。
+    peekedSessionIDs.removeAll()
+    fnPeekedSessionIDs.removeAll()
+    lockedSessionIDs.removeAll()
+    lockOrder.removeAll()
+    targetSessionID = nil
+    lockedDragSessionID = nil
     sessions.removeAll()
-    UserDefaults.standard.removeObject(forKey: persistenceKey)
+
+    if restoreFailed == 0 {
+      UserDefaults.standard.removeObject(forKey: persistenceKey)
+    } else {
+      Logger.warning("restoreAllWindows: \(restoreFailed) 个窗口恢复失败，保留持久化记录", module: "EdgeDock")
+    }
 
     // 更新 overlay（静默：全部恢复，不播放 dock 动画）
     let edges = Set(snappedSessions.map { $0.edge })
@@ -440,6 +494,17 @@ class EdgeDockCoordinator {
     guard sessions.values.contains(where: { $0.isSnapped && !$0.isLocked }) else {
       return false
     }
+
+    // 时间节流：距上次 Dock 查询 <0.2s 直接返回 false。Dock 点击必然伴随
+    // mouseDown→mouseUp 两个事件，两事件间隔通常远小于 0.2s，且 mouseDown 阶段
+    // 该窗口尚未 activate（peek 发生在 mouseUp），重复查询拿不到新结果——
+    // 纯属白付一次 AX IPC（AXUIElementCreateApplication + CopyElementAtPosition
+    // + CopyAttributeValue×2）。计时必须用 CFAbsoluteTimeGetCurrent()：
+    // CFAbsoluteTime 是类型别名（= Double），CFAbsoluteTime() 即 Double() = 0
+    // 的著名坑（2026-09-15 剪切板热键去重因此完全失效）。
+    let now = CFAbsoluteTimeGetCurrent()
+    guard now - lastDockQueryTime >= 0.2 else { return false }
+    lastDockQueryTime = now
 
     guard let dockPID = NSRunningApplication.runningApplications(
       withBundleIdentifier: "com.apple.dock"
@@ -1577,11 +1642,15 @@ class EdgeDockCoordinator {
   ///     `DispatchQueue.global().async + [weak self]`，而调用方 `uninstall()`
   ///     紧接着就释放 coordinator，异步任务必然被 `guard let self` 丢弃，
   ///     窗口既不会恢复 alpha 也不会回位。
+  /// - Returns: 是否真的恢复成功（屏幕解析成功且最终坐标写入成功）。
+  ///   恢复失败的窗口仍留在屏外/隐藏态，调用方（uninstall/restoreAllWindows）
+  ///   据此**不删**持久化记录，下次启动 recoverPersistedSessions 继续恢复（BUG-12）。
+  @discardableResult
   private func restoreWindowToVisible(
     session: EdgeDockSession,
     animated: Bool = true,
     synchronous: Bool = false
-  ) {
+  ) -> Bool {
     // Cancel any pending hide settle — prevents async setAXPosition(visX) from
     // firing during the restore animation and pulling the window back off-screen
     hideSettleWork[session.windowID]?.cancel()
@@ -1596,7 +1665,7 @@ class EdgeDockCoordinator {
     // 无屏幕时直接放弃本次恢复并记日志——绝不强解包。
     guard let restoreScreen = screenForSession(session) else {
       Logger.warning("restoreWindowToVisible: 无可用屏幕，跳过恢复 \(session.appName)", module: "EdgeDock")
-      return
+      return false
     }
     let targetFrame: NSRect
     if let preDock = session.preDockFrame, preDock.width > 0, preDock.height > 0 {
@@ -1644,13 +1713,14 @@ class EdgeDockCoordinator {
         // 不会被调度；而「单次写入最终坐标」本身不构成 60fps 突发，
         // 不会触发小米的可见区保护争抢（争抢来自连续写入，不是这一次）。
         let t0 = CFAbsoluteTimeGetCurrent()
-        setAXPosition(element, position: target)
+        let posOK = setAXPosition(element, position: target)
         showWindow(axElement: element, windowID: windowID)
         AXUIElementPerformAction(element, kAXRaiseAction as CFString)
         Logger.info(
           "Jump restore(sync): \(Int((CFAbsoluteTimeGetCurrent() - t0) * 1000))ms → \(target)",
           module: "EdgeDock"
         )
+        return posOK
       } else {
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
           guard let self = self else { return }
@@ -1667,8 +1737,9 @@ class EdgeDockCoordinator {
           )
         }
       }
-      Logger.info("Restoring \(session.appName) jump(sync=\(synchronous)) → \(axTarget)", module: "EdgeDock")
-      return
+      // 异步路径无法同步感知写入结果，按「已发起恢复」处理；真失败由
+      // recoverPersistedSessions 在下次启动兜底。
+      return true
     }
 
     // 1. Restore alpha
@@ -1681,7 +1752,8 @@ class EdgeDockCoordinator {
       let startX = slideStartX(edge: session.edge, windowWidth: session.savedFrame.width, screen: restoreScreen)
       let windowID = session.windowID
       let axElement = session.axElement
-      setAXPosition(axElement, position: CGPoint(x: startX, y: axTarget.y))
+      // 动画路径先把窗口写到屏幕外起点：起点写入失败（AX 拒绝）则视为恢复失败。
+      let startOK = setAXPosition(axElement, position: CGPoint(x: startX, y: axTarget.y))
 
       let restoreAnimator = EdgeDockAnimator()
       restoreAnimators[windowID]?.cancelAnimation()
@@ -1700,14 +1772,19 @@ class EdgeDockCoordinator {
           self?.restoreAnimators.removeValue(forKey: windowID)
         }
       )
+
+      // Raise window to front so it's always on top after undock
+      AXUIElementPerformAction(session.axElement, kAXRaiseAction as CFString)
+      Logger.info("Restoring \(session.appName) animated=\(animated) → \(axTarget)", module: "EdgeDock")
+      // 动画已发起滑入（completion 里还会补写一次最终坐标），按起点写入结果处理。
+      return startOK
     } else {
-      setAXPosition(session.axElement, position: axTarget)
+      let posOK = setAXPosition(session.axElement, position: axTarget)
+      // Raise window to front so it's always on top after undock
+      AXUIElementPerformAction(session.axElement, kAXRaiseAction as CFString)
+      Logger.info("Restoring \(session.appName) animated=\(animated) → \(axTarget)", module: "EdgeDock")
+      return posOK
     }
-
-    // Raise window to front so it's always on top after undock
-    AXUIElementPerformAction(session.axElement, kAXRaiseAction as CFString)
-
-    Logger.info("Restoring \(session.appName) animated=\(animated) → \(axTarget)", module: "EdgeDock")
   }
 
   // MARK: - Peek
@@ -1741,8 +1818,11 @@ class EdgeDockCoordinator {
     cancelHideSettle(windowID: session.windowID)
 
     // v2 支持多窗同时呼出：不再隐藏其它已 peek 的窗口。
-    // 只取消自己的动画状态，避免与正在进行的动画打架。
-    peekAnimator.cancelAnimation()
+    // 只取消自己窗口的动画状态（按会话 key 各自持有动画器，BUG-13），
+    // 避免与其它窗口正在进行的动画打架。
+    let peekAnimator = EdgeDockAnimator()
+    peekAnimators[key]?.cancelAnimation()
+    peekAnimators[key] = peekAnimator
 
     session.isPeeking = true
     peekedSessionIDs.insert(key)
@@ -1779,7 +1859,7 @@ class EdgeDockCoordinator {
       )
     } else {
       setAXPosition(session.axElement, position: CGPoint(x: startX, y: axSavedPos.y))
-      animatePeekX(from: startX, to: peekX, y: peekY,
+      animatePeekX(key: key, from: startX, to: peekX, y: peekY,
                    axElement: session.axElement, windowID: session.windowID,
                    alphaFrom: 1.0, alphaTo: 1.0,
                    duration: 0.35, easeOut: true)
@@ -1803,7 +1883,9 @@ class EdgeDockCoordinator {
     // Don't unpeek if session is locked
     guard !session.isLocked else { return }
 
-    peekAnimator.cancelAnimation()
+    // 只取消/清理自己窗口的动画器（BUG-13），并移除字典条目防积累
+    peekAnimators[targetKey]?.cancelAnimation()
+    peekAnimators.removeValue(forKey: targetKey)
     session.isPeeking = false
 
     let screen = screenForSession(session)
@@ -1823,7 +1905,12 @@ class EdgeDockCoordinator {
   }
 
   private func cancelPeekAnimation() {
-    peekAnimator.cancelAnimation()
+    // 无 key 的全量取消（uninstall/suspend/解锁路径）：逐个取消并清空字典，
+    // 防止在飞 Timer 之后把窗口写回屏外，也防字典条目积累。
+    for (key, animator) in peekAnimators {
+      animator.cancelAnimation()
+      peekAnimators.removeValue(forKey: key)
+    }
   }
 
   // MARK: - Overlay Management
@@ -2047,12 +2134,12 @@ class EdgeDockCoordinator {
 
   // MARK: - Smooth Easing Animation
 
-  private func animatePeekX(from startX: CGFloat, to endX: CGFloat, y: CGFloat,
+  private func animatePeekX(key: String, from startX: CGFloat, to endX: CGFloat, y: CGFloat,
                             axElement: AXUIElement, windowID: CGWindowID?,
                             alphaFrom: Float, alphaTo: Float,
                             duration: TimeInterval, easeOut: Bool,
                             completion: (() -> Void)? = nil) {
-    peekAnimator.animateSmoothX(
+    peekAnimators[key]?.animateSmoothX(
       from: startX, to: endX, y: y,
       axElement: axElement, windowID: windowID,
       alphaFrom: alphaFrom, alphaTo: alphaTo,
@@ -2060,7 +2147,11 @@ class EdgeDockCoordinator {
       setAXPosition: { [weak self] element, position in
         self?.setAXPosition(element, position: position)
       },
-      completion: completion
+      completion: { [weak self] in
+        // 动画完成后清理字典条目，防积累
+        self?.peekAnimators.removeValue(forKey: key)
+        completion?()
+      }
     )
   }
 
@@ -2251,9 +2342,15 @@ class EdgeDockCoordinator {
     return AXValueHelpers.size(from: value)
   }
 
-  func setAXPosition(_ ax: AXUIElement, position: CGPoint) {
+  /// AX 位置写入。返回是否成功（AXError == .success）：恢复路径要感知
+  /// 「无辅助功能权限 / 镜像 App 拒绝写入」导致的静默失败，否则 uninstall
+  /// 会在窗口实际没回到屏幕内时仍然删除持久化记录（BUG-12）。
+  /// 现有调用方不关心结果，@discardableResult 保持接口兼容。
+  @discardableResult
+  func setAXPosition(_ ax: AXUIElement, position: CGPoint) -> Bool {
     var pos = position
-    if let value = AXValueCreate(.cgPoint, &pos) { AXUIElementSetAttributeValue(ax, kAXPositionAttribute as CFString, value) }
+    guard let value = AXValueCreate(.cgPoint, &pos) else { return false }
+    return AXUIElementSetAttributeValue(ax, kAXPositionAttribute as CFString, value) == .success
   }
 
   func setAXSize(_ ax: AXUIElement, size: CGSize) {

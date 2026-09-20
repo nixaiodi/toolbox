@@ -119,6 +119,8 @@ class MissionControlDetector: NSObject, ObservableObject {
     let layersNow = exposeSurfacePresent()
     let wasPresent = previousMCLayersPresent
     previousMCLayersPresent = layersNow
+    // BUG-2j：层重新出现即清零失活确认计数（电平语义：只有持续消失才失活）
+    if layersNow { consecutiveAbsentRounds = 0 }
 
     if layersNow && !wasPresent {
       // MC 刚打开：跳过稳定性等待，立即完整检测一次
@@ -128,8 +130,14 @@ class MissionControlDetector: NSObject, ObservableObject {
       performCheck()
     } else if !layersNow, wasPresent || isMissionControlActive {
       // MC 关闭：电平触发失活（2026-09-20 修复红点残留）——激活状态下见层消失即失活，
-      // 不要求边沿：exposeSurfacePresent 短暂抖动会丢掉边沿，退出信号将永久丢失
-      deactivateMissionControl()
+      // 不要求边沿：exposeSurfacePresent 短暂抖动会丢掉边沿，退出信号将永久丢失。
+      // BUG-2j：改为连续 2 帧确认制——MC 退出动画逐层拆窗的单帧抖动不再立即失活
+      //（红点闪断），但层持续消失仍必然失活（保留电平触发的语义）
+      consecutiveAbsentRounds += 1
+      if consecutiveAbsentRounds >= deactivationConfirmRounds {
+        consecutiveAbsentRounds = 0
+        deactivateMissionControl()
+      }
     } else if layersNow && isMissionControlActive {
       // MC 持续打开：跳过 AX 遍历（布局由 hover 短缓存负责刷新）
     } else if !layersNow && !isMissionControlActive {
@@ -288,6 +296,7 @@ class MissionControlDetector: NSObject, ObservableObject {
     pendingActivationTimer?.invalidate()
     pendingActivationTimer = nil
     pendingAXExposeActivation = false
+    consecutiveAbsentRounds = 0   // BUG-2j：失活即清零确认计数（其他路径触发失活同样复位）
     dockInspector.cancelScheduledRefresh()   // 退出后取消在途延迟重遍历（防脏缓存复活）
 
     if isMissionControlActive {
@@ -385,6 +394,12 @@ class MissionControlDetector: NSObject, ObservableObject {
   private let dockInspector: DockAXInspector
   private var consecutiveInactiveCount: Int = 0
   private let deactivationRounds: Int = 3
+  /// BUG-2j：MC 失活的连续"见层消失"确认帧数（2 帧）。激活用双阈值确认，失活也用确认制：
+  /// 1 帧太快——MC 退出动画逐层拆窗的单帧抖动会误闪（红点先灭后不再恢复）；
+  /// 太慢则红点残留。2 帧（约 2 个轮询间隔）在两者间取衡，且保留"见层消失最终失活"的电平语义。
+  private let deactivationConfirmRounds: Int = 2
+  /// BUG-2j：连续"层消失"轮数，达到 deactivationConfirmRounds 才真正失活
+  private var consecutiveAbsentRounds: Int = 0
   private var hasDetectedThumbnails: Bool = false
 
   private var previousThumbFrames: [(title: String, frame: CGRect)] = []
@@ -405,10 +420,19 @@ class MissionControlDetector: NSObject, ObservableObject {
       previousThumbFrames = []
       stableFrameCount = 0
       firstDetectedTime = nil
+      // BUG-2i：复位必须与 deactivateMissionControl 对称——补发失活回调，
+      // 否则 MC 会话中睡眠/权限吊销后恢复，tracker.isMCActive 残留 true、
+      // 悬停 tap 会话（beginSession 注册）仍挂着，陈旧状态引发错误操作。
+      // 直接调回调（不复用 deactivateMissionControl，避免重复清快照等副作用）
+      DispatchQueue.main.async { [weak self] in
+        guard let self = self else { return }
+        self.onMissionControlDeactivated?()
+      }
     }
     pendingAXExposeActivation = false
     pendingActivationTimer?.invalidate()
     pendingActivationTimer = nil
+    consecutiveAbsentRounds = 0   // BUG-2j：复位确认计数
     installAXObserver()
     installDockRelaunchObserver()
     // SkyLight 事件源（纯事件驱动）：窗口 create/destroy/进出层 → MC 开/关探测。

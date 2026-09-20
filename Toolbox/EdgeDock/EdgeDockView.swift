@@ -22,8 +22,18 @@ enum EdgeDockColors {
     (0xF5/255, 0x9E/255, 0x1F/255),  // amber
     (0xB3/255, 0x54/255, 0xF2/255),  // purple
   ]
+  /// 按索引取色（回绕）。
+  ///
+  /// ⚠ BUG-10（2026-09-20）：此处**必须**用 `abs` 归一，不能写成
+  /// `lineColors[index % lineColors.count]`——Swift 的 `%` 对负数取余结果
+  /// 跟随被除数符号（`-1 % 6 == -1`），会直接数组越界崩在绘制路径上。
+  /// 上游 `EdgeDockPersistedSession` 的解码钳位是第一道防线，这里是最后一道：
+  /// 任何调用方（含未来新增的）传负值都不应让应用崩溃。
   static func nsColor(at index: Int) -> NSColor {
-    let c = lineColors[index % lineColors.count]
+    let count = lineColors.count
+    guard count > 0 else { return .systemBlue }   // 调色板被改空时的兜底，不崩
+    let wrapped = ((index % count) + count) % count
+    let c = lineColors[wrapped]
     return NSColor(calibratedRed: c.r, green: c.g, blue: c.b, alpha: 1.0)
   }
 }

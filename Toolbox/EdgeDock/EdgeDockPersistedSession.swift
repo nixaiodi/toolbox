@@ -36,6 +36,65 @@ struct EdgeDockPersistedSession: Codable {
   let preDockFrameY: CGFloat?
   let preDockFrameW: CGFloat?
   let preDockFrameH: CGFloat?
+
+  /// 显式成员构造器（替代合成版本）。
+  /// 因为下面自定义了 `init(from:)`，合成成员构造器不再生成；而
+  /// `Tests/EdgeDockPersistedSessionTests.swift` 与 `recoverPersistedSessions`
+  /// 都依赖它，故按原签名补回（尾部四个 preDockFrame* 保持默认 nil，
+  /// 与合成版本一致：三个参数的调用点无需改动）。
+  init(pid: pid_t, windowID: CGWindowID, bundleID: String, appName: String,
+       windowTitle: String, savedFrameX: CGFloat, savedFrameY: CGFloat,
+       savedFrameW: CGFloat, savedFrameH: CGFloat, edge: String, screenID: String,
+       colorIndex: Int,
+       preDockFrameX: CGFloat? = nil, preDockFrameY: CGFloat? = nil,
+       preDockFrameW: CGFloat? = nil, preDockFrameH: CGFloat? = nil) {
+    self.pid = pid
+    self.windowID = windowID
+    self.bundleID = bundleID
+    self.appName = appName
+    self.windowTitle = windowTitle
+    self.savedFrameX = savedFrameX
+    self.savedFrameY = savedFrameY
+    self.savedFrameW = savedFrameW
+    self.savedFrameH = savedFrameH
+    self.edge = edge
+    self.screenID = screenID
+    self.colorIndex = colorIndex < 0 ? 0 : colorIndex   // 与 decode 同规则
+    self.preDockFrameX = preDockFrameX
+    self.preDockFrameY = preDockFrameY
+    self.preDockFrameW = preDockFrameW
+    self.preDockFrameH = preDockFrameH
+  }
+
+  /// 自定义解码（2026-09-20 BUG-10）：在被污染/损坏的 UserDefaults 数据上做
+  /// **值域校验**，把"能解码但会崩"的记录挡在恢复之前。
+  ///
+  /// 只做钳位、绝不抛错丢弃整条记录——门禁 4 的契约是「旧记录必须仍能整份
+  /// 解码」，任何让解码整体失败的改动都会造成升级后一个窗口都不恢复。
+  ///
+  /// 具体防护：`colorIndex` 为负值时，`EdgeDockColors.nsColor(at:)` 里的
+  /// `index % lineColors.count` 在 Swift 中取余结果**跟随被除数符号**
+  /// （`-1 % 6 == -1`）→ `lineColors[-1]` 数组越界 → 启动恢复即崩、应用不可用。
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    pid = try c.decode(pid_t.self, forKey: .pid)
+    windowID = try c.decode(CGWindowID.self, forKey: .windowID)
+    bundleID = try c.decode(String.self, forKey: .bundleID)
+    appName = try c.decode(String.self, forKey: .appName)
+    windowTitle = try c.decode(String.self, forKey: .windowTitle)
+    savedFrameX = try c.decode(CGFloat.self, forKey: .savedFrameX)
+    savedFrameY = try c.decode(CGFloat.self, forKey: .savedFrameY)
+    savedFrameW = try c.decode(CGFloat.self, forKey: .savedFrameW)
+    savedFrameH = try c.decode(CGFloat.self, forKey: .savedFrameH)
+    edge = try c.decode(String.self, forKey: .edge)
+    screenID = try c.decode(String.self, forKey: .screenID)
+    let rawColorIndex = try c.decode(Int.self, forKey: .colorIndex)
+    colorIndex = rawColorIndex < 0 ? 0 : rawColorIndex
+    preDockFrameX = try c.decodeIfPresent(CGFloat.self, forKey: .preDockFrameX)
+    preDockFrameY = try c.decodeIfPresent(CGFloat.self, forKey: .preDockFrameY)
+    preDockFrameW = try c.decodeIfPresent(CGFloat.self, forKey: .preDockFrameW)
+    preDockFrameH = try c.decodeIfPresent(CGFloat.self, forKey: .preDockFrameH)
+  }
 }
 
 extension EdgeDockPersistedSession {

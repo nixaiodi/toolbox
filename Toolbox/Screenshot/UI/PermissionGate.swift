@@ -11,6 +11,13 @@ import CoreGraphics
 @MainActor
 final class PermissionGate: NSObject {
 
+    /// 用户放弃引导时的回调（2026-09-20 BUG-2e）。
+    /// 宿主据此复位"会话已开始"状态——引导窗被 × 关掉时，原实现只会 teardown
+    /// 引导窗自身，而 `SessionCoordinator.active` 已是 true 且唯一复位点是它的
+    /// `teardown()`，于是会话永久僵尸化：之后再按截图热键只会弹「已有截图会话
+    /// 进行中（Esc 取消当前会话）」，而 Esc 也无效，只能重启 App。
+    var onAbandon: (@MainActor () -> Void)?
+
     private var pollTimer: Timer?
     private var onboardingWindow: NSWindow?
     /// 用户关闭引导窗的通知观察者（teardown 时一并注销）
@@ -75,10 +82,20 @@ final class PermissionGate: NSObject {
 
         // 用户点 ×（或 ⌘W）关闭引导窗 = 放弃本次引导：必须 teardown，
         // 否则引用不清空 → 后续所有引导请求被 guard 吞掉、轮询永不停止。
+        //
+        // ⚠ 区分「用户关闭」与「程序化 teardown」（2026-09-20 BUG-2e）：
+        // teardown() 总是**先摘观察者再 close()**，所以程序化收尾（授权达成、
+        // 模块停用 cancelOnboarding）不会走到这里；能走到这里的只有用户操作。
+        // 因此本闭包可以安全地兼作「用户放弃」信号，额外通知宿主复位会话状态。
         closeObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: window, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.teardown() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let abandoned = self.onboardingWindow != nil   // 程序化路径已置 nil
+                self.teardown()
+                if abandoned { self.onAbandon?() }
+            }
         }
 
         // —— 唯一合法的临时轮询：0.75s，tolerance 10%，授权即销毁 ——

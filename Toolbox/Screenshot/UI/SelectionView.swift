@@ -867,10 +867,9 @@ final class SelectionView: NSView {
         finishTextEditor(committing: true, announceSelection: false)
         finishCalloutEditor(committing: true, announceSelection: false)
         guard let sel = confirmedRect else { return nil }
-        let pixel = CoordinateMapper.pixelRect(
-            fromViewRect: sel, viewSize: bounds.size,
-            imageSize: CGSize(width: frozenFrame.image.width, height: frozenFrame.image.height))
-        guard let base = frozenFrame.image.cropping(to: pixel) else { return nil }
+        // BUG-2g：出屏/跨屏拖拽时 sel 可能越出本屏冻结帧（实测 pixel=(3930,-638)），
+        // 导出路径复用 cropImage 的 intersection 钳制，避免 cropping 越界产生静默失败
+        guard let base = cropImage(for: sel), let pixel = cachedCropPixel else { return nil }
         return ExportSnapshot(
             base: base,
             pixelRectInFrame: pixel,
@@ -1033,14 +1032,19 @@ final class SelectionView: NSView {
             let nv = min(24, max(2, cur - d))
             guard abs(nv - cur) > 0.01 else { return }
             strokeWidth = nv   // 会话级全局同步（2026-09-07 用户规格：调一次全部工具生效）
-            if widthEdit != nil { commitWidthEdit() }   // 上一手势收尾（快照不跨手势污染）
+            // 快照只在手势首次事件记"调整前"状态（一次手势=一步撤销）；live 事件只更新值并重启防抖。
+            // ⚠ 新交互开始时若残留的是**另一个条目**的上一交互快照，必须先收尾再记新快照——
+            // 否则陈旧快照会顶替本次调整进撤销栈、本次调整完全不进撤销
+            //（UIProbe「滑条一次拖动=一步撤销」实测回归，2026-09-20）。
+            // 同条目则保留现有快照（防抖窗口内的连续调整 = 一步撤销，不跨手势污染）。
+            if let e = widthEdit, e.index != idx { commitWidthEdit() }
+            if widthEdit == nil { widthEdit = (idx, engine.items[idx]) }
             if engine.items[idx].kind == .callout {
                 refitCalloutSelection(at: idx, width: nv)   // 注释=字号驱动，气泡自动重排
-                scheduleCalloutResizeCommit()               // 一次滚动=一步撤销（防抖落栈）
+                scheduleCalloutResizeCommit()               // 防抖到期才落栈（0.45s 无新事件）
             } else {
-                widthEdit = (idx, engine.items[idx])
                 engine.mutateItem(at: idx) { $0.width = nv }
-                scheduleCalloutResizeCommit()               // 其他标注同样补上撤销落栈
+                scheduleCalloutResizeCommit()               // 其他标注同样防抖落栈
             }
             needsDisplay = true
             HUD.show("大小 \(Int(nv))")
@@ -1072,6 +1076,8 @@ final class SelectionView: NSView {
     func refitCalloutSelection(at idx: Int, width nv: CGFloat) {
         guard engine.items.indices.contains(idx) else { return }
         let item = engine.items[idx]
+        // 同滚轮/滑条路径：残留另一条目的快照先收尾（BUG-2f 回归修复）
+        if let e = widthEdit, e.index != idx { commitWidthEdit() }
         if widthEdit == nil { widthEdit = (idx, item) }   // 一次手势=一步撤销
         guard item.kind == .callout, item.points.count >= 2,
               let sel = confirmedRect, let text = item.text else {
@@ -1429,14 +1435,16 @@ final class SelectionView: NSView {
         HUD.show("颜色：\(Palette.colors[max(0, min(idx, Palette.colors.count - 1))].name)")
     }
 
-    /// 大小滑条：live=拖动中实时应用；非 live（松手/键盘）= 应用并落栈。
+    /// 大小滑条：live=拖动中实时应用并重启防抖；非 live（松手/键盘）= 应用并立即落栈。
+    /// 快照只在手势首次事件记"调整前"状态（BUG-2f：一次拖动=一步撤销，不再逐事件落栈）。
     /// 无同类选中时只改工具默认（不进撤销栈）。
     func panelSetWidth(_ v: CGFloat, live: Bool) {
         let nv = min(24, max(2, v))
         guard let k = tool else { return }
         if let i = panelTarget(for: k).index {
-            if widthEdit != nil { commitWidthEdit() }   // 上一手势收尾（快照不跨手势污染）
-            widthEdit = (i, engine.items[i])
+            // 首次事件记快照；残留**另一个条目**的快照时先收尾（理由同滚轮路径，BUG-2f 回归修复）
+            if let e = widthEdit, e.index != i { commitWidthEdit() }
+            if widthEdit == nil { widthEdit = (i, engine.items[i]) }
             if engine.items[i].kind == .callout {
                 refitCalloutSelection(at: i, width: nv)   // 注释=字号驱动，气泡自动重排
             } else {
@@ -1445,7 +1453,12 @@ final class SelectionView: NSView {
             strokeWidth = nv   // 选中项调整同样记入会话全局（后续新画统一用这个值）
             overlayDirty = true
             needsDisplay = true
-            if !live { commitWidthEdit() }
+            if live {
+                scheduleCalloutResizeCommit()   // 拖动中：重启 0.45s 防抖，到期统一收尾
+            } else {
+                calloutResizeTimer?.invalidate()   // 松手/键盘：取消防抖立即落栈
+                commitWidthEdit()
+            }
         } else {
             strokeWidth = nv
             applyStrokeWidthPreview(nv)   // 文字/注释编辑器开着时实时跟字号

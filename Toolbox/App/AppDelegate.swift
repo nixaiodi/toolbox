@@ -184,6 +184,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     scrollWheelFlipper?.suspend()
     missionControlDetector?.stopDetection()
     windowHoverTracker?.stopTracking()
+    highlightManager?.endSession()   // BUG-2i：睡眠前收口 MC 会话（隐藏红点 + 注销会话期 tap），与正常失活路径对称
     eventTapManager?.uninstall()
     clipboardCoordinator?.suspend()
     Logger.info("System going to sleep — all components suspended", module: "AppDelegate")
@@ -264,6 +265,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     scrollWheelFlipper?.suspend()
     missionControlDetector?.stopDetection()
     windowHoverTracker?.stopTracking()
+    highlightManager?.endSession()   // BUG-2i：挂起即收口 MC 会话（隐藏红点 + 注销会话期 tap），与正常失活路径对称
     eventTapManager?.uninstall()
     keyboardInterceptor?.deactivate()
     Logger.info("Core engine suspended due to permission loss", module: "AppDelegate")

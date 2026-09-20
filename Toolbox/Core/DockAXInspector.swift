@@ -37,8 +37,13 @@ class DockAXInspector {
     }
   }
 
+  /// ⚠ 并发契约（2026-09-20 BUG-1）：快照遍历跑在后台队列（`refreshSnapshotNow`），
+  /// 悬停查询跑在主线程，二者并发读写同一份快照状态。`cachedThumbnails` 是
+  /// Swift Array（值语义，并发读写属 UB，可触发运行时独占访问 trap），
+  /// 故以下三个字段的**所有**读写一律持 `lock`。
   private var cachedThumbnails: [MCThumbnail] = []
   /// MC 退出后挂起空缓存兜底 fetch（clearMCSnapshot 置位，setMCSnapshot 复位）
+  /// 与 cachedThumbnails 同锁保护：主线程读，后台路径写。
   private var fetchSuspended = false
   private var lastCacheTime: Date = .distantPast
   /// MC 打开期间缩略图会重排/微动（macOS 27 实测），不可永久冻结快照。
@@ -79,7 +84,7 @@ class DockAXInspector {
     // MC 已确认激活，收集完整缩略图（同一次遍历，不再额外调用 collectThumbnailFrames）
     var results: [MCThumbnail] = []
     let walkStamp = Date().timeIntervalSince1970
-    collectThumbnails(element: dockApp, screens: context.frames, fallbackArea: context.totalArea, results: &results, depth: 0)
+    collectThumbnails(element: dockApp, screens: context.frames, fallbackArea: context.totalArea, results: &results, cacheSnapshot: snapshotForTraversal(), depth: 0)
     resolveEmptyTitles(&results)
 
     // 回写快照（2026-09-18）：本遍历是最新最全的枚举——慢速弹出的缩略图
@@ -97,8 +102,8 @@ class DockAXInspector {
   /// MC 激活确认时播种短缓存（不再永久冻结）。
   /// 27 上缩略图会持续微动/重排，冻结快照会导致 hit-test 框过期、快速移动红点丢失。
   func setMCSnapshot(_ thumbnails: [MCThumbnail]) {
-    fetchSuspended = false
     lock.lock()
+    fetchSuspended = false
     cachedThumbnails = thumbnails
     lastCacheTime = Date()
     lock.unlock()
@@ -109,9 +114,9 @@ class DockAXInspector {
   /// 同时挂起空缓存兜底 fetch 并取消在途延迟重遍历（2026-09-20 修复红点残留：
   /// 退出动画期的脏缓存曾被重新播种，撑住内容区域守卫导致红点永不隐藏）
   func clearMCSnapshot() {
-    fetchSuspended = true
     refreshWorkItem?.cancel()
     lock.lock()
+    fetchSuspended = true
     cachedThumbnails = []
     lastCacheTime = .distantPast
     lock.unlock()
@@ -174,11 +179,12 @@ class DockAXInspector {
   func getThumbnailAtForHover(mouseLocation: CGPoint) -> MCThumbnail? {
     lock.lock()
     let cached = cachedThumbnails
+    let suspended = fetchSuspended
     lock.unlock()
     if cached.isEmpty {
       // MC 退出后缓存被显式清空：不再兜底 fetch（退出动画期的脏缩略图曾
       // 重新播种并撑住内容区域守卫，导致红点残留——2026-09-20 实证）
-      guard !fetchSuspended else { return nil }
+      guard !suspended else { return nil }
       let thumbs = fetchThumbnails()
       lock.lock()
       cachedThumbnails = thumbs
@@ -459,7 +465,7 @@ class DockAXInspector {
 
     var results: [MCThumbnail] = []
     let walkStamp = Date().timeIntervalSince1970
-    collectThumbnails(element: dockApp, screens: context.frames, fallbackArea: context.totalArea, results: &results, depth: 0)
+    collectThumbnails(element: dockApp, screens: context.frames, fallbackArea: context.totalArea, results: &results, cacheSnapshot: snapshotForTraversal(), depth: 0)
     seedIfNewer(results, stamp: walkStamp)
     return results.map { (title: $0.displayTitle, frame: $0.axFrame) }
   }
@@ -490,7 +496,7 @@ class DockAXInspector {
     let context = multiScreenContext
 
     var results: [MCThumbnail] = []
-    collectThumbnails(element: dockApp, screens: context.frames, fallbackArea: context.totalArea, results: &results, depth: 0)
+    collectThumbnails(element: dockApp, screens: context.frames, fallbackArea: context.totalArea, results: &results, cacheSnapshot: snapshotForTraversal(), depth: 0)
     resolveEmptyTitles(&results)
     return results
   }
@@ -577,7 +583,17 @@ class DockAXInspector {
     frames.contains { $0.intersects(frame) }
   }
 
-  private func collectThumbnails(element: AXUIElement, screens: [CGRect], fallbackArea: CGFloat, results: inout [MCThumbnail], depth: Int) {
+  /// 线程安全地取一份快照副本（BUG-1：后台遍历与主线程并发，必须持锁读）
+  private func snapshotForTraversal() -> [MCThumbnail] {
+    lock.lock()
+    defer { lock.unlock() }
+    return cachedThumbnails
+  }
+
+  /// ⚠ BUG-1（2026-09-20）：本函数在后台队列与主线程都会跑，因此**不得**再直接
+  /// 读 `cachedThumbnails`（那是无锁跨线程读 Swift Array = UB）。上一份快照由
+  /// 调用方在持锁下取出后经 `cacheSnapshot` 传入，函数体不再触碰共享状态。
+  private func collectThumbnails(element: AXUIElement, screens: [CGRect], fallbackArea: CGFloat, results: inout [MCThumbnail], cacheSnapshot: [MCThumbnail], depth: Int) {
     guard depth < 15 else { return }
 
     let role = getStringAttribute(element, kAXRoleAttribute) ?? "nil"
@@ -612,7 +628,7 @@ class DockAXInspector {
         // AX 属性读取可瞬时失败，失败即整条丢弃会让该窗口的红点消失
         //（2026-09-20 用户报告「某些窗口不显示红点」的直接原因）
         if !title.isEmpty, title != "桌面", title != "Desktop",
-           let prev = cachedThumbnails.first(where: { $0.displayTitle == title }),
+           let prev = cacheSnapshot.first(where: { $0.displayTitle == title }),
            !results.contains(where: { $0.axFrame == prev.axFrame && $0.displayTitle == prev.displayTitle }) {
           results.append(prev)
         }
@@ -624,7 +640,7 @@ class DockAXInspector {
           let children = childrenRef as? [AXUIElement] else { return }
 
     for child in children {
-      collectThumbnails(element: child, screens: screens, fallbackArea: fallbackArea, results: &results, depth: depth + 1)
+      collectThumbnails(element: child, screens: screens, fallbackArea: fallbackArea, results: &results, cacheSnapshot: cacheSnapshot, depth: depth + 1)
     }
   }
 
