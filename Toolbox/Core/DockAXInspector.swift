@@ -38,6 +38,8 @@ class DockAXInspector {
   }
 
   private var cachedThumbnails: [MCThumbnail] = []
+  /// MC 退出后挂起空缓存兜底 fetch（clearMCSnapshot 置位，setMCSnapshot 复位）
+  private var fetchSuspended = false
   private var lastCacheTime: Date = .distantPast
   /// MC 打开期间缩略图会重排/微动（macOS 27 实测），不可永久冻结快照。
   /// 统一走短缓存：mouseMoved 30ms 节流下多数命中缓存，缓存过期才重新遍历 AX 树。
@@ -95,6 +97,7 @@ class DockAXInspector {
   /// MC 激活确认时播种短缓存（不再永久冻结）。
   /// 27 上缩略图会持续微动/重排，冻结快照会导致 hit-test 框过期、快速移动红点丢失。
   func setMCSnapshot(_ thumbnails: [MCThumbnail]) {
+    fetchSuspended = false
     lock.lock()
     cachedThumbnails = thumbnails
     lastCacheTime = Date()
@@ -102,13 +105,22 @@ class DockAXInspector {
     Logger.debug("MC layout cache seeded (\(thumbnails.count) thumbnails, ttl=\(cacheDuration))", module: "DockAX")
   }
 
-  /// 清空缩略图缓存（MC 退出时调用）
+  /// 清空缩略图缓存（MC 退出时调用）。
+  /// 同时挂起空缓存兜底 fetch 并取消在途延迟重遍历（2026-09-20 修复红点残留：
+  /// 退出动画期的脏缓存曾被重新播种，撑住内容区域守卫导致红点永不隐藏）
   func clearMCSnapshot() {
+    fetchSuspended = true
+    refreshWorkItem?.cancel()
     lock.lock()
     cachedThumbnails = []
     lastCacheTime = .distantPast
     lock.unlock()
     Logger.debug("MC layout cache cleared", module: "DockAX")
+  }
+
+  /// 取消在途的延迟快照重遍历（MC 退出时调用）
+  func cancelScheduledRefresh() {
+    refreshWorkItem?.cancel()
   }
 
   /// 立即失效缩略图缓存。macOS 27 关闭/最小化窗口后剩余缩略图会重排，
@@ -164,6 +176,9 @@ class DockAXInspector {
     let cached = cachedThumbnails
     lock.unlock()
     if cached.isEmpty {
+      // MC 退出后缓存被显式清空：不再兜底 fetch（退出动画期的脏缩略图曾
+      // 重新播种并撑住内容区域守卫，导致红点残留——2026-09-20 实证）
+      guard !fetchSuspended else { return nil }
       let thumbs = fetchThumbnails()
       lock.lock()
       cachedThumbnails = thumbs

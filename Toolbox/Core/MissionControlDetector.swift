@@ -126,9 +126,9 @@ class MissionControlDetector: NSObject, ObservableObject {
       firstDetectedTime = Date()
       Logger.debug("Exposé surface appeared — activating", module: "MCDetect")
       performCheck()
-    } else if !layersNow && wasPresent {
-      // MC 刚关闭：P-8 即时失活
-        Logger.debug("Exposé surface disappeared — instant deactivation (P-8)", module: "MCDetect")
+    } else if !layersNow, wasPresent || isMissionControlActive {
+      // MC 关闭：电平触发失活（2026-09-20 修复红点残留）——激活状态下见层消失即失活，
+      // 不要求边沿：exposeSurfacePresent 短暂抖动会丢掉边沿，退出信号将永久丢失
       deactivateMissionControl()
     } else if layersNow && isMissionControlActive {
       // MC 持续打开：跳过 AX 遍历（布局由 hover 短缓存负责刷新）
@@ -288,6 +288,7 @@ class MissionControlDetector: NSObject, ObservableObject {
     pendingActivationTimer?.invalidate()
     pendingActivationTimer = nil
     pendingAXExposeActivation = false
+    dockInspector.cancelScheduledRefresh()   // 退出后取消在途延迟重遍历（防脏缓存复活）
 
     if isMissionControlActive {
       previousState = false

@@ -370,6 +370,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     hoverWindowCancellable = tracker.$currentHoverWindow
       .receive(on: DispatchQueue.main)
       .sink { [weak self] hoverWindow in
+        // 会话状态校验（2026-09-20 修复红点残留）：endSession 之后迟到的悬停事件
+        // （Combine receive(on:) 异步派发）不得重新点亮红点
+        guard tracker.isMCActive else {
+          self?.highlightManager?.hideHighlightNow()
+          return
+        }
         if let window = hoverWindow {
           self?.highlightManager?.showHighlight(on: window.bounds)
           // 悬停的窗口如果被吸附，脉冲边缘线条提示
@@ -377,10 +383,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             self?.edgeDockCoordinator?.pulseLine(for: window.windowID)
           }
         } else {
-          // 方案 A（2026-09-18）：快速移动跨越缩略图缝隙时悬停瞬时未命中，
+          // 方案 A：快速移动跨越缩略图缝隙时悬停瞬时未命中，
           // 鼠标仍在 MC 内容区域内则保持红点不隐藏（缝隙闪烁彻底消失）
           if tracker.isMouseInsideContentArea() {
-            // 保持当前红点：不清 hover 状态对应的视觉
+            // 保持当前红点
           } else {
             self?.highlightManager?.hideHighlight()
           }
