@@ -15,7 +15,9 @@ enum ClipboardPasteService {
 
   /// 把条目写回系统剪贴板并向前台应用模拟 ⌘V
   static func paste(item: ClipboardItem) {
-    writeBack(item: item)
+    // BUG-2（2026-09-20）：写回失败时绝不再模拟 ⌘V——否则会把用户剪贴板里
+    // 残留的旧内容粘进前台应用，造成"粘出了别的东西"的二次伤害。
+    guard writeBack(item: item) else { return }
 
     // 辅助功能权限校验（不弹窗；未授权则只写回，由日志提示）
     guard AXIsProcessTrusted() else {
@@ -25,26 +27,53 @@ enum ClipboardPasteService {
     simulateCmdV()
   }
 
-  /// 仅写回剪贴板（不打内部标记的对外入口不存在——所有写回都必须带标记防回环）
-  static func writeBack(item: ClipboardItem) {
-    let pasteboard = NSPasteboard.general
-    pasteboard.clearContents()
-
+  /// 仅写回剪贴板（不打内部标记的对外入口不存在——所有写回都必须带标记防回环）。
+  ///
+  /// ⚠ 顺序契约（2026-09-20 BUG-2）：**先准备好内容，全部成功后才 clearContents()**。
+  /// 原实现是 `clearContents()` 打头、图片读盘失败直接 `return`，结果是
+  /// 用户此刻剪贴板里的真实内容被永久清空且不可恢复（图片条目文件被外部
+  /// 清理/迁移目录后点击回贴即触发）。
+  ///
+  /// 失败时保持剪贴板**原封不动**：若其中是我们上次写回的内容，它带内部标记，
+  /// `ClipboardMonitor` 会跳过捕获；若是用户自己复制的内容，则本来就该保留。
+  ///
+  /// - Returns: 写回成功 true；失败 false（已记日志 + HUD，剪贴板未被触碰）。
+  @discardableResult
+  static func writeBack(item: ClipboardItem) -> Bool {
+    // —— 阶段一：先把要写入的内容准备好，任何失败都发生在触碰剪贴板之前 ——
+    let payload: (data: Data, type: NSPasteboard.PasteboardType)
     switch item.category {
     case .image:
-      if let path = item.imagePath, let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
-        pasteboard.setData(data, forType: .png)
-      } else {
-        Logger.warning("图片文件缺失，无法写回: \(item.imagePath ?? "nil")", module: "Clipboard")
-        return
+      guard let path = item.imagePath,
+            let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
+        Logger.warning("图片文件缺失，未改动剪贴板（用户原内容已保留）: \(item.imagePath ?? "nil")", module: "Clipboard")
+        ToastHUD.show("图片文件已丢失，未改动剪贴板", duration: 2.0)
+        return false
       }
+      payload = (data, .png)
     case .link, .text:
-      pasteboard.setString(item.fullText ?? item.preview, forType: .string)
+      guard let data = (item.fullText ?? item.preview).data(using: .utf8) else {
+        Logger.warning("文本编码失败，未改动剪贴板", module: "Clipboard")
+        ToastHUD.show("该条目无法写回剪贴板", duration: 2.0)
+        return false
+      }
+      payload = (data, .string)
+    }
+
+    // —— 阶段二：内容已就绪，此刻才清空并写入 ——
+    let pasteboard = NSPasteboard.general
+    pasteboard.clearContents()
+    guard pasteboard.setData(payload.data, forType: payload.type) else {
+      // 写失败同样是"剪贴板已被清空但没写进东西"，必须回滚到"有反馈"而不是静默
+      Logger.error("剪贴板写入失败: type=\(payload.type.rawValue)", module: "Clipboard")
+      ToastHUD.show("写入剪贴板失败", duration: 2.0)
+      return false
     }
 
     // 内部标记 + 来源标记：轮询读到标记即跳过，杜绝写回→捕获循环
     pasteboard.setString("", forType: NSPasteboard.PasteboardType(ClipboardConstants.internalMarkerType))
     pasteboard.setString("com.toolbox.app", forType: NSPasteboard.PasteboardType("org.nspasteboard.source"))
+    return true
   }
 
   /// 模拟 ⌘V 键击投递到会话事件流（与 Maccy/tinycast 同一实现思路）

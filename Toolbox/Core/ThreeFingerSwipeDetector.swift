@@ -55,7 +55,17 @@ final class ThreeFingerSwipeDetector {
       place: .headInsertEventTap,
       options: .listenOnly,
       eventsOfInterest: gestureMask,
-      callback: { _, _, event, refcon -> Unmanaged<CGEvent>? in
+      callback: { _, type, event, refcon -> Unmanaged<CGEvent>? in
+        // tap 被系统禁用（主 runloop 阻塞超时 / 用户输入）：必须立刻 tapEnable 恢复，
+        // 否则 WindowServer 永久跳过本 tap，三指上滑彻底失效直到重启 App（照 EventTapManager 同款写法）。
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+          if let refcon {
+            let detector = Unmanaged<ThreeFingerSwipeDetector>.fromOpaque(refcon).takeUnretainedValue()
+            if let tap = detector.eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+          }
+          // refcon 为 nil 时拿不到实例，无法恢复，只能忽略（实测 listen-only tap 不传 nil）。
+          return Unmanaged.passUnretained(event)
+        }
         guard let refcon else { return Unmanaged.passUnretained(event) }
         let detector = Unmanaged<ThreeFingerSwipeDetector>.fromOpaque(refcon).takeUnretainedValue()
         detector.handleGestureEvent(event)

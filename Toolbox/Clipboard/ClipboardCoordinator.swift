@@ -61,6 +61,12 @@ final class ClipboardCoordinator {
     // F4-3：统一由数据根目录派生剪切板目录（默认根 = ~/Library/Application Support/Toolbox）
     store.open(at: ToolboxStorage.clipboardDirectory)
     applyHotkey()
+    // BUG-2b（2026-09-20）：⌘C/⌘X 快路径必须在此**重新**注册。
+    // stop() 会把它从统一 tap 上摘掉，而 register(with:) 只在
+    // initializeCoreEngine 期间调用一次——此前"关→开"后 copyKeyWatcher
+    // 永久掉线：面板仍能呼出，但所有复制静默不再入库，直到重启 App。
+    // EventTapManager.register 按 `===` 身份去重，重复注册是幂等的。
+    tapManager?.register(copyKeyWatcher)
     monitor.start()
     Logger.info("剪切板功能已启用", module: "Clipboard")
   }

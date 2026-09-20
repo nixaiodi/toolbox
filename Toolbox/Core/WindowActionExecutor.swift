@@ -27,7 +27,7 @@ class WindowActionExecutor {
 
   func closeWindow(pid: pid_t, windowID: CGWindowID, windowName: String?, bounds: CGRect, axElement: AXUIElement?) {
     // macOS 27：关闭后剩余缩略图重排，必须通知失效缓存
-    defer { notifyLayoutChanged() }
+    // 只在成功发出关闭动作时通知（见 pressCloseButton），失败路径不触发
     Logger.info("closeWindow: PID=\(pid), WID=\(windowID), bounds=\(bounds), name=\(windowName ?? "nil")", module: "ActionExec")
 
     guard pid > 0 else {
@@ -245,6 +245,7 @@ class WindowActionExecutor {
     if closeResult == .success, let btnElement = AXValueHelpers.element(from: closeButton) {
       AXUIElementPerformAction(btnElement, kAXPressAction as CFString)
       Logger.info("AXUIElement: Pressed close button", module: "ActionExec")
+      notifyLayoutChanged()
       return true
     }
     return false
@@ -253,11 +254,12 @@ class WindowActionExecutor {
   // MARK: - Minimize
 
   func minimizeWindow(pid: pid_t, windowID: CGWindowID, windowName: String?, bounds: CGRect, axElement: AXUIElement?) {
-    defer { notifyLayoutChanged() }
     Logger.info("minimizeWindow: PID=\(pid), WID=\(windowID), name=\(windowName ?? "nil")", module: "ActionExec")
     guard pid > 0 else { return }
     if let winElement = findAXWindow(pid: pid, windowID: windowID, windowName: windowName, bounds: bounds) {
-      pressButton(for: winElement, attribute: kAXMinimizeButtonAttribute, actionName: "minimize")
+      if pressButton(for: winElement, attribute: kAXMinimizeButtonAttribute, actionName: "minimize") {
+        notifyLayoutChanged()
+      }
     }
   }
 
@@ -267,7 +269,9 @@ class WindowActionExecutor {
     Logger.info("maximizeWindow: PID=\(pid), WID=\(windowID), name=\(windowName ?? "nil")", module: "ActionExec")
     guard pid > 0 else { return }
     if let winElement = findAXWindow(pid: pid, windowID: windowID, windowName: windowName, bounds: bounds) {
-      pressButton(for: winElement, attribute: kAXZoomButtonAttribute, actionName: "zoom/maximize")
+      if pressButton(for: winElement, attribute: kAXZoomButtonAttribute, actionName: "zoom/maximize") {
+        notifyLayoutChanged()
+      }
     }
   }
 

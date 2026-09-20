@@ -101,12 +101,25 @@ enum CGWindowHelpers {
 
   /// CGWindowListCopyWindowInfo 缓存（100ms TTL）
   /// 这是 macOS 最重的用户态 API 之一，同一时刻多次查询应复用结果
+  ///
+  /// ⚠ 并发契约（2026-09-20 BUG-1）：本缓存是**进程级静态状态**，而调用方分布在
+  /// 两条线程上——后台快照链（`DockAXInspector.fetchThumbnails` →
+  /// `resolveEmptyTitles`）与主线程（悬停匹配 `matchThumbnailToCGWindow`、
+  /// `WindowActionExecutor`、`EdgeDockCoordinator`）。`[[String: Any]]` 是 Swift
+  /// 数组（值语义），无锁并发读写属 UB，可触发运行时独占访问 trap。故读写一律持锁。
   private static var cachedWindowList: [[String: Any]]?
   private static var cachedWindowListTime: Date = .distantPast
   private static let windowListCacheTTL: TimeInterval = 0.1
+  private static let windowListLock = NSLock()
 
   /// 获取缓存的窗口列表，过期则重新获取
+  ///
+  /// 取快照副本后即释放锁再返回：调用方拿到的是数组的值拷贝（COW），
+  /// 后续读取不触碰共享状态；同时避免把 `CGWindowListCopyWindowInfo`
+  /// 的结果拷贝构造留在临界区内。
   static func getCachedWindowList() -> [[String: Any]]? {
+    windowListLock.lock()
+    defer { windowListLock.unlock() }
     let now = Date()
     if let cached = cachedWindowList,
        now.timeIntervalSince(cachedWindowListTime) < windowListCacheTTL {
@@ -120,6 +133,8 @@ enum CGWindowHelpers {
 
   /// 使窗口列表缓存失效（窗口创建/销毁/移动后调用）
   static func invalidateWindowListCache() {
+    windowListLock.lock()
+    defer { windowListLock.unlock() }
     cachedWindowList = nil
     cachedWindowListTime = .distantPast
   }

@@ -50,6 +50,14 @@ final class ScreenshotModule {
         coordinator.onPermissionRequest = { [weak self] onGranted in
             self?.requestScreenPermissionThen(onGranted)
         }
+        // BUG-2e（2026-09-20）：用户在权限引导窗点 × 放弃时，必须结束这次
+        // "已开始"的会话——否则 coordinator.isActive 永真，截图热键被
+        // 「已有截图会话进行中」永久拒绝（Esc 也无效），只能重启 App 恢复。
+        permission.onAbandon = { [weak self] in
+            guard let self else { return }
+            if coordinator.isActive { coordinator.teardown() }
+            Logger.info("屏幕录制权限引导被用户关闭，已复位截图会话状态", module: "Screenshot")
+        }
         coordinator.pinController = pins
         // F-4：截图历史归档功能已整删（无查看入口、后台默默写盘，用户裁定不再保留）
 
