@@ -7,17 +7,22 @@
 // macOS 公开 API 没有剪贴板变更回调，轮询 NSPasteboard.changeCount 是唯一方案
 // （Maccy 0.5s / Clipy 500ms / CopyQ 500ms+5s tolerance / tinycast 0.5s+tolerance 0.1）。
 //
-// 本模块的节能设计（李工红线：能耗最优，2026-09-18 裁定全事件驱动）：
-// - **零常驻 Timer、零轮询**：只在 CopyKeyWatcher 监听到 ⌘C/⌘X 后，短窗口内
-//   一次性检查（+150/+400/+900ms 三次，命中 changeCount 变化即停）——
-//   只记录键盘复制进来的内容（李工裁定：菜单复制不记录，接受该限制）
-// - 空闲期零唤醒：不复制就完全静默
+// 本模块的节能设计（2026-09-20 李工裁定升级：漏记不可接受，菜单/右键/按钮复制
+// 必须入库 → F-12 pboard invalidation 推送主路径，Chromium 式 swizzle 见
+// PasteboardEventBridge.swift）：
+// - **主路径（推送）**：PasteboardEventBridge 的 swizzle 回调 → captureFromPush()，
+//   覆盖一切粘贴板写入，零 Timer
+// - **快路径（保留）**：⌘C/⌘X 按键后短窗口一次性检查（+150/+400/+900ms，命中即停），
+//   键盘复制延迟更低；与推送双路去重靠 changeCount
+// - **降级路径（仅 swizzle 探测失败时）**：0.5s 轮询 Timer（带 invalidate 与启停
+//   条件，符合 R1"新增定时器必须有 invalidate 路径与启停条件"）
+// - 空闲期零唤醒：主路径不复制完全静默；降级模式才有 0.5s 心跳
 // - 保留期清理搭捕获节拍车：每次真实捕获时做一次廉价检查
 // - 睡眠停表，唤醒后重新基线（防误读）
 
 import AppKit
 
-/// 剪切板捕获器（全事件驱动：仅 ⌘C/⌘X 触发）
+/// 剪切板捕获器（推送主路径 + ⌘C/⌘X 快路径 + 降级轮询兜底）
 final class ClipboardMonitor {
 
   // MARK: - 回调
@@ -28,6 +33,8 @@ final class ClipboardMonitor {
   // MARK: - 快照检查窗口（秒）：复制动作在按键后写入剪贴板，短窗多拍覆盖慢应用
 
   private static let captureDelays: [TimeInterval] = [0.15, 0.4, 0.9]
+  /// 降级模式轮询间隔（仅 swizzle 探测失败时启用，健康态零 Timer）
+  private static let fallbackPollingInterval: TimeInterval = 0.5
 
   // MARK: - Private Properties
 
@@ -43,6 +50,8 @@ final class ClipboardMonitor {
   private(set) var isRunning = false
   /// 快照代次：新一轮 ⌘C 使旧一轮未执行的检查作废
   private var captureGeneration = 0
+  /// 降级模式轮询 Timer（仅 swizzle 探测失败时存在；健康态为 nil，R1 合规）
+  private var fallbackPollingTimer: Timer?
 
   // MARK: - Initialization
 
@@ -58,13 +67,14 @@ final class ClipboardMonitor {
     guard !isRunning else { return }
     isRunning = true
     lastChangeCount = pasteboard.changeCount
-    Logger.info("剪切板捕获启动（全事件驱动：仅 ⌘C/⌘X，零轮询）", module: "Clipboard")
+    Logger.info("剪切板捕获启动（推送主路径 + ⌘C 快路径，零轮询）", module: "Clipboard")
   }
 
   /// 停止（功能关闭/睡眠时调用，能耗归零路径）
   func stop() {
     captureGeneration += 1   // 作废未执行的快照检查
     isRunning = false
+    disableFallbackPolling()
     Logger.info("剪切板捕获停止", module: "Clipboard")
   }
 
@@ -76,6 +86,42 @@ final class ClipboardMonitor {
   /// 唤醒时调用：重新基线（防止休眠期间的外部复制被当成新事件或漏掉基线）
   func resume() {
     start()
+  }
+
+  // MARK: - F-12 推送主路径（PasteboardEventBridge 回调）
+
+  /// pboard invalidation 推送（主队列）：O(1) 检查 changeCount，变了才触碰内容。
+  /// 与 ⌘C 快路径双路去重靠 lastChangeCount；isRunning 守卫对齐 stop 语义。
+  func captureFromPush() {
+    guard isRunning else { return }
+    captureOnce()
+  }
+
+  // MARK: - 降级模式（仅 swizzle 探测失败时，R1：带 invalidate 与启停条件）
+
+  /// swizzle 探测失败 → 启用 0.5s 轮询兜底（公开 API 路径）
+  func activateFallbackPolling() {
+    guard fallbackPollingTimer == nil else { return }
+    let timer = Timer.scheduledTimer(withTimeInterval: Self.fallbackPollingInterval, repeats: true) { [weak self] _ in
+      guard let self, self.isRunning else { return }
+      self.captureOnce()
+    }
+    timer.tolerance = 0.1
+    fallbackPollingTimer = timer
+    Logger.warning("剪切板捕获：swizzle 探测失败 → 降级 0.5s 轮询（公开 API 路径）", module: "Clipboard")
+  }
+
+  /// 降级轮询收口（swizzle 重装成功 / 停止时）
+  func disableFallbackPolling() {
+    fallbackPollingTimer?.invalidate()
+    fallbackPollingTimer = nil
+  }
+
+  /// swizzle 恢复可用（重探测成功）→ 停掉降级轮询回到主路径
+  func deactivateFallbackPollingIfHealthy(bridgeHealthy: Bool) {
+    if bridgeHealthy {
+      disableFallbackPolling()
+    }
   }
 
   // MARK: - ⌘C/⌘X 快路径（CopyKeyWatcher 回调，事件驱动唯一入口）

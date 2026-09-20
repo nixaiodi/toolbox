@@ -37,6 +37,10 @@ final class ClipboardCoordinator {
     return watcher
   }()
 
+  /// F-12：pboard invalidation 推送桥（私有 swizzle 见 PasteboardEventBridge；
+  /// R7 四前提：无公开等价物 + 启动探测三件套 + 失败回退 + 收敛单一文件）
+  private let bridge = PasteboardEventBridge.shared
+
   /// 面板懒创建：首次呼出才构建窗口
   private var panelController: ClipboardPanelController?
 
@@ -67,6 +71,15 @@ final class ClipboardCoordinator {
     // 永久掉线：面板仍能呼出，但所有复制静默不再入库，直到重启 App。
     // EventTapManager.register 按 `===` 身份去重，重复注册是幂等的。
     tapManager?.register(copyKeyWatcher)
+    // F-12：pboard invalidation 推送主路径——覆盖菜单/右键/按钮/截图等一切粘贴板写入。
+    // 探测三件套任一失败自动降级 0.5s 轮询（公开 API 路径）；每次 start 重探测
+    // = 失败后下次开关循环自带重试。
+    bridge.onPasteboardChange = { [weak self] in self?.monitor.captureFromPush() }
+    if bridge.install() {
+      monitor.disableFallbackPolling()   // 重装成功：停掉可能残留的降级轮询
+    } else {
+      monitor.activateFallbackPolling()
+    }
     monitor.start()
     Logger.info("剪切板功能已启用", module: "Clipboard")
   }
@@ -78,6 +91,7 @@ final class ClipboardCoordinator {
     tapManager?.unregister(copyKeyWatcher)
     panelController?.hide()
     panelController = nil  // 连面板窗口/SwiftUI 树一起释放，做到零残留
+    bridge.uninstall()   // swizzle 恢复原始实现（停止 = 能耗归零路径）
     monitor.stop()
     store.close()
     Logger.info("剪切板功能已停用（能耗归零）", module: "Clipboard")
@@ -100,6 +114,7 @@ final class ClipboardCoordinator {
 
   func resume() {
     guard isActive else { return }
+    bridge.rebaseline()   // 唤醒重基线：休眠期间的外部复制不补录（防误读）
     monitor.resume()
   }
 

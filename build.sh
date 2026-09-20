@@ -152,6 +152,34 @@ else
 fi
 rm -f "$SCREENSHOT_UI_PROBE_BIN"
 
+# ============================================================
+# 剪切板推送桥决策门禁（F-12）：探测三件套 → 策略决策纯函数
+# + 编码契约。swizzle 本体是运行时行为无法离线测，但决策逻辑必须钉死：
+# 任一探测项不满足必须降级，绝不半启用（半启用 = 漏记静默复发）。
+# 桥文件自包含（仅系统框架参与编译）。
+# ============================================================
+PBOARD_BRIDGE_BIN="${TMPDIR:-/tmp}/toolbox-pboard-bridge"
+if swiftc -target "$TARGET" \
+  "$SRC_DIR/Clipboard/PasteboardEventBridge.swift" \
+  "$SRC_DIR/Utils/Logger.swift" \
+  "$BUILD_DIR/Tests/F12PasteboardBridgeTests/main.swift" \
+  -o "$PBOARD_BRIDGE_BIN" 2> "${TMPDIR:-/tmp}/toolbox-pboard-bridge-err.txt"; then
+  if "$PBOARD_BRIDGE_BIN" > "${TMPDIR:-/tmp}/toolbox-pboard-bridge-out.txt" 2>&1; then
+    tail -2 "${TMPDIR:-/tmp}/toolbox-pboard-bridge-out.txt"
+  else
+    echo "error: 剪切板推送桥决策门禁未全部通过，明细如下：" >&2
+    cat "${TMPDIR:-/tmp}/toolbox-pboard-bridge-out.txt" >&2
+    rm -f "$PBOARD_BRIDGE_BIN"
+    exit 1
+  fi
+else
+  echo "error: 剪切板推送桥决策门禁编译失败，明细如下：" >&2
+  cat "${TMPDIR:-/tmp}/toolbox-pboard-bridge-err.txt" >&2
+  rm -f "$PBOARD_BRIDGE_BIN"
+  exit 1
+fi
+rm -f "$PBOARD_BRIDGE_BIN"
+
 # Kill running app (match the executable path precisely, not any command line
 # that merely contains the app name — avoids killing unrelated processes).
 pkill -f "$APP_NAME.app/Contents/MacOS/Toolbox" 2>/dev/null || true
