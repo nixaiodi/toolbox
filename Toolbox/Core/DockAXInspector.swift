@@ -615,6 +615,14 @@ class DockAXInspector {
       } else {
         // 诊断（2026-09-20 Safari 不显示红点）：有 button 但几何属性读取失败/尺寸过小
         lastWalkCandidates.append((title: "\(title.prefix(10))<geo?=\(pos == nil ? "nil" : "ok")/\(size.map { "\(Int($0.width))x\(Int($0.height))" } ?? "nil")>", frame: .zero))
+        // 瞬时几何读取失败（实测 0×0）：沿用上一份快照中同标题的条目——
+        // AX 属性读取可瞬时失败，失败即整条丢弃会让该窗口的红点消失
+        //（2026-09-20 用户报告「某些窗口不显示红点」的直接原因）
+        if !title.isEmpty, title != "桌面", title != "Desktop",
+           let prev = cachedThumbnails.first(where: { $0.displayTitle == title }),
+           !results.contains(where: { $0.axFrame == prev.axFrame && $0.displayTitle == prev.displayTitle }) {
+          results.append(prev)
+        }
       }
     }
 
