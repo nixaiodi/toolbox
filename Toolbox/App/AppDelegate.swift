@@ -377,7 +377,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             self?.edgeDockCoordinator?.pulseLine(for: window.windowID)
           }
         } else {
-          self?.highlightManager?.hideHighlight()
+          // 方案 A（2026-09-18）：快速移动跨越缩略图缝隙时悬停瞬时未命中，
+          // 鼠标仍在 MC 内容区域内则保持红点不隐藏（缝隙闪烁彻底消失）
+          if tracker.isMouseInsideContentArea() {
+            // 保持当前红点：不清 hover 状态对应的视觉
+          } else {
+            self?.highlightManager?.hideHighlight()
+          }
         }
       }
 

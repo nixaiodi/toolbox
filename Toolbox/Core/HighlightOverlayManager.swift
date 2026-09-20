@@ -31,7 +31,7 @@ class HighlightOverlayManager: EventHandler {
   private var currentHoverBounds: CGRect?
   /// 快速跨缩略图缝隙时 hit-test 会短暂 nil；延迟隐藏避免红点闪烁丢失。
   private var pendingHideWork: DispatchWorkItem?
-  private let hideLinger: TimeInterval = 0.1
+  private let hideLinger: TimeInterval = 0.25
 
   weak var hoverTracker: WindowHoverTracker?
   weak var actionExecutor: WindowActionExecutor?

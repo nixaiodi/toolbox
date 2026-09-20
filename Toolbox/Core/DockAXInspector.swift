@@ -215,6 +215,23 @@ class DockAXInspector {
     lock.unlock()
   }
 
+  /// 鼠标是否仍在 MC 内容区域内（2026-09-18 用户方案 A：快速移动跨越缩略图缝隙时
+  /// 悬停瞬时未命中，只要鼠标还在全部缩略图的包围盒内就保持红点，不隐藏——
+  /// 缝隙闪烁彻底消失；鼠标真正离开 MC 区域才隐藏）。
+  /// ⚠ 坐标系：缓存 frame 是 CG/AX 空间（左上原点），鼠标从 AppKit 空间转换
+  /// （cgY = 主屏高 - appkitY，同 multiScreenContext 的转换）。
+  func mouseInContentArea(appKitMouse: CGPoint) -> Bool {
+    lock.lock()
+    let thumbs = cachedThumbnails
+    lock.unlock()
+    guard !thumbs.isEmpty else { return false }
+    let primaryHeight = NSScreen.screens.first?.frame.height ?? 1112
+    let cgMouse = CGPoint(x: appKitMouse.x, y: primaryHeight - appKitMouse.y)
+    var union = thumbs[0].axFrame
+    for t in thumbs.dropFirst() { union = union.union(t.axFrame) }
+    return union.insetBy(dx: -30, dy: -30).contains(cgMouse)
+  }
+
   /// 缓存命中判定（纯本地，无 AX 调用）
   private func hitTest(thumbnails: [MCThumbnail], mouseLocation: CGPoint) -> MCThumbnail? {
     guard !thumbnails.isEmpty else { return nil }

@@ -147,6 +147,11 @@ class WindowHoverTracker: NSObject, ObservableObject {
     pollUpdate()
   }
 
+  /// 鼠标是否仍在 MC 内容区域内（缝隙闪烁守卫，见 DockAXInspector.mouseInContentArea）
+  func isMouseInsideContentArea() -> Bool {
+    dockInspector.mouseInContentArea(appKitMouse: NSEvent.mouseLocation)
+  }
+
   /// 悬停未命中时的自愈重遍历（2026-09-18：MC 打开动画会持续数秒，慢速弹出的
   /// 缩略图只有重遍历才能进快照；节流 1s，代价只发生在"本该有红点却没有"的时刻）
   func scheduleMissHeal() {
