@@ -588,6 +588,9 @@ class DockAXInspector {
             results.append(MCThumbnail(axElement: element, axFrame: frame, title: title, resolvedTitle: nil, pid: nil, windowID: nil))
           }
         }
+      } else {
+        // 诊断（2026-09-20 Safari 不显示红点）：有 button 但几何属性读取失败/尺寸过小
+        lastWalkCandidates.append((title: "\(title.prefix(10))<geo?=\(pos == nil ? "nil" : "ok")/\(size.map { "\(Int($0.width))x\(Int($0.height))" } ?? "nil")>", frame: .zero))
       }
     }
 
