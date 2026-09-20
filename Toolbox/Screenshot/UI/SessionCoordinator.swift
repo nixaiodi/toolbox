@@ -186,7 +186,6 @@ final class SessionCoordinator {
             DispatchQueue.main.async { [weak self] in
                 guard self?.active == true else { return }
                 t.makeKeyAndOrderFront(nil)
-                NSLog("[FSDBG] retry makeKey isKey=\(t.isKeyWindow)")
             }
         }
         keyPanel = target

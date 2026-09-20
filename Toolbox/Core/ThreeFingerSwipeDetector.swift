@@ -34,7 +34,6 @@ final class ThreeFingerSwipeDetector {
   // 手势判定状态（tap 回调线程独占访问，无锁）
   private var startPositions: [String: CGPoint] = [:]
   private var fired = false
-  private var lastDiagAt: TimeInterval = 0
 
   init() {}
 
@@ -113,14 +112,6 @@ final class ThreeFingerSwipeDetector {
     // 新触点记录起始位置（Universal Control 下 normalizedPosition 可能抛异常——接受该风险）
     for t in active where startPositions["\(t.identity)"] == nil {
       startPositions["\(t.identity)"] = t.normalizedPosition
-    }
-
-    // 诊断节流（1.5s 一条 INFO，核对 macOS 27 触点数据）
-    let now = Date().timeIntervalSince1970
-    if now - lastDiagAt > 1.5 {
-      lastDiagAt = now
-      let phases = allTouches.map { "\($0.identity):\($0.phase.readable)" }.joined(separator: ",")
-      Logger.info("[GestureDiag] touches=\(allTouches.count) active=\(active.count) phases=[\(phases)]", module: "Swipe")
     }
 
     guard active.count >= 3, active.count <= 4, !fired else { return }

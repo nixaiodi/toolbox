@@ -291,7 +291,6 @@ final class SelectionView: NSView {
     /// 选区阶段：光标移动 → 更新窗口悬停高亮（事件驱动，仅会话期）
     override public func mouseMoved(with event: NSEvent) {
         guard phase == .selecting, !windows.isEmpty else { return }
-        if !Self.loggedMove { Self.loggedMove = true; NSLog("[FSDBG] mouseMoved delivered, wins=\(windows.count)") }
         let p = convert(event.locationInWindow, from: nil)
         guard let winFrame = window?.frame else { return }
         let global = CGPoint(x: winFrame.origin.x + p.x, y: winFrame.origin.y + p.y)
@@ -394,7 +393,6 @@ final class SelectionView: NSView {
     // MARK: - 键盘（全键盘操作，Flameshot 交互内核）
 
     override public func keyDown(with event: NSEvent) {
-        NSLog("[FSDBG] keyDown keyCode=\(event.keyCode) phase=\(phase == .selecting ? "sel" : "anno")")
         let chars = event.charactersIgnoringModifiers ?? ""
 
         switch phase {

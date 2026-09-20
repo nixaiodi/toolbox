@@ -38,8 +38,6 @@ class DockAXInspector {
   }
 
   private var cachedThumbnails: [MCThumbnail] = []
-  /// 排查诊断：最近一次 AX 遍历遇到的全部 button 候选（含被过滤的）
-  private var lastWalkCandidates: [(title: String, frame: CGRect)] = []
   private var lastCacheTime: Date = .distantPast
   /// MC 打开期间缩略图会重排/微动（macOS 27 实测），不可永久冻结快照。
   /// 统一走短缓存：mouseMoved 30ms 节流下多数命中缓存，缓存过期才重新遍历 AX 树。
@@ -262,23 +260,7 @@ class DockAXInspector {
     if let nearest = nearestThumbnail(to: cgMouse, in: thumbnails, maxDistance: 24) {
       return nearest
     }
-    // 未命中诊断（节流 1.5s）：排查跨屏单窗口无红点（2026-09-18 用户报告）
-    logHoverMissIfNeeded(cgMouse: cgMouse, thumbnails: thumbnails)
     return nil
-  }
-
-  nonisolated(unsafe) private static var lastHoverMissDiagAt: TimeInterval = 0
-  private func logHoverMissIfNeeded(cgMouse: CGPoint, thumbnails: [MCThumbnail]) {
-    let now = Date().timeIntervalSince1970
-    guard now - Self.lastHoverMissDiagAt > 1.5 else { return }
-    Self.lastHoverMissDiagAt = now
-    let frames = thumbnails.prefix(8).map {
-      "(\(Int($0.axFrame.minX)),\(Int($0.axFrame.minY)),\(Int($0.axFrame.width))×\(Int($0.axFrame.height)))"
-    }.joined(separator: " ")
-    let candidates = lastWalkCandidates.prefix(12).map {
-      "'\($0.title.prefix(12))'(\(Int($0.frame.minX)),\(Int($0.frame.minY)),\(Int($0.frame.width))×\(Int($0.frame.height)))"
-    }.joined(separator: " ")
-    Logger.info("[HoverMissDiag] mouse=(\(Int(cgMouse.x)),\(Int(cgMouse.y))) cached=\(thumbnails.count) frames=[\(frames)] walk=\(lastWalkCandidates.count) candidates=[\(candidates)]", module: "DockAX")
   }
 
   /// 鼠标到缩略图边缘距离 ≤ maxDistance 时返回最近的一块（pt）。
@@ -582,7 +564,6 @@ class DockAXInspector {
 
   private func collectThumbnails(element: AXUIElement, screens: [CGRect], fallbackArea: CGFloat, results: inout [MCThumbnail], depth: Int) {
     guard depth < 15 else { return }
-    if depth == 0 { lastWalkCandidates.removeAll() }
 
     let role = getStringAttribute(element, kAXRoleAttribute) ?? "nil"
     let title = getStringAttribute(element, kAXTitleAttribute) ?? ""
@@ -600,7 +581,6 @@ class DockAXInspector {
     if role == kAXButtonRole {
       if let p = pos, let s = size, s.width > 50, s.height > 50 {
         let frame = CGRect(origin: p, size: s)
-        lastWalkCandidates.append((title: title, frame: frame))
         // 面积比按缩略图所在屏的面积校准（单窗口大缩略图不再被主屏校准误拒）
         let area = s.width * s.height
         let areaRatio = area / screenAreaForThumbnail(frame, frames: screens, fallbackArea: fallbackArea)
@@ -613,8 +593,6 @@ class DockAXInspector {
           }
         }
       } else {
-        // 诊断（2026-09-20 Safari 不显示红点）：有 button 但几何属性读取失败/尺寸过小
-        lastWalkCandidates.append((title: "\(title.prefix(10))<geo?=\(pos == nil ? "nil" : "ok")/\(size.map { "\(Int($0.width))x\(Int($0.height))" } ?? "nil")>", frame: .zero))
         // 瞬时几何读取失败（实测 0×0）：沿用上一份快照中同标题的条目——
         // AX 属性读取可瞬时失败，失败即整条丢弃会让该窗口的红点消失
         //（2026-09-20 用户报告「某些窗口不显示红点」的直接原因）

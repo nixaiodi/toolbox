@@ -58,11 +58,9 @@ class HighlightOverlayManager: EventHandler {
     pendingHideWork?.cancel()
     pendingHideWork = nil
     guard bounds != currentHoverBounds else { return }
-    Logger.info("[DotDiag] show bounds=(\(Int(bounds.minX)),\(Int(bounds.minY)),\(Int(bounds.width))×\(Int(bounds.height)))", module: "Badge")
     // P-7：AX 在 MC 内部动画期会报中间态小 frame——太小就不显示，避免"半个红点"
     // 小 frame 时也不立刻灭点，走 linger，避免动画中间态把红点闪掉
     guard min(bounds.width, bounds.height) >= 14 else {
-      Logger.info("[DotDiag] show rejected (small frame)", module: "Badge")
       hideHighlight()
       return
     }
@@ -108,7 +106,6 @@ class HighlightOverlayManager: EventHandler {
   }
 
   private func doHideHighlight() {
-    Logger.info("[DotDiag] hide (last bounds=\(currentHoverBounds.map { "\(Int($0.minX)),\(Int($0.minY)),\(Int($0.width))×\(Int($0.height))" } ?? "nil"))", module: "Badge")
     currentHoverBounds = nil
     overlayWindow?.orderOut(nil)
   }
