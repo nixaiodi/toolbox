@@ -78,15 +78,13 @@ class DockAXInspector {
 
     // MC 已确认激活，收集完整缩略图（同一次遍历，不再额外调用 collectThumbnailFrames）
     var results: [MCThumbnail] = []
+    let walkStamp = Date().timeIntervalSince1970
     collectThumbnails(element: dockApp, screens: context.frames, fallbackArea: context.totalArea, results: &results, depth: 0)
     resolveEmptyTitles(&results)
 
     // 回写快照（2026-09-18）：本遍历是最新最全的枚举——慢速弹出的缩略图
     // （副屏/谷歌窗口实测）只有这里能发现，不回写则悬停快照永久缺失
-    lock.lock()
-    cachedThumbnails = results
-    lastCacheTime = Date()
-    lock.unlock()
+    seedIfNewer(results, stamp: walkStamp)
 
     return (true, results)
   }
@@ -182,11 +180,9 @@ class DockAXInspector {
   func refreshSnapshotNow() {
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       guard let self else { return }
+      let stamp = Date().timeIntervalSince1970   // 遍历开始时间（早于主线程新遍历时丢弃）
       let thumbs = self.fetchThumbnails()
-      self.lock.lock()
-      self.cachedThumbnails = thumbs
-      self.lastCacheTime = Date()
-      self.lock.unlock()
+      self.seedIfNewer(thumbs, stamp: stamp)
     }
   }
 
@@ -203,6 +199,20 @@ class DockAXInspector {
     }
     refreshWorkItem = work
     DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+  }
+
+
+  /// 快照种子守卫（2026-09-18）：后台遍历与主线程遍历并发时，只接受开始时间
+  /// 更新的结果——旧遍历后完成不得覆盖新快照（副屏缩略图被旧快照覆盖的根因）
+  nonisolated(unsafe) private static var lastSeedStamp: TimeInterval = 0
+  private func seedIfNewer(_ results: [MCThumbnail], stamp: TimeInterval) {
+    lock.lock()
+    if stamp >= Self.lastSeedStamp {
+      cachedThumbnails = results
+      lastCacheTime = Date()
+      Self.lastSeedStamp = stamp
+    }
+    lock.unlock()
   }
 
   /// 缓存命中判定（纯本地，无 AX 调用）
@@ -434,11 +444,9 @@ class DockAXInspector {
     let context = multiScreenContext
 
     var results: [MCThumbnail] = []
+    let walkStamp = Date().timeIntervalSince1970
     collectThumbnails(element: dockApp, screens: context.frames, fallbackArea: context.totalArea, results: &results, depth: 0)
-    lock.lock()
-    cachedThumbnails = results
-    lastCacheTime = Date()
-    lock.unlock()
+    seedIfNewer(results, stamp: walkStamp)
     return results.map { (title: $0.displayTitle, frame: $0.axFrame) }
   }
 
