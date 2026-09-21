@@ -145,14 +145,13 @@ final class PasteboardEventBridge {
   // MARK: - swizzle 回调（可能来自 CFPasteboard 内部队列）
 
   private func handleSetChangeCount(_ rawCount: Int) {
-    // daemon invalidate 哨兵值：只标记"有变化将至"，不捕获——
-    // 真实值由同一次变更的另一条推送送达（本机探针实测特征）。
-    guard rawCount != -1 else { return }
+    // ⚠ 2026-09-21 修复（CLIP-1 真机复现）：旧实现把 -1 哨兵直接 return 且**不读
+    // changeCount**——cache 不再被标脏，daemon 从此不再推送，后续一切复制全部漏掉。
+    // 修复：任何 setChangeCount 回调（含 -1）都视为「有变化」，读 changeCount
+    // （读取本身会把 cache 再标脏，保证 daemon 继续推）并按变化捕获。
+    Logger.info("推送桥回调 rawCount=\(rawCount)", module: "Clipboard")
     DispatchQueue.main.async { [weak self] in
       guard let self, self.isInstalled else { return }
-      // 读即 re-dirty：**每次回调都必须读**（否则 cache 不脏后 daemon 不再推，
-      // 后续外部复制全部漏掉——Chromium 原注释 "playing this invalidation game
-      // is a bit silly" 的由来）。读取不会增加 changeCount（只读属性）。
       let current = NSPasteboard.general.changeCount
       guard current != self.lastSeenChangeCount else { return }
       self.lastSeenChangeCount = current

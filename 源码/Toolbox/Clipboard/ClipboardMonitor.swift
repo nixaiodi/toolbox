@@ -94,7 +94,7 @@ final class ClipboardMonitor {
   /// 与 ⌘C 快路径双路去重靠 lastChangeCount；isRunning 守卫对齐 stop 语义。
   func captureFromPush() {
     guard isRunning else { return }
-    captureOnce()
+    captureOnce(source: "推送")
   }
 
   // MARK: - 降级模式（仅 swizzle 探测失败时，R1：带 invalidate 与启停条件）
@@ -104,7 +104,7 @@ final class ClipboardMonitor {
     guard fallbackPollingTimer == nil else { return }
     let timer = Timer.scheduledTimer(withTimeInterval: Self.fallbackPollingInterval, repeats: true) { [weak self] _ in
       guard let self, self.isRunning else { return }
-      self.captureOnce()
+      self.captureOnce(source: "降级轮询")
     }
     timer.tolerance = 0.1
     fallbackPollingTimer = timer
@@ -134,18 +134,19 @@ final class ClipboardMonitor {
     for delay in Self.captureDelays {
       DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
         guard let self, self.isRunning, self.captureGeneration == generation else { return }
-        self.captureOnce()
+        self.captureOnce(source: "⌘C快路径")
       }
     }
     // 立即先查一次（部分应用按键瞬间已写入）
-    captureOnce()
+    captureOnce(source: "⌘C快路径")
   }
 
   /// 单次检查：changeCount 变化才触碰剪贴板内容（O(1) 快路径）
-  private func captureOnce() {
+  private func captureOnce(source: String) {
     let count = pasteboard.changeCount
     guard count != lastChangeCount else { return }
     lastChangeCount = count
+    Logger.info("剪切板捕获触发（\(source)，changeCount=\(count)）", module: "Clipboard")
     captureCurrentPasteboard()
     // 保留期清理搭捕获节拍车（无独立定时器）
     store.enforceRetention(
