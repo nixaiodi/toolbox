@@ -106,11 +106,14 @@ final class PasteboardEventBridge {
     lastSeenChangeCount = NSPasteboard.general.changeCount
     let original = method_getImplementation(method)
 
-    // 替换块：签名 (self, _cmd, newCount)。先转发原始实现，再做主队列判定。
-    let block: @convention(block) (AnyObject, Selector, Int) -> Void = { [weak self] target, cmd, rawCount in
-      let originalIMP = unsafeBitCast(original, to: (@convention(c) (AnyObject, Selector, Int) -> Void).self)
+    // ⚠ 2026-09-21 根因修复：真实方法编码 "v20@0:8i16" 的第三参数是 **Int32（4 字节）**。
+    // 旧 block 用 8 字节 Int —— imp trampoline 的类型编码与方法不一致，
+    // 每次调用后框架内部 re-pull 状态损坏 → 本进程 types 永远为空（捕获读不到内容）。
+    // 修复：block 签名改为 Int32，与方法编码完全匹配。
+    let block: @convention(block) (AnyObject, Selector, Int32) -> Void = { [weak self] target, cmd, rawCount in
+      let originalIMP = unsafeBitCast(original, to: (@convention(c) (AnyObject, Selector, Int32) -> Void).self)
       originalIMP(target, cmd, rawCount)
-      self?.handleSetChangeCount(rawCount)
+      self?.handleSetChangeCount(Int(rawCount))
     }
     // @convention(block) 闭包即 ObjC block 对象，转 AnyObject 后强引用防释放
     let blockObject = block as AnyObject
@@ -145,16 +148,13 @@ final class PasteboardEventBridge {
   // MARK: - swizzle 回调（可能来自 CFPasteboard 内部队列）
 
   private func handleSetChangeCount(_ rawCount: Int) {
-    // ⚠ 2026-09-21 修复（CLIP-1 真机复现）：旧实现把 -1 哨兵直接 return 且**不读
-    // changeCount**——cache 不再被标脏，daemon 从此不再推送，后续一切复制全部漏掉。
-    // 修复：任何 setChangeCount 回调（含 -1）都视为「有变化」，读 changeCount
-    // （读取本身会把 cache 再标脏，保证 daemon 继续推）并按变化捕获。
-    Logger.info("推送桥回调 rawCount=\(rawCount)", module: "Clipboard")
+    // ⚠ 2026-09-21 根因修复（CLIP-1 真机复现）：旧实现在钩子内读
+    // NSPasteboard.general.changeCount 做「re-dirty」——该读取会把本进程缓存
+    // 标脏，标脏期间 types=[]（内容不可读），捕获永远读不到内容。
+    // 修复：钩子**只做触发**，不读剪贴板；捕获在主队列 clean 态完成
+    // （读取内容本身会把缓存同步，daemon 在下次真实复制时照常推送）。
     DispatchQueue.main.async { [weak self] in
       guard let self, self.isInstalled else { return }
-      let current = NSPasteboard.general.changeCount
-      guard current != self.lastSeenChangeCount else { return }
-      self.lastSeenChangeCount = current
       self.onPasteboardChange?()
     }
   }
