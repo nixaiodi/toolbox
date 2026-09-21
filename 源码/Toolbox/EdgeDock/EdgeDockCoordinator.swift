@@ -164,23 +164,46 @@ class EdgeDockCoordinator {
     Logger.info("EdgeDock coordinator installed (v2.1, recovered \(sessions.count) sessions)", module: "EdgeDock")
   }
 
-  /// MC 激活时：安装 NSEvent Monitor 开始监听鼠标事件
+  /// MC 激活时 / 需要监听时：安装 NSEvent Monitor
   func activate() {
-    guard eventMonitor == nil else { return }
-    let eventMask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .flagsChanged]
-    eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: eventMask) { [weak self] event in
-      self?.handleNSEvent(event)
-    }
-    Logger.info("EdgeDock activated (MC active)", module: "EdgeDock")
+    rebuildEventMonitor()
+    Logger.info("EdgeDock event monitor refreshed", module: "EdgeDock")
   }
 
-  /// MC 退出时：移除 NSEvent Monitor 停止监听
+  /// MC 退出时：按需收窄/移除 NSEvent Monitor
   func deactivate() {
-    guard let monitor = eventMonitor else { return }
-    NSEvent.removeMonitor(monitor)
-    eventMonitor = nil
+    rebuildEventMonitor()
     resetDragState()
-    Logger.info("EdgeDock deactivated (MC inactive)", module: "EdgeDock")
+    Logger.info("EdgeDock monitor rebuilt after MC inactive", module: "EdgeDock")
+  }
+
+  /// 是否需要监听 flagsChanged（fn 预览 / MC / 拖拽修饰键）。
+  /// 无吸附会话且非 MC/拖拽时**不**监听——打字按 Shift/⌘ 不会唤醒本进程。
+  private var needsFlagsChangedListening: Bool {
+    if isMCActive || isDragging { return true }
+    return sessions.values.contains { $0.isSnapped }
+  }
+
+  /// 按当前状态重建全局监听：鼠标事件在功能开启时始终需要（拖拽吸附）；
+  /// flagsChanged 仅在真正需要时才进掩码（打字零功耗）。
+  func rebuildEventMonitor() {
+    if let monitor = eventMonitor {
+      NSEvent.removeMonitor(monitor)
+      eventMonitor = nil
+    }
+    guard settingsService.enableEdgeDock, !settingsService.isPaused else { return }
+
+    var mask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+    if needsFlagsChangedListening {
+      mask.insert(.flagsChanged)
+    }
+    eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+      self?.handleNSEvent(event)
+    }
+    Logger.info(
+      "EdgeDock NSEvent monitor installed (flagsChanged=\(needsFlagsChangedListening), sessions=\(sessions.count))",
+      module: "EdgeDock"
+    )
   }
 
   func uninstall() {
@@ -244,7 +267,11 @@ class EdgeDockCoordinator {
 
   // MARK: - Mutual Exclusion
 
-  func setMCActive(_ active: Bool) { isMCActive = active; if active { resetDragState() } }
+  func setMCActive(_ active: Bool) {
+    isMCActive = active
+    if active { resetDragState() }
+    rebuildEventMonitor()
+  }
 
   // MARK: - Suspend / Resume (合盖休眠)
 
@@ -817,6 +844,7 @@ class EdgeDockCoordinator {
 
     for edge in affectedEdges { updateOverlayForEdge(edge, animated: false) }
     savePersistence()
+    rebuildEventMonitor()
   }
 
   // MARK: - Screen Hot-Plug Reconciliation
@@ -1518,6 +1546,7 @@ class EdgeDockCoordinator {
 
     session.snap()
     savePersistence()
+    rebuildEventMonitor()
 
     // v2：吸附成功后直接刷新线条条（每窗独立彩线，无磨砂条）
     Logger.info("performDock: calling updateOverlayForEdge(\(edge))", module: "EdgeDock")
@@ -1563,6 +1592,7 @@ class EdgeDockCoordinator {
     sessions.removeValue(forKey: key)
     updateOverlayForEdge(session.edge, animated: false)
     savePersistence()
+    rebuildEventMonitor()
     Logger.info("Drag-unlocked: \(session.appName) (\(session.windowID))", module: "EdgeDock")
   }
 
@@ -1616,6 +1646,7 @@ class EdgeDockCoordinator {
     sessions.removeValue(forKey: key)
     updateOverlayForEdge(session.edge, animated: false)
     savePersistence()
+    rebuildEventMonitor()
     NSRunningApplication(processIdentifier: session.pid)?.activate()
     let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - undockStart) * 1000)
     Logger.info("Undocked: \(session.appName) (\(session.windowID)) 耗时\(elapsedMs)ms", module: "EdgeDock")
@@ -2241,6 +2272,7 @@ class EdgeDockCoordinator {
 
     let edges = Set(sessions.values.filter { $0.isSnapped }.map { $0.edge })
     for edge in edges { updateOverlayForEdge(edge, animated: false) }
+    rebuildEventMonitor()
   }
 
   /// 在目标进程的 AX 窗口列表中按 CGWindowID 精确查找窗口（P0-7）。
