@@ -27,6 +27,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   private var highlightManager: HighlightOverlayManager?
   private var actionExecutor: WindowActionExecutor?
   private var eventTapManager: EventTapManager?
+  /// MC 会话期 Esc/左键探测（空闲不注册）
+  private var mcSessionWatcher: MCOpenKeyWatcher?
+  /// MC 键盘 Carbon 门铃（F3 / ⌃↑）
+  private var mcKeyboardHotkeys: MCKeyboardHotkeys?
 
   // MARK: - 窗口吸附
 
@@ -321,7 +325,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     AppDelegate.sharedEdgeDock = self.edgeDockCoordinator
     setupSignalHandlers()
 
-    // --- F-5：剪切板热键兜底挂到统一 EventTapManager（Carbon 被抢派发的界面保证呼出） ---
+    // --- 剪切板：Carbon 门铃 + F-12 推送；空闲不注册全局 keyDown ---
     self.clipboardCoordinator?.register(with: tapManager)
 
     // --- 鼠标滚轮翻转功能 ---
@@ -336,12 +340,25 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     cleaningMode.register(with: tapManager)
     self.cleaningModeController = cleaningMode
 
-    detector.onMissionControlActivated = { [weak tracker, weak self] in
+    // --- MC 会话期 Esc/左键探测（空闲不挂；F3/⌃↑ 走 Carbon 门铃）---
+    let mcSessionWatcher = MCOpenKeyWatcher()
+    mcSessionWatcher.detector = detector
+    self.mcSessionWatcher = mcSessionWatcher
+    let mcHotkeys = MCKeyboardHotkeys()
+    mcHotkeys.onOpenMissionControl = { [weak detector] in
+      detector?.armBurstFromKey()
+    }
+    self.mcKeyboardHotkeys = mcHotkeys
+
+    detector.onMissionControlActivated = { [weak tracker, weak self, weak mcSessionWatcher, weak tapManager] in
       tracker?.isMCActive = true
       tracker?.startTracking()
       self?.highlightManager?.beginSession()   // P-7：会话期注册 tap，mouseMoved 即时显点
       self?.edgeDockCoordinator?.setMCActive(true)
       self?.keyboardInterceptor?.activate()
+      if let mcSessionWatcher, let tapManager, !tapManager.isRegistered(mcSessionWatcher) {
+        tapManager.register(mcSessionWatcher)
+      }
       // 激活后立刻 hover 一次：鼠标若已停在缩略图上，不必等 250ms 兜底或下一次 mouseMoved
       tracker?.updateHoverNow()
     }
@@ -361,12 +378,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         self?.edgeDockCoordinator?.peekAndLockWindow(windowID: windowID, pid: pid)
       }
     }
-    detector.onMissionControlDeactivated = { [weak tracker, weak self] in
+    detector.onMissionControlDeactivated = { [weak tracker, weak self, weak mcSessionWatcher, weak tapManager] in
       tracker?.isMCActive = false
       tracker?.stopTracking()
       self?.highlightManager?.endSession()   // P-7：会话期 tap 注销（含视觉隐藏）
       self?.edgeDockCoordinator?.setMCActive(false)
       self?.keyboardInterceptor?.deactivate()
+      if let mcSessionWatcher {
+        tapManager?.unregister(mcSessionWatcher)
+      }
     }
     // 点击预测性抑制的自愈（2026-09-20）：点击后 1.0s 探测发现 MC 仍在
     // （点击未真正退出 MC，如点空白区）→ 清除抑制，红点恢复正常点亮
@@ -438,10 +458,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     highlight.actionExecutor = executor
 
     self.missionControlDetector = detector
-    // F3/⌃↑ 直连（键盘打开 MC 的降级链）：必须显式注册到统一 tap（漏注册即死代码）
-    let mcKeyWatcher = MCOpenKeyWatcher()
-    mcKeyWatcher.detector = detector
-    tapManager.register(mcKeyWatcher)
+    // F3/⌃↑：Carbon 门铃（未命中不进进程）；会话期 Esc/左键由 mcSessionWatcher 按需挂载
+    mcHotkeys.install()
     self.windowHoverTracker = tracker
     self.keyboardInterceptor = interceptor
     self.highlightManager = highlight
@@ -465,6 +483,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   /// 清理所有核心引擎资源
   private func teardownCoreEngine() {
     accessibilityService?.stopPeriodicCheck()
+    mcKeyboardHotkeys?.uninstall()
+    mcKeyboardHotkeys = nil
+    if let watcher = mcSessionWatcher {
+      eventTapManager?.unregister(watcher)
+    }
+    mcSessionWatcher = nil
     cleaningModeController?.uninstall()
     cleaningModeController = nil
     keyboardInterceptor?.uninstall()

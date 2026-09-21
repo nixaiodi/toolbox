@@ -19,23 +19,14 @@ final class ClipboardCoordinator {
   private let hotkeyManager = ClipboardHotkeyManager()
   private let settingsService: SettingsService
 
-  /// F-5：热键兜底挂到统一 EventTapManager（AppDelegate 创建 tap 后注入；
-  /// 键盘 keyDown 已在统一 tap 掩码内，不新增 tap、不新增唤醒源）
+  /// Carbon-only（2026-09-21 能耗改造）：热键走系统门铃，不再挂全局 keyDown。
+  /// 复制入库只靠 F-12 推送桥；⌘C 无需键盘监听。
+  /// 参数保留以兼容 AppDelegate 调用；当前不向 EventTap 注册任何剪切板 handler。
   func register(with manager: EventTapManager) {
-    hotkeyManager.register(with: manager)
-    // ⌘C/⌘X 快路径：必须显式注册（审查同款教训——漏注册即死代码）
-    copyKeyWatcher.onPossibleCopy = { [weak self] in self?.monitor.captureAfterCopy() }
-    manager.register(copyKeyWatcher)
     tapManager = manager
   }
 
   private weak var tapManager: EventTapManager?
-  /// ⌘C/⌘X 快路径：键盘复制立即触发捕获（事件驱动，能量耗优先）
-  private lazy var copyKeyWatcher: CopyKeyWatcher = {
-    let watcher = CopyKeyWatcher()
-    watcher.onPossibleCopy = { [weak self] in self?.monitor.captureAfterCopy() }
-    return watcher
-  }()
 
   /// F-12：pboard invalidation 推送桥（私有 swizzle 见 PasteboardEventBridge；
   /// R7 四前提：无公开等价物 + 启动探测三件套 + 失败回退 + 收敛单一文件）
@@ -65,30 +56,23 @@ final class ClipboardCoordinator {
     // F4-3：统一由数据根目录派生剪切板目录（默认根 = ~/Library/Application Support/Toolbox）
     store.open(at: ToolboxStorage.clipboardDirectory)
     applyHotkey()
-    // BUG-2b（2026-09-20）：⌘C/⌘X 快路径必须在此**重新**注册。
-    // stop() 会把它从统一 tap 上摘掉，而 register(with:) 只在
-    // initializeCoreEngine 期间调用一次——此前"关→开"后 copyKeyWatcher
-    // 永久掉线：面板仍能呼出，但所有复制静默不再入库，直到重启 App。
-    // EventTapManager.register 按 `===` 身份去重，重复注册是幂等的。
-    tapManager?.register(copyKeyWatcher)
-    // F-12：pboard invalidation 推送主路径——覆盖菜单/右键/按钮/截图等一切粘贴板写入。
+    // F-12：pboard invalidation 推送主路径——覆盖菜单/右键/按钮/截图/⌘C 等一切粘贴板写入。
     // 探测三件套任一失败自动降级 0.5s 轮询（公开 API 路径）；每次 start 重探测
-    // = 失败后下次开关循环自带重试。
+    // = 失败后下次开关循环自带重试。空闲无键盘 EventTap handler（打字零唤醒）。
     bridge.onPasteboardChange = { [weak self] in self?.monitor.captureFromPush() }
     if bridge.install() {
-      monitor.disableFallbackPolling()   // 重装成功：停掉可能残留的降级轮询
+      monitor.disableFallbackPolling()
     } else {
       monitor.activateFallbackPolling()
     }
     monitor.start()
-    Logger.info("剪切板功能已启用", module: "Clipboard")
+    Logger.info("剪切板功能已启用（Carbon 热键 + F-12 推送，无全局键盘监听）", module: "Clipboard")
   }
 
   func stop() {
     guard isActive else { return }
     isActive = false
     hotkeyManager.uninstall()
-    tapManager?.unregister(copyKeyWatcher)
     panelController?.hide()
     panelController = nil  // 连面板窗口/SwiftUI 树一起释放，做到零残留
     bridge.uninstall()   // swizzle 恢复原始实现（停止 = 能耗归零路径）

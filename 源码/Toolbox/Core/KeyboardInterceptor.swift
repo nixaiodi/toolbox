@@ -24,6 +24,9 @@ class KeyboardInterceptor: EventHandler {
     return (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue)
   }
 
+  /// 必须 active：handleEvent 对 ⌘Q/⌘W 返回 .consume，listen-only 下系统会忽略 nil
+  var needsDefaultTap: Bool { true }
+
   func tapDisabled() {
     Logger.warning("KeyboardInterceptor: tap disabled by system, will be re-enabled by EventTapManager", module: "KeyIntercept")
   }
