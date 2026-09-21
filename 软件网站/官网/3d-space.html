@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>工具箱 · 3D 空间演示模式</title>
+  <meta name="description" content="把真实窗口缩略图铺进三维空间——工具箱应用内 3D 演示模式原型。" />
+  <link rel="stylesheet" href="css/main.css" />
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three.module.js",
+      "three/addons/controls/OrbitControls.js": "./vendor/OrbitControls.js"
+    }
+  }
+  </script>
+  <style>
+    body { margin: 0; overflow: hidden; background: #090a0d; color: #f0ede6; }
+    #app { position: fixed; inset: 0; }
+    #c { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+    #c:active { cursor: grabbing; }
+
+    .hud {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 28px 32px;
+      z-index: 2;
+    }
+    .hud-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      pointer-events: auto;
+    }
+    .brand img { width: 28px; height: 28px; border-radius: 6px; }
+    .brand span { font-size: 14px; font-weight: 600; letter-spacing: 0.04em; }
+    .badge {
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      font-size: 11px;
+      letter-spacing: 0.14em;
+      color: rgba(240,237,230,0.45);
+      border: 1px solid rgba(240,237,230,0.12);
+      padding: 6px 10px;
+      border-radius: 999px;
+      background: rgba(9,10,13,0.5);
+      backdrop-filter: blur(8px);
+    }
+    .title-block h1 {
+      margin: 0 0 6px;
+      font-size: clamp(22px, 3.5vw, 32px);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .title-block p {
+      margin: 0;
+      font-size: 13px;
+      color: rgba(240,237,230,0.55);
+      max-width: 42ch;
+      line-height: 1.55;
+    }
+
+    .hud-bottom {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+    .legend {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      pointer-events: auto;
+    }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: rgba(240,237,230,0.8);
+      background: rgba(18,21,28,0.75);
+      border: 1px solid rgba(240,237,230,0.1);
+      border-radius: 999px;
+      padding: 8px 12px;
+      backdrop-filter: blur(10px);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; }
+    .dot.ice { background: #5ac8fa; box-shadow: 0 0 10px #5ac8fa; }
+    .dot.violet { background: #9b8cff; box-shadow: 0 0 10px #9b8cff; }
+    .dot.gold { background: #e5b84b; box-shadow: 0 0 10px #e5b84b; }
+    .dot.rose { background: #ff6b8a; box-shadow: 0 0 10px #ff6b8a; }
+
+    .hint {
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      color: rgba(240,237,230,0.4);
+      text-align: right;
+    }
+
+    .back {
+      pointer-events: auto;
+      color: rgba(240,237,230,0.7);
+      font-size: 13px;
+      text-decoration: none;
+      border-bottom: 1px solid rgba(90,200,250,0.5);
+      padding-bottom: 1px;
+    }
+    .back:hover { color: #5ac8fa; }
+
+    .tip {
+      position: fixed;
+      left: 50%;
+      bottom: 88px;
+      transform: translateX(-50%);
+      font-size: 12px;
+      color: rgba(240,237,230,0.55);
+      background: rgba(9,10,13,0.65);
+      border: 1px solid rgba(240,237,230,0.1);
+      border-radius: 999px;
+      padding: 8px 14px;
+      pointer-events: none;
+      backdrop-filter: blur(10px);
+      z-index: 3;
+      transition: opacity 0.4s ease;
+    }
+    .tip.hide { opacity: 0; }
+
+    @media (max-width: 720px) {
+      .hud { padding: 18px; }
+      .title-block p { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div id="app"><canvas id="c"></canvas></div>
+
+  <div class="hud">
+    <div class="hud-top">
+      <div>
+        <div class="brand">
+          <img src="assets/icon.png" alt="" />
+          <span>工具箱</span>
+          <a class="back" href="index.html">← 返回官网</a>
+        </div>
+        <div class="title-block" style="margin-top: 18px;">
+          <h1>3D 空间演示模式</h1>
+          <p>把窗口缩略图铺进可旋转的三维桌面。应用内可用 SceneKit 接真实窗口纹理；此处为交互原型与产品叙事。</p>
+        </div>
+      </div>
+      <div class="badge">PROTOTYPE · SPACE MODE</div>
+    </div>
+
+    <div class="hud-bottom">
+      <div class="legend">
+        <span class="chip"><i class="dot ice"></i>Safari</span>
+        <span class="chip"><i class="dot violet"></i>备忘录</span>
+        <span class="chip"><i class="dot gold"></i>终端</span>
+        <span class="chip"><i class="dot rose"></i>设置</span>
+      </div>
+      <div class="hint">拖拽旋转 · 滚轮缩放 · 点击窗口聚焦</div>
+    </div>
+  </div>
+
+  <div class="tip" id="tip">闲置时自动巡游 · 拖动接管镜头</div>
+
+  <script type="module">
+    import * as THREE from "three";
+    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+    const canvas = document.getElementById("c");
+    const tip = document.getElementById("tip");
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.1;
+    renderer.setClearColor(0x090a0d, 1);
+
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x090a0d, 0.055);
+
+    const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 100);
+    camera.position.set(0, 1.4, 4.2);
+
+    const controls = new OrbitControls(camera, canvas);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.05;
+    controls.enablePan = false;
+    controls.minDistance = 2.2;
+    controls.maxDistance = 8;
+    controls.minPolarAngle = 0.4;
+    controls.maxPolarAngle = 1.45;
+    controls.target.set(0, 0.3, 0);
+    controls.update();
+
+    // lights
+    scene.add(new THREE.AmbientLight(0x7a88a0, 0.7));
+    const key = new THREE.DirectionalLight(0xffffff, 1.8);
+    key.position.set(4, 6, 5);
+    scene.add(key);
+    const iceL = new THREE.DirectionalLight(0x5ac8fa, 0.6);
+    iceL.position.set(-5, 2, 3);
+    scene.add(iceL);
+    const goldL = new THREE.DirectionalLight(0xe5b84b, 0.35);
+    goldL.position.set(2, 1, -5);
+    scene.add(goldL);
+
+    // grid floor
+    const grid = new THREE.GridHelper(14, 28, 0x1c2430, 0x141a24);
+    grid.position.y = -1.2;
+    scene.add(grid);
+
+    // soft floor glow
+    const floorGlow = new THREE.Mesh(
+      new THREE.CircleGeometry(5, 64),
+      new THREE.MeshBasicMaterial({ color: 0x5ac8fa, transparent: true, opacity: 0.035, depthWrite: false })
+    );
+    floorGlow.rotation.x = -Math.PI / 2;
+    floorGlow.position.y = -1.18;
+    scene.add(floorGlow);
+
+    const COLORS = {
+      ice: 0x5ac8fa,
+      violet: 0x9b8cff,
+      gold: 0xe5b84b,
+      rose: 0xff6b8a,
+    };
+
+    function makeWin({ name, accent, x, y, z, w = 1.5, h = 1.0, rotY = 0 }) {
+      const g = new THREE.Group();
+      const body = new THREE.Mesh(
+        new THREE.BoxGeometry(w, h, 0.06),
+        new THREE.MeshStandardMaterial({
+          color: 0x161c28,
+          metalness: 0.2,
+          roughness: 0.5,
+          emissive: 0x0a1018,
+          emissiveIntensity: 0.35,
+        })
+      );
+      g.add(body);
+
+      // title bar
+      const bar = new THREE.Mesh(
+        new THREE.PlaneGeometry(w, 0.14),
+        new THREE.MeshStandardMaterial({
+          color: 0x243044,
+          emissive: accent,
+          emissiveIntensity: 0.25,
+        })
+      );
+      bar.position.set(0, h / 2 - 0.08, 0.032);
+      g.add(bar);
+
+      // traffic lights
+      [0xff5f57, 0xfebc2e, 0x28c840].forEach((c, i) => {
+        const d = new THREE.Mesh(
+          new THREE.CircleGeometry(0.035, 16),
+          new THREE.MeshBasicMaterial({ color: c })
+        );
+        d.position.set(-w / 2 + 0.14 + i * 0.1, h / 2 - 0.08, 0.034);
+        g.add(d);
+      });
+
+      // accent rail
+      const rail = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.06, h - 0.22),
+        new THREE.MeshStandardMaterial({ color: accent, emissive: accent, emissiveIntensity: 1.1 })
+      );
+      rail.position.set(-w / 2 + 0.05, -0.04, 0.032);
+      g.add(rail);
+
+      // content lines
+      for (let i = 0; i < 4; i++) {
+        const line = new THREE.Mesh(
+          new THREE.PlaneGeometry(w * (0.55 - i * 0.08), 0.04),
+          new THREE.MeshStandardMaterial({
+            color: 0x2e3a50,
+            emissive: 0x1a2434,
+            emissiveIntensity: 0.6,
+          })
+        );
+        line.position.set(-w * 0.05, 0.18 - i * 0.12, 0.032);
+        g.add(line);
+      }
+
+      // glow plane behind
+      const glow = new THREE.Mesh(
+        new THREE.PlaneGeometry(w * 1.15, h * 1.15),
+        new THREE.MeshBasicMaterial({
+          color: accent,
+          transparent: true,
+          opacity: 0.07,
+          depthWrite: false,
+        })
+      );
+      glow.position.z = -0.05;
+      g.add(glow);
+
+      g.position.set(x, y, z);
+      g.rotation.y = rotY;
+      g.userData = {
+        name,
+        accent,
+        home: new THREE.Vector3(x, y, z),
+        homeRot: rotY,
+        phase: Math.random() * Math.PI * 2,
+      };
+      scene.add(g);
+      return g;
+    }
+
+    const wins = [
+      makeWin({ name: "Safari", accent: COLORS.ice, x: -1.3, y: 0.5, z: 0.2, rotY: 0.35, w: 1.6, h: 1.05 }),
+      makeWin({ name: "备忘录", accent: COLORS.violet, x: 0.4, y: 0.15, z: -0.4, rotY: -0.2, w: 1.4, h: 0.95 }),
+      makeWin({ name: "终端", accent: COLORS.gold, x: 1.5, y: 0.7, z: 0.6, rotY: -0.45, w: 1.35, h: 0.9 }),
+      makeWin({ name: "设置", accent: COLORS.rose, x: -0.2, y: 1.35, z: -1.2, rotY: 0.15, w: 1.25, h: 0.85 }),
+    ];
+
+    // connection lines between windows (session graph)
+    const lineMat = new THREE.LineBasicMaterial({
+      color: 0x5ac8fa,
+      transparent: true,
+      opacity: 0.18,
+    });
+    const graph = new THREE.Group();
+    scene.add(graph);
+    function rebuildGraph() {
+      graph.clear();
+      for (let i = 0; i < wins.length; i++) {
+        for (let j = i + 1; j < wins.length; j++) {
+          const pts = [wins[i].position.clone(), wins[j].position.clone()];
+          const geo = new THREE.BufferGeometry().setFromPoints(pts);
+          graph.add(new THREE.Line(geo, lineMat));
+        }
+      }
+    }
+    rebuildGraph();
+
+    // raycast focus
+    const ray = new THREE.Raycaster();
+    const mouse = new THREE.Vector2();
+    let focused = null;
+    let userTouched = false;
+    let idleT = 0;
+    let tourT = 0;
+
+    controls.addEventListener("start", () => {
+      userTouched = true;
+      tip.classList.add("hide");
+    });
+
+    canvas.addEventListener("click", (e) => {
+      const r = canvas.getBoundingClientRect();
+      mouse.x = ((e.clientX - r.left) / r.width) * 2 - 1;
+      mouse.y = -((e.clientY - r.top) / r.height) * 2 + 1;
+      ray.setFromCamera(mouse, camera);
+      const hits = ray.intersectObjects(wins, true);
+      if (hits.length) {
+        let obj = hits[0].object;
+        while (obj.parent && !wins.includes(obj)) obj = obj.parent;
+        if (wins.includes(obj)) focused = obj;
+      } else {
+        focused = null;
+      }
+    });
+
+    function resize() {
+      const w = innerWidth;
+      const h = innerHeight;
+      if (canvas.width !== Math.floor(w * renderer.getPixelRatio()) ||
+          canvas.height !== Math.floor(h * renderer.getPixelRatio())) {
+        renderer.setSize(w, h, false);
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+      }
+    }
+
+    const clock = new THREE.Clock();
+
+    function frame() {
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const t = clock.elapsedTime;
+      resize();
+
+      if (!reduced) {
+        if (!userTouched) {
+          tourT += dt;
+          idleT += dt;
+          // slow orbit of camera
+          const r = 4.2;
+          const a = tourT * 0.12;
+          camera.position.x = Math.sin(a) * r;
+          camera.position.z = Math.cos(a) * r;
+          camera.position.y = 1.2 + Math.sin(tourT * 0.35) * 0.15;
+          camera.lookAt(controls.target);
+          if (idleT > 6) tip.classList.add("hide");
+        }
+
+        wins.forEach((w, i) => {
+          const u = w.userData;
+          const bob = Math.sin(t * 0.9 + u.phase) * 0.06;
+          const targetY = u.home.y + bob;
+          const targetX = u.home.x;
+          const targetZ = u.home.z;
+
+          if (focused === w) {
+            w.position.lerp(new THREE.Vector3(0, 0.4, 1.6), 0.06);
+            w.rotation.y += (0 - w.rotation.y) * 0.06;
+            w.scale.lerp(new THREE.Vector3(1.15, 1.15, 1.15), 0.08);
+          } else if (focused) {
+            // others recede
+            w.position.lerp(new THREE.Vector3(u.home.x * 1.15, targetY, u.home.z - 0.8), 0.05);
+            w.rotation.y += (u.homeRot - w.rotation.y) * 0.05;
+            w.scale.lerp(new THREE.Vector3(0.85, 0.85, 0.85), 0.08);
+          } else {
+            w.position.x += (targetX - w.position.x) * 0.04;
+            w.position.y += (targetY - w.position.y) * 0.04;
+            w.position.z += (targetZ - w.position.z) * 0.04;
+            w.rotation.y += (u.homeRot - w.rotation.y) * 0.04;
+            w.scale.lerp(new THREE.Vector3(1, 1, 1), 0.06);
+          }
+        });
+
+        rebuildGraph();
+      }
+
+      controls.update();
+      renderer.render(scene, camera);
+      requestAnimationFrame(frame);
+    }
+
+    resize();
+    frame();
+    setTimeout(() => tip.classList.add("hide"), 8000);
+
+    window.__space3d = { wins, camera, controls };
+  </script>
+</body>
+</html>

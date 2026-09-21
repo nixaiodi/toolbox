@@ -3,7 +3,8 @@
 .AppleDouble
 .LSOverride
 
-# Build
+# Build products（构建产物统一落在 安装包/，永不入库）
+安装包/
 *.app/
 *.dmg
 *.zip
@@ -26,20 +27,22 @@ temp/
 
 # Misc
 Applications/
-website/
 *.docx
-*.html
 
+# 旧版网站与过期归档（只留本地）
+软件网站/旧版-功能站/
+归档/
 
-# SwiftPM 构建产物（轻截图历史工程，迁移前留档时排除）
-轻截图/FeatherSnap/.build/
-
-# 调研用第三方源码克隆与网站产物：只留本地，永不入库（2026-08-22 已清理过一次）
+# 调研用第三方源码克隆（历史目录名，防旧路径复活）
 开源截图软件调研/
 网站/
+备份/
 
 # 并行开发用 worktree（每任务一个，git worktree add 创建）
 .worktrees/
 
-# 本地备份（回滚用 .app 与已移除的旧工具数据）
-备份/
+# SwiftPM 构建产物（轻截图历史工程）
+轻截图/FeatherSnap/.build/
+
+# 官网页面允许入库：不要再用全局 *.html 误伤 软件网站/官网/**
+!软件网站/官网/**
