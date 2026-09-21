@@ -67,7 +67,7 @@ final class ClipboardMonitor {
     guard !isRunning else { return }
     isRunning = true
     lastChangeCount = pasteboard.changeCount
-    Logger.info("剪切板捕获启动（推送主路径 + ⌘C 快路径，零轮询）", module: "Clipboard")
+    Logger.info("剪切板捕获启动（F-12 推送主路径；无全局键盘监听）", module: "Clipboard")
   }
 
   /// 停止（功能关闭/睡眠时调用，能耗归零路径）

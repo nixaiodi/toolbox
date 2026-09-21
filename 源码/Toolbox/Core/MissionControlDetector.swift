@@ -573,24 +573,19 @@ private func axObserverCallback(
   }
 }
 
-/// MC 打开按键监听（F3 / ⌃↑ / Esc / 鼠标点击）：挂在统一 EventTap 上
-/// （keyDown/leftMouseDown 已在掩码内，不新增 tap、不新增唤醒源），listen-only 零消费。
-/// - F3/⌃↑：手势之外打开 MC 的键盘路径 → arm burst + 立即探测
-/// - Esc：MC 激活期间按 Esc = 系统必然关闭 MC → 直接判定关闭（不等探测）
-/// - 左键点击：MC 激活期间点击其他空间/桌面 = 关闭 MC → 短延迟后探测一次
-/// （事件驱动的关闭检测：MC 激活期外的点击零开销，兜底轮询因此可大幅放宽）
-/// ⚠ 必须显式 EventTapManager.register()（审查发现：定义后不注册即死代码）。
+/// MC 会话期关闭检测（Esc / 左键）：仅 MC 激活期间注册到统一 EventTap。
+/// 空闲不挂——打字零键盘唤醒（F3/⌃↑ 改由 MCKeyboardHotkeys Carbon 门铃）。
+/// listen-only：只探测不消费；⌘Q/⌘W 消费由 KeyboardInterceptor 负责。
 final class MCOpenKeyWatcher: EventHandler {
 
   var eventMask: CGEventMask {
     (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.leftMouseDown.rawValue)
   }
-  var needsDefaultTap: Bool { false }   // listen-only：只看事件不消费
+  var needsDefaultTap: Bool { false }
   weak var detector: MissionControlDetector?
 
   func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> EventTapResult {
     if type == .leftMouseDown {
-      // MC 激活期间点击 = 可能关闭 MC（切空间/点桌面）→ 短延迟后探测一次
       DispatchQueue.main.async { [weak self] in
         self?.detector?.probeAfterDismissalAction()
       }
@@ -599,19 +594,11 @@ final class MCOpenKeyWatcher: EventHandler {
     guard type == .keyDown else { return .passthrough }
     let flags = event.flags
     let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
-    // Esc：MC 激活期间系统必然关闭 MC → 直接判定关闭（事件驱动，不等探测）
     if keyCode == 53 && flags.intersection([.maskCommand, .maskAlternate, .maskControl]).isEmpty {
       DispatchQueue.main.async { [weak self] in
         self?.detector?.dismissViaEscape()
       }
       return .passthrough
-    }
-    let isF3 = keyCode == 99 && flags.intersection([.maskCommand, .maskAlternate, .maskControl]).isEmpty
-    let isCtrlUp = keyCode == 126 && flags.contains(.maskControl)
-        && flags.intersection([.maskCommand, .maskAlternate, .maskShift]).isEmpty
-    guard isF3 || isCtrlUp else { return .passthrough }
-    DispatchQueue.main.async { [weak self] in
-      self?.detector?.armBurstFromKey()
     }
     return .passthrough
   }

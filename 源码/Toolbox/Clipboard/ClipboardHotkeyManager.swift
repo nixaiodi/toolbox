@@ -3,16 +3,10 @@
 // ClipboardHotkeyManager.swift
 // 剪切板面板呼出热键（F1）
 //
-// 用 Carbon RegisterEventHotKey 做系统级组合键注册：
-// - 事件由系统分发，进程空闲时零唤醒（对比常驻 keyDown 监听逐键检查，符合能耗最优红线）
-// - 仅在快捷键/开关变化时重注册
-//
-// F-5 兜底层（2026-09-15 用户报修）：部分界面 Carbon 热键被抢派发
-// （输入法激活态 / 对方 App 装了事件监听，如企业微信、Electron 系），⌥V 变成输入框打字。
-// 兜底 handler 经统一 EventTapManager 挂载（keyDown 已在统一 tap 掩码内，不新增 tap），
-// 在事件进 App 之前截获（辅助功能权限内，不新增权限），保证呼出优先级。
-// 能耗权衡见 docs/decisions/2026-09-15-剪切板热键CGEventTap兜底.md：
-// 掩码只听 keyDown，回调为一次 O(1) 键值比较，非匹配键原样放行。
+// Carbon RegisterEventHotKey 系统级门铃：未命中组合时进程零唤醒。
+// 2026-09-21 能耗改造：移除 F-5 全局 keyDown 兜底，与截图 HotkeyManager 同模型。
+// 中文输入法下若 ⌥+字母 失效，请在设置改为含 ⌘ 或 ⌃ 的组合（如 ⌃⌥V）。
+// 热键可改：SettingsService → AppDelegate Combine → applyHotkey() → install() 重注册。
 
 import AppKit
 import Carbon.HIToolbox
@@ -97,11 +91,9 @@ final class ClipboardHotkeyManager {
       return
     }
     isInstalled = true
-    Logger.info("剪切板热键已注册: \(Self.describe(keyCode: keyCode, modifiers: modifiers))", module: "Clipboard")
-    // F-5：兜底 handler 挂到统一 EventTapManager（键盘 keyDown 已在统一 tap 掩码内，零额外 tap）
-    if let manager = eventTapManager, !manager.isRegistered(self) {
-      manager.register(self)
-    }
+    Logger.info("剪切板热键已注册（Carbon 门铃）: \(Self.describe(keyCode: keyCode, modifiers: modifiers))", module: "Clipboard")
+    // 2026-09-21 能耗改造：不再挂 F-5 全局 keyDown 兜底（打字零唤醒）。
+    // 若中文输入法下 ⌥+字母 失效，请在设置中改为含 ⌘ 或 ⌃ 的组合。
   }
 
   func uninstall() {
@@ -119,12 +111,9 @@ final class ClipboardHotkeyManager {
     isInstalled = false
   }
 
-  /// F-5：AppDelegate 在统一 tap 创建后注入（setupClipboard 先于 tapManager 创建）
+  /// 历史 F-5 注入点：不再向 EventTap 注册（Carbon-only）。
   func register(with manager: EventTapManager) {
     eventTapManager = manager
-    if isInstalled, !manager.isRegistered(self) {
-      manager.register(self)
-    }
   }
 
   var installed: Bool { isInstalled }
@@ -189,33 +178,22 @@ final class ClipboardHotkeyManager {
   }
 }
 
-// MARK: - F-5 EventHandler 兜底（统一 EventTapManager；事件进 App 前截获）
+// MARK: - 历史 F-5 EventHandler（2026-09-21 起不再注册到 EventTap）
+// 扩展保留类型兼容；Carbon-only 模型下 handleEvent 不会被调用。
 
 extension ClipboardHotkeyManager: EventHandler {
-  /// 只听 keyDown（组合键的 keyDown 自带修饰位，无需 flagsChanged——能耗最小掩码）
   var eventMask: CGEventMask {
     return CGEventMask(1 << CGEventType.keyDown.rawValue)
   }
 
-  /// 需要 defaultTap：匹配组合时消费事件，杜绝「⌥V 变成输入框打字」
-  var needsDefaultTap: Bool { true }
+  /// 历史值：改造后不应再注册到统一 tap，避免打字唤醒。
+  var needsDefaultTap: Bool { false }
 
-  /// 匹配注册组合 → 触发并消费；其余键原样放行（能耗 O(1) 键值+修饰位比较）
   func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> EventTapResult {
-    guard type == .keyDown else { return .passthrough }
-    let keyCode = Int(event.getIntegerValueField(.keyboardEventKeycode))
-    let mods = Self.carbonModifiers(from: NSEvent.ModifierFlags(
-      rawValue: UInt(event.flags.rawValue)
-        & UInt(NSEvent.ModifierFlags.deviceIndependentFlagsMask.rawValue)))
-    guard keyCode == currentKeyCode, mods == currentModifiers else {
-      return .passthrough
-    }
-    fire()
-    return .consume
+    return .passthrough
   }
 
   func tapDisabled() {
-    // EventTapManager 已统一重新使能 tap，这里仅记现场证据
-    Logger.warning("剪切板热键 tap 被系统禁用，EventTapManager 将重新使能", module: "Clipboard")
+    Logger.warning("剪切板热键 tap 被系统禁用（Carbon-only 模型下应无全局 tap）", module: "Clipboard")
   }
 }
