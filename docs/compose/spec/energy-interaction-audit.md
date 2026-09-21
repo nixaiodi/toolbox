@@ -207,3 +207,11 @@ commits: 0d5aa27..0d5aa27
 - [x] T3: 真机对照 — 静止 cputime 零增长；UserDefaults；日志 mask=0x400402；sample 空闲无业务热点
 - [x] T4: 撰写评估结论 — 本文档 A–F
 - [x] T5: 子代理评审 — PASS（5/5 声称复核成立；C-1～C-3 已在 finalize 时修订）
+
+## Tasks
+
+- [x] T1: 确认 2.1.0 基线干净可回滚 — acceptance: `git status` 干净；tag `v2.1.0` 指向 `0d5aa27`；Info.plist=2.1.0 (covers: S2)
+- [x] T2: 并行全库扫唤醒源 — acceptance: 键盘/鼠标触控板/定时器与系统事件三份清单，均含 file:line 与空闲/交互是否常驻 (covers: S2)
+- [x] T3: 真机对照实验 — acceptance: 静止 cputime 与日志掩码可追溯 (covers: S2; depends: T1)
+- [x] T4: 撰写评估结论 — acceptance: 三个体感现象均有根因判定 + 优化矩阵 + 不可做清单 (covers: S1; S2; depends: T2, T3)
+- [x] T5: 子代理评审结论 — acceptance: 证据可追溯、建议均标功能代价 (covers: S2; depends: T4)
