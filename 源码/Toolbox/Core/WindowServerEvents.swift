@@ -70,6 +70,11 @@ final class WindowServerEvents {
   /// 节流：surfacesChanged 最小间隔（事件风暴下合并成一次廉价检查）
   private var lastSurfacesHandledAt: TimeInterval = 0
   private let minSurfacesInterval: TimeInterval = 0.15
+  /// 动态节流提供者（MC 检测器注入）：MC 激活期 0.15s（红点跟手）；
+  /// 非激活期 1.0s——打中文时 IME 候选词窗口 create/destroy 会触发全系统
+  /// 窗口事件，0.15s 节流 ≈ 每秒 6.7 次全量 CGWindowList 扫描（2026-09-21
+  /// 打字功耗归因），非激活期放宽到 1s。
+  var surfacesIntervalProvider: (() -> TimeInterval)?
   private var surfacesWorkItem: DispatchWorkItem?
 
   enum WsEvent: UInt32 {
@@ -159,14 +164,15 @@ final class WindowServerEvents {
     }
   }
 
-  /// 合并节流：事件风暴只触发一次廉价检查
+  /// 合并节流：事件风暴只触发一次廉价检查；间隔由动态提供者决定
   private func surfacesChanged() {
+    let interval = surfacesIntervalProvider?() ?? minSurfacesInterval
     let now = Date().timeIntervalSince1970
-    guard now - lastSurfacesHandledAt >= minSurfacesInterval else {
+    guard now - lastSurfacesHandledAt >= interval else {
       surfacesWorkItem?.cancel()
       let work = DispatchWorkItem { [weak self] in self?.surfacesChanged() }
       surfacesWorkItem = work
-      DispatchQueue.main.asyncAfter(deadline: .now() + minSurfacesInterval, execute: work)
+      DispatchQueue.main.asyncAfter(deadline: .now() + interval, execute: work)
       return
     }
     lastSurfacesHandledAt = now

@@ -30,6 +30,13 @@ class ScrollWheelFlipper: EventHandler {
     return _isEnabled
   }
 
+  /// 实际生效条件（2026-09-21 触控板能耗优化）：设置开启 **且外接鼠标在场**。
+  /// 触控板滚动（isContinuous=1）在翻转器里直接放行不改方向——纯触控板时
+  /// scrollWheel 监听是零功能收益的纯唤醒税，摘除后双指零功耗。
+  private var effectivelyEnabled: Bool {
+    isEnabled && MousePresenceMonitor.shared.isMousePresent
+  }
+
   init(settingsService: SettingsService) {
     self.settingsService = settingsService
     self._isEnabled = settingsService.enableScrollWheelFlip
@@ -42,6 +49,11 @@ class ScrollWheelFlipper: EventHandler {
         self?.updateState()
       }
       .store(in: &cancellables)
+    // 外接鼠标在场监测（插拔回调，零轮询）：插上→注册翻转；拔掉→摘除
+    MousePresenceMonitor.shared.start()
+    MousePresenceMonitor.shared.onPresenceChanged = { [weak self] _ in
+      self?.updateState()
+    }
   }
 
   private var cancellables = Set<AnyCancellable>()
@@ -54,16 +66,16 @@ class ScrollWheelFlipper: EventHandler {
   /// 注册到 EventTapManager
   func register(with manager: EventTapManager) {
     self.eventTapManager = manager
-    if isEnabled {
+    if effectivelyEnabled {
       manager.register(self)
     }
   }
 
   /// 返回值仅表示安装是否成功；调用点（AppDelegate 启停/唤醒）有意忽略它。
-  /// 功能关闭态不注册（滚轮事件不流经统一 tap，P-2 关干净）。
+  /// 功能关闭态或无外接鼠标时不注册（滚轮事件不流经统一 tap，触控板双指零功耗）。
   @discardableResult
   func install() -> Bool {
-    guard isEnabled else { return false }
+    guard effectivelyEnabled else { return false }
     guard let manager = eventTapManager else {
       Logger.error("ScrollWheelFlipper: EventTapManager not set", module: "ScrollFlip")
       return false
@@ -79,7 +91,7 @@ class ScrollWheelFlipper: EventHandler {
   }
 
   func updateState() {
-    let enabled = isEnabled
+    let enabled = effectivelyEnabled
     if enabled {
       _ = install()  // register() 内部有幂等保护，不会重复注册
     } else {
@@ -93,9 +105,9 @@ class ScrollWheelFlipper: EventHandler {
     Logger.info("ScrollWheelFlipper suspended", module: "ScrollFlip")
   }
 
-  /// 开盖时：如果功能启用，重新注册到 EventTapManager
+  /// 开盖时：如果功能启用且外接鼠标在场，重新注册到 EventTapManager
   func resume() {
-    guard isEnabled else { return }
+    guard effectivelyEnabled else { return }
     _ = install()
     Logger.info("ScrollWheelFlipper resumed", module: "ScrollFlip")
   }
