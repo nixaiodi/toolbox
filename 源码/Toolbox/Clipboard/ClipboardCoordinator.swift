@@ -67,16 +67,14 @@ final class ClipboardCoordinator {
     // ⌘C/⌘X 快路径：stop() 会摘掉，start() 必须重注册（BUG-2b 教训）。
     // EventTapManager.register 按 === 身份去重，重复注册幂等。
     tapManager?.register(copyKeyWatcher)
-    // F-12：pboard invalidation 推送（best-effort，本机框架行为不稳定）——
-    // 覆盖菜单/右键/按钮/截图复制；探测失败自动降级 0.5s 轮询。
-    bridge.onPasteboardChange = { [weak self] in self?.monitor.captureFromPush() }
-    if bridge.install() {
-      monitor.disableFallbackPolling()
-    } else {
-      monitor.activateFallbackPolling()
-    }
+    // ⚠ 2026-09-21 最终决策：**彻底停用 F-12 swizzle**——真机实测该 swizzle 会把
+    // 本进程剪贴板缓存永久搞坏（invalidate 后 types=[]，任何读取失效，连带 ⌘C
+    // 快路径也读不到内容；无 swizzle 的探针进程一切正常）。
+    // 触发链：⌘C/⌘X 键盘 listen-only（即时）+ 打开面板时同步检查（菜单/右键
+    // 复制在呼出面板时补录）。无 swizzle、无 Timer，缓存保持健康态。
+    monitor.disableFallbackPolling()
     monitor.start()
-    Logger.info("剪切板功能已启用（Carbon 热键 + ⌘C 快路径 + F-12 推送）", module: "Clipboard")
+    Logger.info("剪切板功能已启用（⌥V Carbon + ⌘C 快路径 + 面板呼出同步；无 swizzle 无轮询）", module: "Clipboard")
   }
 
   func stop() {
@@ -86,7 +84,6 @@ final class ClipboardCoordinator {
     tapManager?.unregister(copyKeyWatcher)
     panelController?.hide()
     panelController = nil  // 连面板窗口/SwiftUI 树一起释放，做到零残留
-    bridge.uninstall()   // swizzle 恢复原始实现（停止 = 能耗归零路径）
     monitor.stop()
     store.close()
     Logger.info("剪切板功能已停用（能耗归零）", module: "Clipboard")
@@ -117,6 +114,9 @@ final class ClipboardCoordinator {
 
   func togglePanel() {
     guard isActive else { return }
+    // 打开面板时补一次同步检查：菜单/右键复制（无键盘触发源）在呼出面板时补录。
+    // 无 swizzle 时 changeCount/内容读取缓存健康，此检查可靠。
+    monitor.captureFromPush()
     let controller = ensurePanel()
     controller.toggle()
   }
