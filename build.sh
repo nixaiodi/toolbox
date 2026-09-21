@@ -7,7 +7,7 @@ set -euo pipefail
 # 版本命名规则：
 #   CFBundleShortVersionString = 主版本号（如 1.1.2）
 #   CFBundleVersion            = mmddhh（月日时，如 080316 = 8月3日16时）
-#   每次发版前在 Toolbox/Info.plist 中同时更新这两个字段。
+#   每次发版前在 源码/Toolbox/Info.plist 中同时更新这两个字段。
 #
 # 构建完成后需替换 /Applications/工具箱.app
 # ============================================================
@@ -15,9 +15,11 @@ set -euo pipefail
 APP_NAME="工具箱"
 BUNDLE_ID="com.toolbox.app"
 BUILD_DIR="$(dirname "$0")"
-SRC_DIR="$BUILD_DIR/Toolbox"
-APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
+SRC_DIR="$BUILD_DIR/源码/Toolbox"
+TEST_DIR="$BUILD_DIR/源码/Tests"
+APP_BUNDLE="$BUILD_DIR/安装包/当前版本/$APP_NAME.app"
 BINARY="$APP_BUNDLE/Contents/MacOS/Toolbox"
+mkdir -p "$(dirname "$APP_BUNDLE")"
 TARGET="arm64-apple-macos14.2"
 # SDK 钉在 MacOSX26.5（2026-09 踩坑）：CLT 6.4 自带的 MacOSX27.0 SDK 把 @State 等
 # SwiftUI 特性改为宏实现，但其宏插件 libSwiftUIMacros.dylib 未随 CLT 分发（打包缺陷），
@@ -28,7 +30,7 @@ COMPATIBILITY_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-edgedock-compatibility-tests"
 
 # Dynamically collect all Swift sources under Toolbox/.
 # New files are picked up automatically (no manual registration needed).
-# Tests/ lives at the repo root, outside SRC_DIR, so it is naturally excluded.
+# Tests live under 源码/Tests/, outside SRC_DIR, so they are naturally excluded from the app binary.
 SOURCES=()
 while IFS= read -r f; do SOURCES+=("$f"); done < <(find "$SRC_DIR" -name "*.swift" -type f | sort)
 if [[ ${#SOURCES[@]} -eq 0 ]]; then
@@ -48,7 +50,7 @@ fi
 # later EdgeDock refactors.
 swiftc \
   "$SRC_DIR/EdgeDock/EdgeDockWindowCompatibility.swift" \
-  "$BUILD_DIR/Tests/EdgeDockWindowCompatibilityTests.swift" \
+  "$TEST_DIR/EdgeDockWindowCompatibilityTests.swift" \
   -o "$COMPATIBILITY_TEST_BINARY"
 "$COMPATIBILITY_TEST_BINARY"
 rm -f "$COMPATIBILITY_TEST_BINARY"
@@ -59,7 +61,7 @@ rm -f "$COMPATIBILITY_TEST_BINARY"
 AX_HELPERS_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-axvaluehelpers-tests"
 swiftc \
   "$SRC_DIR/Utils/AXValueHelpers.swift" \
-  "$BUILD_DIR/Tests/AXValueHelpersTests.swift" \
+  "$TEST_DIR/AXValueHelpersTests.swift" \
   -o "$AX_HELPERS_TEST_BINARY"
 "$AX_HELPERS_TEST_BINARY"
 rm -f "$AX_HELPERS_TEST_BINARY"
@@ -69,7 +71,7 @@ rm -f "$AX_HELPERS_TEST_BINARY"
 COLOR_INDEX_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-colorindex-tests"
 swiftc \
   "$SRC_DIR/EdgeDock/EdgeDockColorIndex.swift" \
-  "$BUILD_DIR/Tests/EdgeDockColorIndexTests.swift" \
+  "$TEST_DIR/EdgeDockColorIndexTests.swift" \
   -o "$COLOR_INDEX_TEST_BINARY"
 "$COLOR_INDEX_TEST_BINARY"
 rm -f "$COLOR_INDEX_TEST_BINARY"
@@ -79,7 +81,7 @@ rm -f "$COLOR_INDEX_TEST_BINARY"
 PERSIST_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-persisted-session-tests"
 swiftc \
   "$SRC_DIR/EdgeDock/EdgeDockPersistedSession.swift" \
-  "$BUILD_DIR/Tests/EdgeDockPersistedSessionTests.swift" \
+  "$TEST_DIR/EdgeDockPersistedSessionTests.swift" \
   -o "$PERSIST_TEST_BINARY"
 "$PERSIST_TEST_BINARY"
 rm -f "$PERSIST_TEST_BINARY"
@@ -89,7 +91,7 @@ rm -f "$PERSIST_TEST_BINARY"
 POLICY_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-policy-tests"
 swiftc \
   "$SRC_DIR/Core/WindowVisibilityPolicy.swift" \
-  "$BUILD_DIR/Tests/WindowVisibilityPolicyTests.swift" \
+  "$TEST_DIR/WindowVisibilityPolicyTests.swift" \
   -o "$POLICY_TEST_BINARY"
 "$POLICY_TEST_BINARY"
 rm -f "$POLICY_TEST_BINARY"
@@ -112,7 +114,7 @@ fi
 swiftc \
   -target "$TARGET" \
   "${FS_KIT_SOURCES[@]}" \
-  "$BUILD_DIR/Tests/ScreenshotSelfTest/main.swift" \
+  "$TEST_DIR/ScreenshotSelfTest/main.swift" \
   -o "$SCREENSHOT_SELFTEST_BIN"
 if "$SCREENSHOT_SELFTEST_BIN" > "${TMPDIR:-/tmp}/toolbox-selftest-out.txt" 2>&1; then
   tail -2 "${TMPDIR:-/tmp}/toolbox-selftest-out.txt"
@@ -134,7 +136,7 @@ SCREENSHOT_UI_PROBE_BIN="${TMPDIR:-/tmp}/toolbox-ui-probe"
 UI_SOURCES=()
 while IFS= read -r f; do UI_SOURCES+=("$f"); done < <(find "$SRC_DIR/Screenshot" "$SRC_DIR/Core/ToolboxStorage.swift" "$SRC_DIR/Models/AppSettings.swift" "$SRC_DIR/Utils/Logger.swift" "$SRC_DIR/Utils/WindowBackingScale.swift" -name "*.swift" -type f ! -name "ScreenshotModule.swift" | sort)
 if swiftc -target "$TARGET" "${UI_SOURCES[@]}" \
-  "$BUILD_DIR/Tests/ScreenshotUIProbe/main.swift" \
+  "$TEST_DIR/ScreenshotUIProbe/main.swift" \
   -o "$SCREENSHOT_UI_PROBE_BIN" 2> "${TMPDIR:-/tmp}/toolbox-uiprobe-err.txt"; then
   if "$SCREENSHOT_UI_PROBE_BIN" > "${TMPDIR:-/tmp}/toolbox-uiprobe-out.txt" 2>&1; then
     tail -2 "${TMPDIR:-/tmp}/toolbox-uiprobe-out.txt"
@@ -162,7 +164,7 @@ PBOARD_BRIDGE_BIN="${TMPDIR:-/tmp}/toolbox-pboard-bridge"
 if swiftc -target "$TARGET" \
   "$SRC_DIR/Clipboard/PasteboardEventBridge.swift" \
   "$SRC_DIR/Utils/Logger.swift" \
-  "$BUILD_DIR/Tests/F12PasteboardBridgeTests/main.swift" \
+  "$TEST_DIR/F12PasteboardBridgeTests/main.swift" \
   -o "$PBOARD_BRIDGE_BIN" 2> "${TMPDIR:-/tmp}/toolbox-pboard-bridge-err.txt"; then
   if "$PBOARD_BRIDGE_BIN" > "${TMPDIR:-/tmp}/toolbox-pboard-bridge-out.txt" 2>&1; then
     tail -2 "${TMPDIR:-/tmp}/toolbox-pboard-bridge-out.txt"
