@@ -378,6 +378,7 @@ final class ClipboardStore {
         createdAt: Date(timeIntervalSince1970: createdAt),
         contentHash: contentHash
       )
+      Logger.info("剪切板已入库: id=\(rowId) \(category.rawValue==0 ? "文本" : category.rawValue==1 ? "图片" : "链接") \(preview.prefix(30))", module: "ClipboardStore")
       self.mainCallback(completion, with: item)
     }
   }
