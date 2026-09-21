@@ -94,6 +94,17 @@ final class ClipboardMonitor {
   /// 与 ⌘C 快路径双路去重靠 lastChangeCount；isRunning 守卫对齐 stop 语义。
   func captureFromPush() {
     guard isRunning else { return }
+    // 竞态防护（2026-09-21 实测）：daemon 可能在内容写入前先推 invalidate，
+    // 此刻读 changeCount 已变但内容还没就绪 → 漏掉且基线已推进。
+    // 与 ⌘C 快路径同款短窗多拍（命中即停，新推送作废旧一轮）。
+    captureGeneration += 1
+    let generation = captureGeneration
+    for delay in Self.captureDelays {
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+        guard let self, self.isRunning, self.captureGeneration == generation else { return }
+        self.captureOnce(source: "推送")
+      }
+    }
     captureOnce(source: "推送")
   }
 
