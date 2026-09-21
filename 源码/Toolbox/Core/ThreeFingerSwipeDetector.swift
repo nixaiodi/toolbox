@@ -101,32 +101,38 @@ final class ThreeFingerSwipeDetector {
   // MARK: - 手势处理（tap runLoopSource 挂主 RunLoop → 回调主线程独占，状态免锁）
 
   private func handleGestureEvent(_ event: CGEvent) {
-    // NSEvent 转换（alt-tab 同款路径；gesture 事件可转换）。
-    // ⚠ NSEvent(eventWithCGEvent:) 在个别输入源（Universal Control）可能抛 ObjC 异常，
-    // 单机无 UC，接受该风险。
     guard let nsEvent = NSEvent(cgEvent: event) else { return }
     let allTouches: Set<NSTouch> = nsEvent.allTouches()
-    guard !allTouches.isEmpty else { return }   // OS 偶发空触点事件，忽略（alt-tab 同款）
+    // 打字/单指移动绝不会是三指手势：触点数 <3 时立即返回，
+    // 不做 identity 字符串与字典写入（单指滑动实测 60–136 次/秒）。
+    guard allTouches.count >= 3 else {
+      if allTouches.count <= 1, !startPositions.isEmpty {
+        startPositions.removeAll()
+        fired = false
+      }
+      return
+    }
+    guard !allTouches.isEmpty else { return }
 
     var active: Set<NSTouch> = []
     for t in allTouches where t.phase == .began || t.phase == .moved {
       active.insert(t)
     }
-    // 全部触点抬起：手势结束，重置
     if active.isEmpty {
       if !startPositions.isEmpty { startPositions.removeAll() }
       fired = false
       return
     }
+    if active.count < 3 {
+      return
+    }
 
-    // 新触点记录起始位置（Universal Control 下 normalizedPosition 可能抛异常——接受该风险）
     for t in active where startPositions["\(t.identity)"] == nil {
       startPositions["\(t.identity)"] = t.normalizedPosition
     }
 
     guard active.count >= 3, active.count <= 4, !fired else { return }
 
-    // 质心纵向位移（绝对值——上滑/下滑均触发，误触发仅一次廉价探测）
     var totalDy: CGFloat = 0
     var counted = 0
     for t in active {
