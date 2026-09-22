@@ -38,16 +38,26 @@ final class MCWindowSignal {
   func probe() {
     guard getWindowLevel == nil else { return }
     let handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
-    guard let handle, let sym = dlsym(handle, "SLSGetWindowLevel") else {
-      Logger.info("MCWindowSignal: SLSGetWindowLevel 不可用 → 回退节流全量扫描", module: "MCDetect")
+    guard let handle else {
+      Logger.info("MCWindowSignal: SkyLight 不可用 → 回退节流全量扫描", module: "MCDetect")
+      return
+    }
+    // 符号名兼容（macOS 14/15 可能只有 CGS 前缀别名，27 实测 SLS 前缀可用；
+    // alt-tab 文档：两前缀均为 ≥10.10 存在的别名）——两个名字都试
+    var sym = dlsym(handle, "SLSGetWindowLevel")
+    if sym == nil { sym = dlsym(handle, "CGSGetWindowLevel") }
+    guard let sym else {
+      Logger.info("MCWindowSignal: SLS/CGSGetWindowLevel 均不可用 → 回退节流全量扫描", module: "MCDetect")
       return
     }
     getWindowLevel = unsafeBitCast(sym, to: SLSGetWindowLevelFn.self)
-    if let sym2 = dlsym(handle, "CGSCopyWindowProperty") {
+    var sym2 = dlsym(handle, "CGSCopyWindowProperty")
+    if sym2 == nil { sym2 = dlsym(handle, "SLSCopyWindowProperty") }
+    if let sym2 {
       copyWindowProperty = unsafeBitCast(sym2, to: CGSCopyWindowPropertyFn.self)
     }
     isAvailable = true
-    Logger.info("MCWindowSignal: SLSGetWindowLevel 可用 → 单窗口级 MC 信号已启用", module: "MCDetect")
+    Logger.info("MCWindowSignal: SLS/CGSGetWindowLevel 可用 → 单窗口级 MC 信号已启用", module: "MCDetect")
   }
 
   /// 事件窗口是否 MC 覆盖窗（layer 16–19）。失败返回 nil → 调用方回退。
