@@ -148,11 +148,11 @@ final class PasteboardEventBridge {
   // MARK: - swizzle 回调（可能来自 CFPasteboard 内部队列）
 
   private func handleSetChangeCount(_ rawCount: Int) {
-    // ⚠ 2026-09-21 根因修复（CLIP-1 真机复现）：旧实现在钩子内读
-    // NSPasteboard.general.changeCount 做「re-dirty」——该读取会把本进程缓存
-    // 标脏，标脏期间 types=[]（内容不可读），捕获永远读不到内容。
-    // 修复：钩子**只做触发**，不读剪贴板；捕获在主队列 clean 态完成
-    // （读取内容本身会把缓存同步，daemon 在下次真实复制时照常推送）。
+    // -13 = daemon invalidate 哨兵（本机实测特征）：**不触发捕获**——
+    // 捕获路径的 pasteboard 读取会 re-dirty → 再来哨兵 → 补拍放大成循环
+    //（2026-09-22 打字功耗归因）。真实 changeCount（>0）才触发。
+    // 钩子只做触发，不读剪贴板（读取会标脏 types=[]）。
+    guard rawCount > 0 else { return }
     DispatchQueue.main.async { [weak self] in
       guard let self, self.isInstalled else { return }
       self.onPasteboardChange?()

@@ -69,31 +69,39 @@ final class WindowServerEvents {
   nonisolated(unsafe) static var sharedForCallback: WindowServerEvents?
   /// 临时诊断计数（G2 点击归因）
   nonisolated(unsafe) static var diagClickCount = 0
+  nonisolated(unsafe) static var diag811 = 0
 
   // MARK: - G2 薄处理：811 突发检测（回调线程，原子计数）
 
   /// 突发判定：≥3 个创建 / 150ms = MC 覆盖窗特征（雷达实证 8 连发）；
   /// 单个创建 = 点击的 tooltip/焦点框，零处理。
-  nonisolated(unsafe) private var burstCount = 0
-  nonisolated(unsafe) private var burstWindowStart: TimeInterval = 0
+  private var burstTimestamps: [TimeInterval] = []
+  private let tsLock = NSLock()
   private let watchLock = NSLock()
 
   /// 回调线程：811 计数；突发成立才进主线程。
   /// 突发确认 → **refreshWatchList 一次性订阅全部宿主窗口**（不是逐个累加——
   /// 逐个累加会漏掉突发前几个覆盖窗的 815，2026-09-22 真机复现红点失效）。
-  /// 阈值 3 个/150ms（MC 实证 8 连发；点击噪声的 3 连发误触发仅付一次
-  /// 节流后的 watch list IPC，可接受）。
+  /// 阈值 5 个/150ms——MC 实证 8 连发；IME 候选窗约 3 连发（2026-09-22 真机
+  /// 打字功耗归因：3 阈值被 IME 误触发 → 全量枚举+扫描）。突发时 refreshWatchList
+  /// 全量订阅宿主窗口，红点不依赖逐个累加。
   fileprivate func noteCreatedOnCallbackThread(wid: UInt32?) {
-    let now = ProcessInfo.processInfo.systemUptime
-    if now - burstWindowStart > 0.15 {
-      burstWindowStart = now
-      burstCount = 0
-    }
-    burstCount += 1
-    guard burstCount == 3 else { return }
+    // 2026-09-22 红点基石 + 二轮审查修正（general-2 判定密度法不可分首波）：
+    // **滑动窗口 5 个/100ms** 是唯一可靠判据——
+    // - MC 覆盖窗实证 8 连发约 100ms（雷达）→ 任意 5 连跨度 ≤100ms，必触发（红点稳）；
+    // - IME 候选窗首波仅 3 连、持续流 ≈32 个/秒（需 50 个/秒才达 5/100ms）→ 必不触发（打字 0）。
+    // 触发 = refreshWatchList 全量订阅 + onMCOverlayBurstLikely（已接线 armBurstFromKey）。
+    // 时间戳锁内读写（审查中危#5 修正）。
+    tsLock.lock()
+    defer { tsLock.unlock() }
+    burstTimestamps.append(ProcessInfo.processInfo.systemUptime)
+    if burstTimestamps.count > 5 { burstTimestamps.removeFirst(burstTimestamps.count - 5) }
+    guard burstTimestamps.count == 5,
+          burstTimestamps[4] - burstTimestamps[0] <= 0.1 else { return }
+    burstTimestamps.removeAll()   // 同一次突发只触发一次
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
-      Logger.info("811 突发确认（3 连发/150ms）→ 订阅宿主窗口 + MC 探测", module: "MCDetect")
+      Logger.info("811 突发确认（滑窗 5 个/100ms）→ 订阅宿主窗口 + MC 立即探测", module: "MCDetect")
       self.refreshWatchList()
       self.onMCOverlayBurstLikely?()
     }
@@ -192,6 +200,10 @@ final class WindowServerEvents {
       // - 815/816 仅当窗口在 watch list 才进主线程（普通窗切换层级零处理）。
       switch e {
       case .windowCreated:
+        WindowServerEvents.diag811 += 1
+        if WindowServerEvents.diag811 % 20 == 1 {
+          Logger.info("G3诊断: 811 累计 \(WindowServerEvents.diag811)", module: "MCDetect")
+        }
         shared.noteCreatedOnCallbackThread(wid: wid)
         return
       case .windowOrderedIn, .windowOrderedOut:

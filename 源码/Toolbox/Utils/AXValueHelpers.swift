@@ -57,3 +57,8 @@ enum AXValueHelpers {
     return ax
   }
 }
+
+// MARK: - AX 元素 → CGWindowID（R7 收敛封装，全项目唯一声明点）
+// ⚠ macOS 大版本升级需回归本符号（2026-09-22 R7④ 注记）。
+@_silgen_name("_AXUIElementGetWindow")
+func _AXUIElementGetWindow(_ element: AXUIElement, _ id: UnsafeMutablePointer<CGWindowID>) -> AXError

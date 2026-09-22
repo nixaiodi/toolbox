@@ -20,8 +20,6 @@ func CGSMainConnectionID() -> CInt
 @_silgen_name("CGSSetWindowAlpha")
 private func CGSSetWindowAlpha(_ cid: CInt, _ wid: CInt, _ alpha: Float) -> CGError
 
-@_silgen_name("_AXUIElementGetWindow")
-private func _AXUIElementGetWindow(_ element: AXUIElement, _ id: UnsafeMutablePointer<CGWindowID>) -> AXError
 
 // MARK: - Identified Window (during drag)
 
