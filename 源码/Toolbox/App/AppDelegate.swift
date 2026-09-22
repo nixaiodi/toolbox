@@ -438,20 +438,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // 权限齐全后停表由 AccessibilityService.evaluateGrantState 负责
     accessibilityService?.startPeriodicCheck()
 
-    // 应用激活 → 自动呼出该应用的吸附窗口（v2）。
-    // macOS 27 上 Dock 的 AX 命中判定拿不到 Dock 项（日志从无 "Dock app clicked"），
-    // MC 缩略图点击又依赖悬停解析；改为 NSWorkspace 激活通知兜底，覆盖
-    // Dock 图标 / MC / ⌘Tab 三条路径。递归防护：peekAndLockWindow 先置
-    // isLocked 再 activate，激活通知到达时会话已全部锁定 → 自然 no-op。
-    appActivationCancellable = NSWorkspace.shared.notificationCenter
-      .publisher(for: NSWorkspace.didActivateApplicationNotification)
-      .receive(on: DispatchQueue.main)
-      .sink { [weak self] note in
-        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              let bid = app.bundleIdentifier,
-              bid != Bundle.main.bundleIdentifier else { return }
-        self?.edgeDockCoordinator?.recallDockedWindows(forBundle: bid)
-      }
+    // 应用激活 → 召回吸附窗口：观察者已移入 EdgeDockCoordinator 并按需挂载
+    //（G2 点击零功耗：无吸附窗时不订阅 didActivateApplication——A→B 切应用零唤醒）。
+    // Dock 图标点击 / MC / ⌘Tab 三条路径仍由该通知覆盖（有吸附窗时才工作）。
 
     // 连接交通灯点击 → 窗口操作
     highlight.hoverTracker = tracker

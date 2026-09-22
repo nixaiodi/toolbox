@@ -193,7 +193,10 @@ class EdgeDockCoordinator {
     }
     guard settingsService.enableEdgeDock, !settingsService.isPaused else { return }
 
-    var mask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+    // G2（2026-09-22 点击零功耗）：只听 leftMouseDragged——纯点击（Down+Up 无移动）
+    // 零唤醒。拖拽吸附仍工作：首个 dragged ≈ mouseDown 初始化；松手用 0.2s
+    // 静默推断（见 dragReleaseTimer）。Dock 图标点击召回由 NSWorkspace 激活通知覆盖。
+    var mask: NSEvent.EventTypeMask = [.leftMouseDragged]
     if needsFlagsChangedListening {
       mask.insert(.flagsChanged)
     }
@@ -204,6 +207,31 @@ class EdgeDockCoordinator {
       "EdgeDock NSEvent monitor installed (flagsChanged=\(needsFlagsChangedListening), sessions=\(sessions.count))",
       module: "EdgeDock"
     )
+    updateAppActivationObserver()
+  }
+
+  /// G2（点击零功耗）：didActivateApplication 只在**有吸附窗**时订阅——
+  /// 无吸附窗时 A→B 切应用零唤醒；有吸附窗时保留召回（Dock 图标/MC/⌘Tab 覆盖）。
+  private var appActivationObserver: Any?
+  private func updateAppActivationObserver() {
+    let shouldObserve = sessions.values.contains { $0.isSnapped }
+    if shouldObserve {
+      guard appActivationObserver == nil else { return }
+      let obs = NSWorkspace.shared.notificationCenter.addObserver(
+        forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+      ) { [weak self] note in
+        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              let bid = app.bundleIdentifier,
+              bid != Bundle.main.bundleIdentifier else { return }
+        self?.recallDockedWindows(forBundle: bid)
+      }
+      appActivationObserver = obs
+      Logger.info("App 激活观察者已挂载（有吸附窗，召回启用）", module: "EdgeDock")
+    } else if let obs = appActivationObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(obs)
+      appActivationObserver = nil
+      Logger.info("App 激活观察者已卸载（无吸附窗，切应用零唤醒）", module: "EdgeDock")
+    }
   }
 
   func uninstall() {
@@ -227,6 +255,12 @@ class EdgeDockCoordinator {
       NotificationCenter.default.removeObserver(observer)
       screenChangeObserver = nil
     }
+    if let observer = appActivationObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(observer)
+      appActivationObserver = nil
+    }
+    dragReleaseTimer?.invalidate()
+    dragReleaseTimer = nil
 
     // 移除 NSEvent Monitor
     if let monitor = eventMonitor {
@@ -494,19 +528,35 @@ class EdgeDockCoordinator {
     // 不等用户悬停才发现（2026-09-17 日志：x=0.0 反复出现，悬停才 re-hide）。
     verifyDockedSessionsHidden()
     switch event.type {
-    case .leftMouseDown:
-      handleMouseDown(cgLocation: cgLocation, modifiers: event.modifierFlags)
     case .leftMouseDragged:
-      handleMouseDragged(cgLocation: cgLocation)
-    case .leftMouseUp:
-      // Dock 应用图标点击优先：命中已吸附应用时，复用 MC 的呼出+锁定路径。
-      // 普通窗口拖拽 mouseUp 继续走原逻辑。
-      if !handleDockApplicationClick(cgLocation: cgLocation) {
-        handleMouseUp(cgLocation: cgLocation)
+      // 首个 dragged ≈ mouseDown（G2：不听 Down/Up，纯点击零唤醒）
+      if !isDragging {
+        handleMouseDown(cgLocation: cgLocation, modifiers: event.modifierFlags)
       }
+      handleMouseDragged(cgLocation: cgLocation)
+      scheduleDragReleaseInference()
     default:
       break
     }
+  }
+
+  /// 松手推断（G2）：0.2s 无 dragged = 视为释放 → 走原 handleMouseUp 逻辑。
+  /// 纯点击无 dragged → 本推断不会创建 → 零唤醒零工作。
+  private var dragReleaseTimer: Timer?
+
+  private func scheduleDragReleaseInference() {
+    dragReleaseTimer?.invalidate()
+    let timer = Timer(timeInterval: 0.2, repeats: false) { [weak self] _ in
+      guard let self else { return }
+      self.dragReleaseTimer = nil
+      guard self.isDragging else { return }
+      let cgLocation = CGWindowHelpers.flippedPointToCG(NSEvent.mouseLocation)
+      if !self.handleDockApplicationClick(cgLocation: cgLocation) {
+        self.handleMouseUp(cgLocation: cgLocation)
+      }
+    }
+    dragReleaseTimer = timer
+    RunLoop.main.add(timer, forMode: .common)
   }
 
   /// 处理 macOS Dock 应用图标点击。
