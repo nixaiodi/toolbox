@@ -93,7 +93,6 @@ class EdgeDockCoordinator {
   private var lastDockQueryTime: CFAbsoluteTime = 0
 
   // MARK: - Auto-Hide Timer (2s)
-  private var autoHideTimer: Timer?
 
   // MARK: - Mutual Exclusion
   private var isMCActive = false
@@ -235,7 +234,6 @@ class EdgeDockCoordinator {
   func uninstall() {
     assertOnMainThread()
     stopPolling()
-    stopAutoHideTimer()
     cancelPeekAnimation()
     dragIndicator.hide(animated: false)
 
@@ -310,7 +308,6 @@ class EdgeDockCoordinator {
   /// 合盖时：停止所有 Timer，移除 NSEvent Monitor
   func suspend() {
     stopPolling()
-    stopAutoHideTimer()
     cancelPeekAnimation()
     // 合盖瞬间若正在拖拽，isDragging/draggedWindow/preDockFrame 会残留到唤醒后
     // （2026-09-09 交互瑕疵）。这里一并复位，避免唤醒后按旧状态判定吸附。
@@ -352,7 +349,6 @@ class EdgeDockCoordinator {
       animator.cancelAnimation()
       restoreAnimators.removeValue(forKey: windowID)
     }
-    stopAutoHideTimer()
     dragIndicator.hide(animated: false)
 
     // 取消各窗口的隐藏 settle 重试链：异步回调若在恢复后触发，会把刚
@@ -1119,6 +1115,8 @@ class EdgeDockCoordinator {
   }
 
   private func resetDragState(hideIndicator: Bool = true) {
+    dragReleaseTimer?.invalidate()
+    dragReleaseTimer = nil
     isDragging = false; hasWindowMoved = false; draggedWindow = nil
     initialWindowPosition = nil; currentEdgeInfo = nil
     isDockReady = false; readyEdgeInfo = nil
@@ -1597,7 +1595,6 @@ class EdgeDockCoordinator {
     rebuildEventMonitor()
 
     // v2：吸附成功后直接刷新线条条（每窗独立彩线，无磨砂条）
-    Logger.info("performDock: calling updateOverlayForEdge(\(edge))", module: "EdgeDock")
     updateOverlayForEdge(edge)
 
     Logger.info("Window docked: \(identified.appName) (\(identified.windowID)) to \(edge)", module: "EdgeDock")
@@ -2207,9 +2204,6 @@ class EdgeDockCoordinator {
 
   // MARK: - Auto-Hide Timer (retired in v2 — line strip is the resting state)
 
-  private func startAutoHideTimer() {}
-  private func stopAutoHideTimer() { autoHideTimer?.invalidate(); autoHideTimer = nil }
-  private func collapseAllOverlays() {}
 
   // MARK: - Smooth Easing Animation
 

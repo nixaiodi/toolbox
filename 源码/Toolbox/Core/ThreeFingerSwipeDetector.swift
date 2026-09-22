@@ -1,7 +1,8 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
 // ThreeFingerSwipeDetector.swift
-// 三指上滑手势监听（CGEventTap + NSEventMaskGesture + NSEvent.allTouches）
+// 三指上滑手势监听（已停用——2026-09-22 MC 检测改走 811 突发纯事件信号；
+// 类保留作回滚点 tag rollback-energy-trackpad，无调用方）
 //
 // 为什么换这条路线（2026-09-18 探针实证）：私有 MultitouchSupport.framework 的触点回调
 // 在 macOS 27 上彻底失效（dlopen/dlsym 成功、设备注册成功、120s 窗口 0 回调）。
@@ -148,19 +149,6 @@ final class ThreeFingerSwipeDetector {
         self?.onSwipeUp?()
       }
       Logger.info("3-finger vertical swipe detected", module: "Swipe")
-    }
-  }
-}
-
-private extension NSTouch.Phase {
-  var readable: String {
-    switch self {
-    case .began: "began"
-    case .moved: "moved"
-    case .stationary: "stationary"
-    case .ended: "ended"
-    case .cancelled: "cancelled"
-    default: "touching"
     }
   }
 }

@@ -25,16 +25,10 @@ final class MousePresenceMonitor {
   var onWheelActivity: (() -> Void)?
 
   private var manager: IOHIDManager?
-  /// 临时诊断计数
-  nonisolated(unsafe) static var diagHIDCount = 0
-  nonisolated(unsafe) static var sharedForCallback: MousePresenceMonitor?
-
   private init() {}
 
   func start() {
     guard manager == nil else { return }
-    Self.sharedForCallback = self
-
     let m = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
     let matching: [String: Any] = [
       kIOHIDDeviceUsagePageKey as String: kHIDPage_GenericDesktop,

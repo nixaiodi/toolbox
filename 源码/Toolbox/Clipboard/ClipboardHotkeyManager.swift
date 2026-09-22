@@ -21,8 +21,6 @@ final class ClipboardHotkeyManager {
   private var eventHandler: EventHandlerRef?
   private var isInstalled = false
 
-  /// F-5 兜底层：挂到统一 EventTapManager（事件进 App 前截获，Carbon 被抢派发的界面保证呼出）
-  private weak var eventTapManager: EventTapManager?
 
   /// 当前注册的键值（用于 UI 展示）
   private(set) var currentKeyCode: Int = 9
@@ -105,21 +103,13 @@ final class ClipboardHotkeyManager {
       RemoveEventHandler(handler)
       eventHandler = nil
     }
-    if let manager = eventTapManager, manager.isRegistered(self) {
-      manager.unregister(self)
-    }
     isInstalled = false
   }
 
-  /// 历史 F-5 注入点：不再向 EventTap 注册（Carbon-only）。
-  func register(with manager: EventTapManager) {
-    eventTapManager = manager
-  }
 
   var installed: Bool { isInstalled }
 
-  /// F-5：Carbon 与 Tap 双路去重——Tap 正常吞掉事件时 Carbon 不会再收到，
-  /// 但个别竞态下两路都可能触发；0.15s 内第二次触发忽略，防止面板开合抖动。
+  /// 0.15s 去重：防面板开合抖动（历史 F-5 双路遗留的保护，保留无害）。
   /// ⚠ 计时必须用 CFAbsoluteTimeGetCurrent()：`CFAbsoluteTime` 是类型别名（=Double），
   /// `CFAbsoluteTime()` 是 Double() = 0.0——delta 恒 0 会把唯一一次触发全部拦掉（2026-09-15 实测踩坑）。
   private var lastFireTime: TimeInterval = 0
@@ -175,25 +165,5 @@ final class ClipboardHotkeyManager {
     if flags.contains(.shift) { carbon |= Int(shiftKey) }
     if flags.contains(.command) { carbon |= Int(cmdKey) }
     return carbon
-  }
-}
-
-// MARK: - 历史 F-5 EventHandler（2026-09-21 起不再注册到 EventTap）
-// 扩展保留类型兼容；Carbon-only 模型下 handleEvent 不会被调用。
-
-extension ClipboardHotkeyManager: EventHandler {
-  var eventMask: CGEventMask {
-    return CGEventMask(1 << CGEventType.keyDown.rawValue)
-  }
-
-  /// 历史值：改造后不应再注册到统一 tap，避免打字唤醒。
-  var needsDefaultTap: Bool { false }
-
-  func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> EventTapResult {
-    return .passthrough
-  }
-
-  func tapDisabled() {
-    Logger.warning("剪切板热键 tap 被系统禁用（Carbon-only 模型下应无全局 tap）", module: "Clipboard")
   }
 }

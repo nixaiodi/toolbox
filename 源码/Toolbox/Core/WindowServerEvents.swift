@@ -67,9 +67,6 @@ final class WindowServerEvents {
 
   private var started = false
   nonisolated(unsafe) static var sharedForCallback: WindowServerEvents?
-  /// 临时诊断计数（G2 点击归因）
-  nonisolated(unsafe) static var diagClickCount = 0
-  nonisolated(unsafe) static var diag811 = 0
 
   // MARK: - G2 薄处理：811 突发检测（回调线程，原子计数）
 
@@ -82,7 +79,7 @@ final class WindowServerEvents {
   /// 回调线程：811 计数；突发成立才进主线程。
   /// 突发确认 → **refreshWatchList 一次性订阅全部宿主窗口**（不是逐个累加——
   /// 逐个累加会漏掉突发前几个覆盖窗的 815，2026-09-22 真机复现红点失效）。
-  /// 阈值 5 个/150ms——MC 实证 8 连发；IME 候选窗约 3 连发（2026-09-22 真机
+  /// 阈值 5 个/100ms（滑窗）——MC 实证 8 连发；IME 候选窗约 3 连发（2026-09-22 真机
   /// 打字功耗归因：3 阈值被 IME 误触发 → 全量枚举+扫描）。突发时 refreshWatchList
   /// 全量订阅宿主窗口，红点不依赖逐个累加。
   fileprivate func noteCreatedOnCallbackThread(wid: UInt32?) {
@@ -107,7 +104,7 @@ final class WindowServerEvents {
     }
   }
 
-  /// MC 覆盖窗突发创建（≥3/150ms）——主队列回调
+  /// MC 覆盖窗突发创建（滑窗 5 个/100ms）——主队列回调
   var onMCOverlayBurstLikely: (() -> Void)?
 
   fileprivate func isWatched(_ wid: UInt32) -> Bool {
@@ -200,10 +197,6 @@ final class WindowServerEvents {
       // - 815/816 仅当窗口在 watch list 才进主线程（普通窗切换层级零处理）。
       switch e {
       case .windowCreated:
-        WindowServerEvents.diag811 += 1
-        if WindowServerEvents.diag811 % 20 == 1 {
-          Logger.info("G3诊断: 811 累计 \(WindowServerEvents.diag811)", module: "MCDetect")
-        }
         shared.noteCreatedOnCallbackThread(wid: wid)
         return
       case .windowOrderedIn, .windowOrderedOut:
@@ -285,7 +278,7 @@ final class WindowServerEvents {
         // level 查询用主连接（CGS_CONNECTION）——回调 cid 是窗口所属进程连接
         let levelResult = MCWindowSignal.shared.mcLayerWindowLevel(cid: CGS_CONNECTION, wid: wid)
         if levelResult == true {
-          Logger.info("MC 覆盖窗命中（event=\(e.rawValue) wid=\(wid)）→ MC 信号", module: "MCDetect")
+          Logger.debug("MC 覆盖窗命中（event=\(e.rawValue) wid=\(wid)）→ MC 信号", module: "MCDetect")
           onMCOverlayWindowSignal?()
           return
         }
@@ -342,12 +335,6 @@ final class WindowServerEvents {
     }
     watchListRefreshWork = work
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
-  }
-  private var wmPID: pid_t {
-    NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.WindowManager").first?.processIdentifier ?? 0
-  }
-  private var dockPID: pid_t {
-    NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier ?? 0
   }
 
   /// 按 watch list 全集 opt-in（REPLACE 语义：只传增量会静默其余窗口，alt-tab 实测）

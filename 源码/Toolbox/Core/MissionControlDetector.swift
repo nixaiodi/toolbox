@@ -297,8 +297,6 @@ class MissionControlDetector: NSObject, ObservableObject {
     axObserver = nil
     dockElement = nil
     axObserverInstalled = false
-    if DockAXInspector.usesWindowManager {
-    }
   }
 
   /// 移除 Dock 重启监听器
@@ -359,10 +357,6 @@ class MissionControlDetector: NSObject, ObservableObject {
       }
     }
   }
-
-  // MARK: - 回退轮询（AXObserver 不可用时）
-
-
 
   // MARK: - 睡眠/唤醒
 

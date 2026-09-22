@@ -28,10 +28,6 @@ final class MCWindowSignal {
   ) -> CGError
   private var getWindowLevel: SLSGetWindowLevelFn?
 
-  private typealias CGSCopyWindowPropertyFn = @convention(c) (
-    CGSConnectionID, UInt32, CFString, UnsafeMutablePointer<CFTypeRef?>
-  ) -> CGError
-  private var copyWindowProperty: CGSCopyWindowPropertyFn?
 
   private init() {}
 
@@ -51,11 +47,6 @@ final class MCWindowSignal {
       return
     }
     getWindowLevel = unsafeBitCast(sym, to: SLSGetWindowLevelFn.self)
-    var sym2 = dlsym(handle, "CGSCopyWindowProperty")
-    if sym2 == nil { sym2 = dlsym(handle, "SLSCopyWindowProperty") }
-    if let sym2 {
-      copyWindowProperty = unsafeBitCast(sym2, to: CGSCopyWindowPropertyFn.self)
-    }
     isAvailable = true
     Logger.info("MCWindowSignal: SLS/CGSGetWindowLevel 可用 → 单窗口级 MC 信号已启用", module: "MCDetect")
   }
@@ -69,12 +60,4 @@ final class MCWindowSignal {
     return (16...19).contains(level)
   }
 
-  /// 单窗口 owner pid。失败返回 nil。
-  func ownerPID(cid: CGSConnectionID, wid: UInt32) -> pid_t? {
-    guard isAvailable, let fn = copyWindowProperty else { return nil }
-    var value: CFTypeRef?
-    let status = fn(cid, wid, kCGWindowOwnerPID as CFString, &value)
-    guard status == .success, let num = value as? NSNumber else { return nil }
-    return num.int32Value
-  }
 }

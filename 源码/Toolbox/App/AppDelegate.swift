@@ -1,12 +1,7 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
 // AppDelegate.swift
-// 工具箱 v3.0 应用代理（组合根）
-//
-// v3.0 变化：
-// - 移除 onIdleCheck / cacheAllWindowsBounds（不再需要 bounds 缓存）
-// - 新增 MC 激活时设置 tracker.isMCActive = true
-// - MC 退出时设置 tracker.isMCActive = false
+// 工具箱应用代理（组合根）
 
 import SwiftUI
 import Combine
@@ -21,7 +16,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   // MARK: - Core Engine
 
   private var missionControlDetector: MissionControlDetector?
-  private var threeFingerSwipeDetector: ThreeFingerSwipeDetector?
   private var windowHoverTracker: WindowHoverTracker?
   private var keyboardInterceptor: KeyboardInterceptor?
   private var highlightManager: HighlightOverlayManager?
@@ -63,7 +57,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   private var coreEngineInitialized = false
   private var hoverWindowCancellable: AnyCancellable?
   /// 应用激活监听：Dock 图标 / MC / ⌘Tab 激活吸附应用时自动呼出+锁定（v2 兜底路径）
-  private var appActivationCancellable: AnyCancellable?
   private var isSleeping = false
 
   // Signal handling for graceful shutdown (kill command)
@@ -476,13 +469,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     scrollWheelFlipper?.uninstall()
     highlightManager?.endSession()   // P-7：会话期 tap 一并注销（eventTapManager.uninstall 也会整体拆，双保险）
     missionControlDetector?.stopDetection()
-    threeFingerSwipeDetector?.stop()
     windowHoverTracker?.stopTracking()
     eventTapManager?.uninstall()
     eventTapManager = nil
     hoverWindowCancellable?.cancel()
-    appActivationCancellable?.cancel()
-    appActivationCancellable = nil
     hoverWindowCancellable = nil
 
     Logger.info("Core engine torn down", module: "AppDelegate")

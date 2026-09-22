@@ -129,29 +129,7 @@ final class ClipboardMonitor {
     fallbackPollingTimer = nil
   }
 
-  /// swizzle 恢复可用（重探测成功）→ 停掉降级轮询回到主路径
-  func deactivateFallbackPollingIfHealthy(bridgeHealthy: Bool) {
-    if bridgeHealthy {
-      disableFallbackPolling()
-    }
-  }
 
-  // MARK: - ⌘C/⌘X 快路径（CopyKeyWatcher 回调，事件驱动唯一入口）
-
-  /// ⌘C/⌘X 按键后短窗口内一次性检查（无重复轮询，命中即停）
-  func captureAfterCopy() {
-    guard isRunning else { return }
-    captureGeneration += 1
-    let generation = captureGeneration
-    for delay in Self.captureDelays {
-      DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-        guard let self, self.isRunning, self.captureGeneration == generation else { return }
-        self.captureOnce(source: "⌘C快路径")
-      }
-    }
-    // 立即先查一次（部分应用按键瞬间已写入）
-    captureOnce(source: "⌘C快路径")
-  }
 
   /// 单次检查：changeCount 变化才触碰剪贴板内容（O(1) 快路径）。
   /// force=true（推送补拍）：跳过 count 判断——daemon 先推后写的竞态下 count
@@ -162,7 +140,7 @@ final class ClipboardMonitor {
       guard count != lastChangeCount else { return }
     }
     lastChangeCount = count
-    Logger.info("剪切板捕获触发（\(source)，changeCount=\(count)）", module: "Clipboard")
+    Logger.debug("剪切板捕获触发（\(source)，changeCount=\(count)）", module: "Clipboard")
     captureCurrentPasteboard()
     // 保留期清理搭捕获节拍车（无独立定时器）
     store.enforceRetention(
@@ -325,79 +303,5 @@ final class ClipboardMonitor {
     guard !text.contains("\n"), !text.contains(" "), text.count <= 2048 else { return false }
     guard let url = URL(string: text), let scheme = url.scheme?.lowercased() else { return false }
     return scheme == "http" || scheme == "https"
-  }
-}
-
-/// ⌘C/⌘X 按键监听（事件驱动捕获触发）：键盘复制立即触发一次剪切板检查。
-/// listen-only：只看 ⌘C/⌘X 不消费任何事件。
-/// ⚠ 由 CopyKeyCmdGate 门控：仅 ⌘ 按下期间注册——打字母/数字/拼音零唤醒
-/// （2026-09-21 能耗改造，用户裁定打字 0 功耗优先）。
-final class CopyKeyWatcher: EventHandler {
-
-  var eventMask: CGEventMask { 1 << CGEventType.keyDown.rawValue }
-  var needsDefaultTap: Bool { false }   // listen-only：只看按键不消费
-  /// 命中 ⌘C/⌘X（主队列回调）
-  var onPossibleCopy: (() -> Void)?
-
-  func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> EventTapResult {
-    guard type == .keyDown,
-          event.flags.contains(.maskCommand),
-          event.getIntegerValueField(.keyboardEventKeycode) == 8
-              || event.getIntegerValueField(.keyboardEventKeycode) == 7 else {   // C / X
-      return .passthrough
-    }
-    DispatchQueue.main.async { [weak self] in self?.onPossibleCopy?() }
-    return .passthrough
-  }
-
-  func tapDisabled() {}
-}
-
-/// ⌘ 门控（2026-09-21 能耗改造）：常驻只听 flagsChanged，
-/// ⌘ 按下 → 注册 CopyKeyWatcher（keyDown）；⌘ 松开 → 摘除。
-/// 效果：打字母/数字/拼音零唤醒（仅修饰键按下/松开各一次轻量唤醒）。
-/// 可靠性：系统事件顺序保证 flagsChanged（⌘ down）先于 keyDown（C），
-/// ⌘C 按键到达时 keyDown 监听已就位。⌘ 未松开期间按其它键属 ⌘ 组合操作，合理付费。
-final class CopyKeyCmdGate: EventHandler {
-
-  var eventMask: CGEventMask { 1 << CGEventType.flagsChanged.rawValue }
-  var needsDefaultTap: Bool { false }   // listen-only：只看修饰键
-  /// ⌘ 门控的 keyDown 监听（由本类注册/摘除）
-  let keyWatcher = CopyKeyWatcher()
-  private weak var tapManager: EventTapManager?
-  private var isCommandDown = false
-
-  func register(with manager: EventTapManager) {
-    tapManager = manager
-    manager.register(self)
-    // 启动时 ⌘ 可能已被按住（极端态）：读一次当前修饰键状态兜底
-    let flags = CGEventSource.flagsState(.combinedSessionState)
-    if flags.contains(.maskCommand) {
-      isCommandDown = true
-      manager.register(keyWatcher)
-    }
-  }
-
-  func unregister() {
-    tapManager?.unregister(keyWatcher)
-    tapManager?.unregister(self)
-    isCommandDown = false
-  }
-
-  func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> EventTapResult {
-    guard type == .flagsChanged else { return .passthrough }
-    let cmdDown = event.flags.contains(.maskCommand)
-    guard cmdDown != isCommandDown else { return .passthrough }
-    isCommandDown = cmdDown
-    if cmdDown {
-      tapManager?.register(keyWatcher)
-    } else {
-      tapManager?.unregister(keyWatcher)
-    }
-    return .passthrough
-  }
-
-  func tapDisabled() {
-    // EventTapManager 统一重新使能 tap；门控状态由下一次 flagsChanged 自愈
   }
 }
