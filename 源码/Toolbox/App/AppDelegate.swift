@@ -384,7 +384,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // 点击预测性抑制的自愈（2026-09-20）：点击后 1.0s 探测发现 MC 仍在
     // （点击未真正退出 MC，如点空白区）→ 清除抑制，红点恢复正常点亮
     detector.onDismissProbeStillActive = { [weak self] in
-      self?.highlightManager?.clearDismissSuppression()
+      // DOT-1：解除抑制后立刻按当前悬停补画（否则同一窗上 hover 不变会一直无点）
+      self?.highlightManager?.clearDismissSuppression(restoreHighlight: true)
     }
 
     hoverWindowCancellable = tracker.$currentHoverWindow

@@ -64,9 +64,14 @@ class HighlightOverlayManager: EventHandler {
     dismissSuppressUntil = CFAbsoluteTimeGetCurrent() + dismissSuppressTTL
   }
 
-  /// 清除抑制（失活确认 / 重开 MC / 探测发现 MC 仍在）
-  func clearDismissSuppression() {
+  /// 清除抑制（失活确认 / 重开 MC / 探测发现 MC 仍在）。
+  /// restoreHighlight=true 时若鼠标仍悬停在窗口上则立刻补画（DOT-1：认出后必画——
+  /// 抑制期内 hover 已更新但 sink 被挡，解除后若不主动补画会一直无点）。
+  func clearDismissSuppression(restoreHighlight: Bool = false) {
     dismissSuppressUntil = 0
+    if restoreHighlight, let hover = hoverTracker?.getThreadSafeHoverWindow() {
+      showHighlight(on: hover.bounds)
+    }
   }
 
   // MARK: - Public Methods
@@ -83,15 +88,18 @@ class HighlightOverlayManager: EventHandler {
   /// 失活确认 = 预测性抑制的权威解除信号（点击路径的 TTL 只是兜底）。
   func endSession() {
     clearDismissSuppression()
+    pendingHoverWork?.cancel()
+    pendingHoverWork = nil
     hideHighlightNow()
     disableBadgeEventTap()
   }
 
-  /// 在指定 bounds 上显示红点（零动画，直接跳变）
+  /// 在指定 bounds 上显示红点（零动画，直接跳变）。
+  /// DOT-1「认出后必画」：同 bounds 且已可见才短路；一旦不可见（抑制解除/曾被 hide/
+  /// 空间切换）必须重新 orderFront + 重绘，不能只比 bounds。
   func showHighlight(on bounds: CGRect) {
     pendingHideWork?.cancel()
     pendingHideWork = nil
-    guard bounds != currentHoverBounds else { return }
     // 红点基石策略（2026-09-22）：**不管什么窗口都显示红点**——
     // 移除 14px 最小尺寸守卫（小窗/辅助窗也必须有点）。AX 动画期的中间态
     // 小 frame 也直接画（点会相对偏大一瞬，优于丢失）。
@@ -106,10 +114,18 @@ class HighlightOverlayManager: EventHandler {
 
     // CG → AppKit 坐标，overlay 与缩略图等大（红点画在内部，无需外扩）
     let frame = CGWindowHelpers.cgRectToFlipped(bounds)
-
+    let frameChanged = overlay.frame != frame
     let wasVisible = overlay.isVisible
-    overlay.setFrame(frame, display: true)
-    if !wasVisible {
+
+    // 已可见且 frame 未变：无需任何窗口操作（高频 mouseMoved 路径）
+    if wasVisible && !frameChanged {
+      return
+    }
+    if frameChanged {
+      overlay.setFrame(frame, display: true)
+    }
+    // DOT-1：不可见时必须拉回；可见但 frame 变了也要保证在最前（被同级窗压住时自愈）
+    if !wasVisible || frameChanged {
       overlay.orderFrontRegardless()
     }
     // P-7：强制整体重绘，确保红点画在新 frame 的正确位置（消灭跳变期裁剪伪影）
@@ -183,14 +199,31 @@ class HighlightOverlayManager: EventHandler {
   /// P-7：mouseMoved 节流阈值（30ms ≈ 33Hz 上限；AX 缩略图缓存 200ms，多为缓存命中）
   private var lastHoverUpdateTime: CFAbsoluteTime = 0
   private let hoverUpdateMinInterval: CFTimeInterval = 0.03
+  /// DOT-1：节流 trailing 补采样——leading-only 会丢「甩到目标窗后停住」的最后一拍
+  private var pendingHoverWork: DispatchWorkItem?
 
   func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> EventTapResult {
     if type == .mouseMoved {
       // P-7：事件直驱悬停更新——移到 A 即显 A、移到 B 即显 B，无 100ms 轮询跟随
       let now = CFAbsoluteTimeGetCurrent()   // 坑#9：计时一律 CFAbsoluteTimeGetCurrent
-      if now - lastHoverUpdateTime >= hoverUpdateMinInterval {
+      let elapsed = now - lastHoverUpdateTime
+      if elapsed >= hoverUpdateMinInterval {
         lastHoverUpdateTime = now
+        pendingHoverWork?.cancel()
+        pendingHoverWork = nil
         hoverTracker?.updateHoverNow()
+      } else {
+        // DOT-1 trailing：30ms 内的尾帧不再直接丢弃，延迟到窗口末补采样一次
+        let delay = hoverUpdateMinInterval - elapsed
+        pendingHoverWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+          guard let self else { return }
+          self.pendingHoverWork = nil
+          self.lastHoverUpdateTime = CFAbsoluteTimeGetCurrent()
+          self.hoverTracker?.updateHoverNow()
+        }
+        pendingHoverWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
       }
       if event.flags.contains(.maskCommand) {
         DispatchQueue.main.async { self.hideHighlightNow() }

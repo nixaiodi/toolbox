@@ -196,28 +196,39 @@ class DockAXInspector {
   }
 
   /// 立即重遍历一次并播种快照（AX 遍历在后台队列执行）
-  func refreshSnapshotNow() {
+  /// onSeeded：在主线程回调一次（DOT-1：miss-heal 闭环，调用方补 hover）
+  func refreshSnapshotNow(onSeeded: (() -> Void)? = nil) {
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       guard let self else { return }
       let stamp = Date().timeIntervalSince1970   // 遍历开始时间（早于主线程新遍历时丢弃）
       let thumbs = self.fetchThumbnails()
       self.seedIfNewer(thumbs, stamp: stamp)
+      if let onSeeded {
+        DispatchQueue.main.async { onSeeded() }
+      }
     }
   }
 
-  /// 延迟重遍历（合并去抖 + 最小间隔 1s：悬停未命中的连续触发不会饿死重遍历；
-  /// force=true 跳过节流，用于激活时的确定性双遍历。默认 0.6s 覆盖关闭后的重排动画）
+  /// 延迟重遍历（合并去抖 + 最小间隔 1s）。DOT-1：间隔不足时不再整单丢弃，
+  /// 而是推迟到满足最小间隔——「本该有红点却没有」的自愈不会被 1s 门闩饿死。
+  /// force=true 跳过节流，用于激活时的确定性双遍历。默认 0.6s 覆盖关闭后的重排动画
   private var refreshWorkItem: DispatchWorkItem?
   nonisolated(unsafe) private static var lastRefreshAt: TimeInterval = 0
-  func scheduleSnapshotRefresh(delay: TimeInterval = 0.6, force: Bool = false) {
-    if !force, Date().timeIntervalSince1970 - Self.lastRefreshAt < 1.0 { return }
+  func scheduleSnapshotRefresh(delay: TimeInterval = 0.6, force: Bool = false, onSeeded: (() -> Void)? = nil) {
+    var effectiveDelay = delay
+    if !force {
+      let minGapRemaining = 1.0 - (Date().timeIntervalSince1970 - Self.lastRefreshAt)
+      if minGapRemaining > 0 {
+        effectiveDelay = max(delay, minGapRemaining)
+      }
+    }
     refreshWorkItem?.cancel()
     let work = DispatchWorkItem { [weak self] in
       Self.lastRefreshAt = Date().timeIntervalSince1970
-      self?.refreshSnapshotNow()
+      self?.refreshSnapshotNow(onSeeded: onSeeded)
     }
     refreshWorkItem = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    DispatchQueue.main.asyncAfter(deadline: .now() + effectiveDelay, execute: work)
   }
 
 

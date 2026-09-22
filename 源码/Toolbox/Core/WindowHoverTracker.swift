@@ -153,9 +153,12 @@ class WindowHoverTracker: NSObject, ObservableObject {
   }
 
   /// 悬停未命中时的自愈重遍历（2026-09-18：MC 打开动画会持续数秒，慢速弹出的
-  /// 缩略图只有重遍历才能进快照；节流 1s，代价只发生在"本该有红点却没有"的时刻）
+  /// 缩略图只有重遍历才能进快照；DOT-1 补闭环：重遍历落地后立刻再 hover 一次，
+  /// 否则扫到了新缩略图也不会自动亮点）
   func scheduleMissHeal() {
-    dockInspector.scheduleSnapshotRefresh(delay: 0.3)
+    dockInspector.scheduleSnapshotRefresh(delay: 0.3) { [weak self] in
+      self?.updateHoverNow()
+    }
   }
 
   func stopTracking() {
@@ -233,6 +236,12 @@ class WindowHoverTracker: NSObject, ObservableObject {
     }
 
     if changed {
+      lock.lock()
+      currentHoverWindow = newWindow
+      lock.unlock()
+    } else if newWindow != nil {
+      // DOT-1「认出后必画」：同一窗重复命中也重发——
+      // 显示层可能在抑制窗/失败 hide 后处于「值同但点未画」状态，静默不更新会一直无点
       lock.lock()
       currentHoverWindow = newWindow
       lock.unlock()

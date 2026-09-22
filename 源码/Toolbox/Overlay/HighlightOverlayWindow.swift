@@ -44,7 +44,9 @@ class HighlightOverlayWindow: NSWindow {
     // 红点命中由 HighlightOverlayManager.processCloseDotClick 在
     // CGEventTap 层处理（先于窗口分发，不依赖本窗收事件）。
     ignoresMouseEvents = true
-    collectionBehavior = [.fullScreenAuxiliary, .stationary]
+    // DOT-1：补 canJoinAllSpaces——与全项目其他 overlay 对齐；缺它时多 Space / MC 总览下
+    // 覆盖窗可能不在当前 Space 上（识别成功但红点看不见）
+    collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
     sharingType = .readOnly
     isMovableByWindowBackground = false
     titleVisibility = .hidden
