@@ -114,6 +114,7 @@ class DockAXInspector {
   /// 同时挂起空缓存兜底 fetch 并取消在途延迟重遍历（2026-09-20 修复红点残留：
   /// 退出动画期的脏缓存曾被重新播种，撑住内容区域守卫导致红点永不隐藏）
   func clearMCSnapshot() {
+    settleToken &+= 1   // 打断补扫到稳定
     cancelScheduledRefresh()
     lock.lock()
     fetchSuspended = true
@@ -121,6 +122,63 @@ class DockAXInspector {
     lastCacheTime = .distantPast
     lock.unlock()
     Logger.debug("MC layout cache cleared", module: "DockAX")
+  }
+
+  // MARK: - 打开后补扫到稳定（DOT-1-补2，2026-09-22 用户裁定）
+
+  /// 用户实测：开场只扫 0/0.5/1.5s 三次时列表不完整；移到顶部桌面条触发布局变化
+  /// 补扫一次后红点从此稳定。故打开后**补扫到列表不再变化**为止，稳定或超时即停。
+  /// 仅 MC 刚打开约 3s 内付费；稳定后与空闲期零扫描（R1）。
+  private var settleToken: UInt64 = 0
+
+  /// 开始补扫。interval=两次补扫间隔；window=最长持续时间。
+  func startSnapshotSettle(interval: TimeInterval = 0.4, window: TimeInterval = 3.2) {
+    settleToken &+= 1
+    let token = settleToken
+    scheduleSettleStep(token: token, remaining: window, interval: interval, lastSig: nil, stableCount: 0)
+  }
+
+  private func scheduleSettleStep(token: UInt64, remaining: TimeInterval, interval: TimeInterval, lastSig: String?, stableCount: Int) {
+    guard remaining > 0 else {
+      Logger.info("MC snapshot settle window ended", module: "DockAX")
+      return
+    }
+    // 走 force 多槽：不与 miss-heal/布局变化的重扫互相取消
+    scheduleSnapshotRefresh(delay: interval, force: true) { [weak self] in
+      guard let self, token == self.settleToken else { return }
+      let sig = self.snapshotSignature()
+      var stable = stableCount
+      if let lastSig, sig == lastSig {
+        stable += 1
+      } else {
+        stable = 0
+      }
+      // 连续 2 次签名一致 = 列表不再变化
+      if stable >= 2 {
+        Logger.info("MC snapshot settled (\(sig))", module: "DockAX")
+        return
+      }
+      self.scheduleSettleStep(
+        token: token,
+        remaining: remaining - interval,
+        interval: interval,
+        lastSig: sig,
+        stableCount: stable
+      )
+    }
+  }
+
+  /// 快照签名：条目数 + 排序后的标题/几何。两次一致即视为稳定。
+  private func snapshotSignature() -> String {
+    lock.lock()
+    let thumbs = cachedThumbnails
+    lock.unlock()
+    let parts = thumbs
+      .map { t in
+        "\(t.displayTitle)|\(Int(t.axFrame.minX)),\(Int(t.axFrame.minY)),\(Int(t.axFrame.width)),\(Int(t.axFrame.height))"
+      }
+      .sorted()
+    return "\(thumbs.count):" + parts.joined(separator: ";")
   }
 
   /// 取消在途的延迟快照重遍历（MC 退出时调用）。含 force 多槽（DOT-1-补）。

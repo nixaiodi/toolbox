@@ -557,10 +557,10 @@ class MissionControlDetector: NSObject, ObservableObject {
         if currentState {
           Logger.info("Mission Control activated", module: "MCDetect")
           self.dockInspector.setMCSnapshot(result.thumbnails)
-          // 双遍历（2026-09-18 用户裁定）：0.5s 后再遍历一次，确保缩略图
-          // 全部就位（外接屏/慢速弹出的缩略图），主屏外接屏都覆盖
-          self.dockInspector.scheduleSnapshotRefresh(delay: 0.5, force: true)
-          self.dockInspector.scheduleSnapshotRefresh(delay: 1.5, force: true)
+          // DOT-1-补2（2026-09-22 用户裁定）：开场死板双遍历（0.5/1.5s）扫不全——
+          // 改为「补扫到列表不再变化」（约 3s 内，稳定即停）。用户实测：布局一变
+          // 补扫一次后红点从此稳定，故把该动作自动化。
+          self.dockInspector.startSnapshotSettle()
           self.onMissionControlActivated?()
         } else {
           Logger.info("Mission Control deactivated", module: "MCDetect")
