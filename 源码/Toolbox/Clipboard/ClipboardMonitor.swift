@@ -329,8 +329,9 @@ final class ClipboardMonitor {
 }
 
 /// ⌘C/⌘X 按键监听（事件驱动捕获触发）：键盘复制立即触发一次剪切板检查。
-/// 挂在统一 EventTap 上（键盘 keyDown 已在掩码内，不新增 tap、不新增唤醒源）；
-/// 只看 ⌘C/⌘X 不消费任何事件；右键菜单/菜单栏复制由慢速兜底轮询覆盖。
+/// listen-only：只看 ⌘C/⌘X 不消费任何事件。
+/// ⚠ 由 CopyKeyCmdGate 门控：仅 ⌘ 按下期间注册——打字母/数字/拼音零唤醒
+/// （2026-09-21 能耗改造，用户裁定打字 0 功耗优先）。
 final class CopyKeyWatcher: EventHandler {
 
   var eventMask: CGEventMask { 1 << CGEventType.keyDown.rawValue }
@@ -350,4 +351,53 @@ final class CopyKeyWatcher: EventHandler {
   }
 
   func tapDisabled() {}
+}
+
+/// ⌘ 门控（2026-09-21 能耗改造）：常驻只听 flagsChanged，
+/// ⌘ 按下 → 注册 CopyKeyWatcher（keyDown）；⌘ 松开 → 摘除。
+/// 效果：打字母/数字/拼音零唤醒（仅修饰键按下/松开各一次轻量唤醒）。
+/// 可靠性：系统事件顺序保证 flagsChanged（⌘ down）先于 keyDown（C），
+/// ⌘C 按键到达时 keyDown 监听已就位。⌘ 未松开期间按其它键属 ⌘ 组合操作，合理付费。
+final class CopyKeyCmdGate: EventHandler {
+
+  var eventMask: CGEventMask { 1 << CGEventType.flagsChanged.rawValue }
+  var needsDefaultTap: Bool { false }   // listen-only：只看修饰键
+  /// ⌘ 门控的 keyDown 监听（由本类注册/摘除）
+  let keyWatcher = CopyKeyWatcher()
+  private weak var tapManager: EventTapManager?
+  private var isCommandDown = false
+
+  func register(with manager: EventTapManager) {
+    tapManager = manager
+    manager.register(self)
+    // 启动时 ⌘ 可能已被按住（极端态）：读一次当前修饰键状态兜底
+    let flags = CGEventSource.flagsState(.combinedSessionState)
+    if flags.contains(.maskCommand) {
+      isCommandDown = true
+      manager.register(keyWatcher)
+    }
+  }
+
+  func unregister() {
+    tapManager?.unregister(keyWatcher)
+    tapManager?.unregister(self)
+    isCommandDown = false
+  }
+
+  func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> EventTapResult {
+    guard type == .flagsChanged else { return .passthrough }
+    let cmdDown = event.flags.contains(.maskCommand)
+    guard cmdDown != isCommandDown else { return .passthrough }
+    isCommandDown = cmdDown
+    if cmdDown {
+      tapManager?.register(keyWatcher)
+    } else {
+      tapManager?.unregister(keyWatcher)
+    }
+    return .passthrough
+  }
+
+  func tapDisabled() {
+    // EventTapManager 统一重新使能 tap；门控状态由下一次 flagsChanged 自愈
+  }
 }

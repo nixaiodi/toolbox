@@ -186,9 +186,10 @@ class MissionControlDetector: NSObject, ObservableObject {
   }
 
   /// 三指上滑 / F3 / ⌃↑ 直连（事件回调）：打开 MC 的主路径——
-  /// 触发即立即探测（SkyLight 窗口事件同路），空闲期零唤醒。
+  /// 触发即 arm 突发扫描窗 + 立即探测一次；空闲期零唤醒零扫描。
   func armBurstFromKey() {
     guard !isSleeping else { return }
+    armBurstScan()
     // 已激活时不再拦截：手势/Esc/点击可能关闭 MC——探测一次即事件驱动关闭检测
     //（layer 消失 → deactivateMissionControl；layer 还在 → 零副作用）
     if DockAXInspector.usesWindowManager {
@@ -234,6 +235,40 @@ class MissionControlDetector: NSObject, ObservableObject {
     if isMissionControlActive {
       dockInspector.scheduleSnapshotRefresh(delay: 0.6)
     }
+  }
+
+  /// 突发扫描窗（2026-09-21 体验修正）：开 MC 信号（F3/⌃↑/三指/切空间）到达后
+  /// 2s 内以 0.15s 密集扫描（信号后的即时探测往往太早——MC 动画尚未出层，
+  /// 旧实现在这里被节流拖慢了开 MC）；窗口过后若未检测到 MC 则完全停止扫描。
+  /// 非激活且无突发 = 0 扫描（打字零功耗）。
+  private var burstScanUntil: TimeInterval = 0
+
+  /// arm 突发扫描（2026-09-22）：信号后定时补扫（0.15–1.8s 六次）——
+  /// 不依赖事件流的跟进，覆盖 MC 动画出层全程。
+  private func armBurstScan() {
+    burstScanUntil = CFAbsoluteTimeGetCurrent() + 2.0
+    burstProbeGeneration += 1
+    let gen = burstProbeGeneration
+    for delay in [0.15, 0.3, 0.5, 0.8, 1.2, 1.8] {
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+        guard let self, !self.isSleeping, self.burstProbeGeneration == gen else { return }
+        if DockAXInspector.usesWindowManager {
+          self.windowManagerPollTick()
+        }
+      }
+    }
+  }
+
+  private var burstProbeGeneration = 0
+
+  /// 动态节流（2026-09-21 打字功耗归因 + 体验修正）：
+  /// - MC 激活期：0.15s（红点跟手、退出即时）
+  /// - 突发窗（信号后 2s）：0.15s（MC 秒开）
+  /// - 其余空闲：不扫描（打字 0 功耗；IME 候选窗等窗口事件直接忽略）
+  var surfacesThrottleInterval: TimeInterval {
+    if isMissionControlActive { return 0.15 }
+    if CFAbsoluteTimeGetCurrent() < burstScanUntil { return 0.15 }
+    return 3600
   }
 
   /// 监听 MC 宿主进程重启（crash / killall），自动重新安装检测
@@ -373,10 +408,11 @@ class MissionControlDetector: NSObject, ObservableObject {
       deactivateMissionControl()
       return
     }
-    // 打开 MC / 切空间：立即 arm 1s burst，并立刻做一次廉价 layer 探测——
-    // 不必等下一轮动态间隔。若 layer 已出现则当场激活（pending 快路径）。
+    // 打开 MC / 切空间：arm 突发扫描窗（0.15s 密集 2s）+ 立即一次廉价 layer 探测——
+    // 若 layer 已出现则当场激活（pending 快路径）。
     if DockAXInspector.usesWindowManager {
       Logger.debug("Space changed while idle — arming burst + immediate probe", module: "MCDetect")
+      armBurstScan()
       windowManagerPollTick()
     }
   }
@@ -451,8 +487,17 @@ class MissionControlDetector: NSObject, ObservableObject {
       WindowServerEvents.shared.onSurfacesChanged = { [weak self] in
         self?.surfacesChangedFromWindowServer()
       }
+      // 空间切换前沿：arm 突发 + 立即探测
       WindowServerEvents.shared.onSpaceTransitionLeadingEdge = { [weak self] in
-        self?.surfacesChangedFromWindowServer()
+        self?.armBurstFromKey()
+      }
+      // MC 覆盖窗信号（811/815 单窗口级命中，事件雷达实证的完整闭环）：
+      // WM 覆盖窗创建/升层 → level 16–19 命中 → 立即完整检测（MC 秒开 + 红点）
+      WindowServerEvents.shared.onMCOverlayWindowSignal = { [weak self] in
+        self?.armBurstFromKey()
+      }
+      WindowServerEvents.shared.surfacesIntervalProvider = { [weak self] in
+        self?.surfacesThrottleInterval ?? 3600
       }
       WindowServerEvents.shared.observe()
       WindowServerEvents.shared.optInAtLeastOneWindow()

@@ -23,17 +23,17 @@ final class ClipboardCoordinator {
   /// ⌘C/⌘X 快路径恢复（2026-09-21 CLIP-1 决策）：推送桥在本机 macOS 上深度不稳定
   /// （同会话图片能入库、文本不能），⌘C 键盘路径是唯一可靠触发源，listen-only。
   func register(with manager: EventTapManager) {
-    copyKeyWatcher.onPossibleCopy = { [weak self] in self?.monitor.captureAfterCopy() }
-    manager.register(copyKeyWatcher)
+    copyKeyGate.register(with: manager)
     tapManager = manager
   }
 
   private weak var tapManager: EventTapManager?
-  /// ⌘C/⌘X 快路径：键盘复制立即触发捕获（listen-only，唯一可靠触发）
-  private lazy var copyKeyWatcher: CopyKeyWatcher = {
-    let watcher = CopyKeyWatcher()
-    watcher.onPossibleCopy = { [weak self] in self?.monitor.captureAfterCopy() }
-    return watcher
+  /// ⌘C/⌘X 快路径：⌘ 门控（2026-09-21 能耗改造）——常驻只听 flagsChanged，
+  /// ⌘ 按下才监听 keyDown。打字母/数字/拼音零唤醒。
+  private lazy var copyKeyGate: CopyKeyCmdGate = {
+    let gate = CopyKeyCmdGate()
+    gate.keyWatcher.onPossibleCopy = { [weak self] in self?.monitor.captureAfterCopy() }
+    return gate
   }()
 
   /// F-12：pboard invalidation 推送桥（私有 swizzle 见 PasteboardEventBridge；
@@ -64,9 +64,8 @@ final class ClipboardCoordinator {
     // F4-3：统一由数据根目录派生剪切板目录（默认根 = ~/Library/Application Support/Toolbox）
     store.open(at: ToolboxStorage.clipboardDirectory)
     applyHotkey()
-    // ⌘C/⌘X 快路径：stop() 会摘掉，start() 必须重注册（BUG-2b 教训）。
-    // EventTapManager.register 按 === 身份去重，重复注册幂等。
-    tapManager?.register(copyKeyWatcher)
+    // ⌘ 门控 ⌘C/⌘X 快路径：stop() 会摘掉，start() 必须重注册（BUG-2b 教训）。
+    tapManager?.register(copyKeyGate)
     // ⚠ 2026-09-21 最终决策：**彻底停用 F-12 swizzle**——真机实测该 swizzle 会把
     // 本进程剪贴板缓存永久搞坏（invalidate 后 types=[]，任何读取失效，连带 ⌘C
     // 快路径也读不到内容；无 swizzle 的探针进程一切正常）。
@@ -81,7 +80,8 @@ final class ClipboardCoordinator {
     guard isActive else { return }
     isActive = false
     hotkeyManager.uninstall()
-    tapManager?.unregister(copyKeyWatcher)
+    tapManager?.unregister(copyKeyGate)
+    copyKeyGate.unregister()
     panelController?.hide()
     panelController = nil  // 连面板窗口/SwiftUI 树一起释放，做到零残留
     monitor.stop()
