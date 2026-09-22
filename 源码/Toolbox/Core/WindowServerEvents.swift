@@ -67,6 +67,9 @@ final class WindowServerEvents {
 
   private var started = false
   nonisolated(unsafe) static var sharedForCallback: WindowServerEvents?
+  /// 临时诊断计数
+  nonisolated(unsafe) static var diag811 = 0
+  nonisolated(unsafe) static var diag815 = 0
   /// 空间切换的风暴静默窗：1329/1401 会引发大量瞬时动画/快照窗口，0.5s 内忽略 create/destroy
   private var spaceTransitionUntil: TimeInterval = 0
   /// 节流：surfacesChanged 最小间隔（事件风暴下合并成一次廉价检查）
@@ -103,7 +106,9 @@ final class WindowServerEvents {
     }
     let notifyProc: CGSConnectionNotifyProc = { event, data, dataLength, _, _ in
       guard let e = WsEvent(rawValue: event), let shared = WindowServerEvents.sharedForCallback else { return }
-      // data 前 4 字节 = 窗口 ID（事件雷达实证：811 len=4 data=[wid]）
+      // 临时诊断：窗口事件计数（验证鼠标移动时的事件风暴来源）
+      if e == .windowCreated { WindowServerEvents.diag811 += 1 }
+      else if e == .windowOrderedIn || e == .windowOrderedOut { WindowServerEvents.diag815 += 1 }
       var wid: UInt32? = nil
       if let data, dataLength >= 4 {
         wid = data.load(as: UInt32.self)
@@ -185,15 +190,21 @@ final class WindowServerEvents {
         }
         if e == .windowCreated {
           // 811 创建事件加入 watch list（REPLACE 语义：传全集）→ 收它的 815/816
-          // 升降层事件（覆盖窗创建后才升 layer 16–19，创建时刻 level 查询不命中）。
-          // 不依赖 owner 查询；列表上限 128，超限剔除失效 wid。
+          // 升降层事件。⚠ requestWatchList 是 IPC——鼠标划过 UI 时 tooltip 等
+          // 窗口创建会形成 811 风暴，必须节流（2026-09-22 真机「晃动鼠标费电」归因）。
           watchedWids.insert(wid)
           if watchedWids.count > 128 {
             watchedWids = watchedWids.filter {
               MCWindowSignal.shared.mcLayerWindowLevel(cid: CGS_CONNECTION, wid: $0) != nil
             }
           }
-          requestWatchList()
+          let now = Date().timeIntervalSince1970
+          if now - lastWatchListRequestAt >= 0.5 {
+            lastWatchListRequestAt = now
+            requestWatchList()
+          } else {
+            scheduleWatchListRefresh()
+          }
         }
       }
       if ProcessInfo.processInfo.systemUptime < spaceTransitionUntil { return }
@@ -205,6 +216,21 @@ final class WindowServerEvents {
   private var pendingWid: UInt32?
   /// watch list（锚点 + 宿主进程窗口）；REPLACE 语义必须传全集
   private var watchedWids: Set<UInt32> = []
+  private var lastWatchListRequestAt: TimeInterval = 0
+  private var watchListRefreshWork: DispatchWorkItem?
+
+  /// 合并节流的 watch list 刷新（0.5s 窗口内多次 811 只打一次 IPC）
+  private func scheduleWatchListRefresh() {
+    guard watchListRefreshWork == nil else { return }
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.watchListRefreshWork = nil
+      self.lastWatchListRequestAt = Date().timeIntervalSince1970
+      self.requestWatchList()
+    }
+    watchListRefreshWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+  }
   private var wmPID: pid_t {
     NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.WindowManager").first?.processIdentifier ?? 0
   }
