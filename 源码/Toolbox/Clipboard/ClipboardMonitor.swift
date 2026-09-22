@@ -101,11 +101,11 @@ final class ClipboardMonitor {
     captureGeneration += 1
     let generation = captureGeneration
     captureOnce(source: "推送")
-    for delay in Self.captureDelays {
-      DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-        guard let self, self.isRunning, self.captureGeneration == generation else { return }
-        self.captureOnce(source: "推送补拍", force: true)
-      }
+    // 一次 0.2s 补拍（防 daemon 先推后写竞态）；不再 4 连——补拍的
+    // pasteboard 读取会 re-dirty 再触发推送，连拍会放大成循环（G3 归因）。
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+      guard let self, self.isRunning, self.captureGeneration == generation else { return }
+      self.captureOnce(source: "推送补拍", force: true)
     }
   }
 

@@ -310,6 +310,30 @@ class DockAXInspector {
       return nil
     }
 
+    // 快路径（2026-09-22 红点基石：全窗口支持快捷键）：AX 元素直接取 CGWindowID
+    // ——小窗/辅助窗/无标题窗都命中（旧标题+宽高比启发式对小窗失效，兜底 pid=0
+    // 导致 ⌘Q/⌘W 无响应）。优先快照已有 wid/pid，其次 _AXUIElementGetWindow。
+    var axWID: CGWindowID = thumbnail.windowID ?? 0
+    if axWID == 0 {
+      var tmp: CGWindowID = 0
+      if _AXUIElementGetWindow(thumbnail.axElement, &tmp) == .success { axWID = tmp }
+    }
+    if axWID != 0 {
+      for w in windowList {
+        guard let windowID = CGWindowHelpers.parseWindowID(from: w), windowID == axWID,
+              let pid = CGWindowHelpers.parsePID(from: w),
+              let ownerName = CGWindowHelpers.parseOwnerName(from: w) else { continue }
+        let bounds = CGWindowHelpers.parseBounds(from: w) ?? thumbnail.axFrame
+        let wName = CGWindowHelpers.parseWindowName(from: w)
+        Logger.debug("MATCH: AX 快路径 wid=\(axWID) -> \(ownerName)", module: "DockAX")
+        return (pid: pid, windowID: windowID, ownerName: ownerName, windowName: wName, bounds: bounds)
+      }
+      // 窗口列表暂缺该 wid（动画中）：用快照 pid 构造最小可用匹配（快捷键可用）
+      if let pid = thumbnail.pid, pid != 0 {
+        return (pid: pid, windowID: axWID, ownerName: thumbnail.displayTitle, windowName: thumbnail.title, bounds: thumbnail.axFrame)
+      }
+    }
+
     let title = thumbnail.displayTitle
     let thumbAspect = thumbnail.axFrame.width / max(thumbnail.axFrame.height, 1)
     Logger.debug("MATCH: axTitle='\(thumbnail.title)' displayTitle='\(title)' aspect=\(String(format: "%.2f", thumbAspect))", module: "DockAX")

@@ -418,13 +418,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             self?.edgeDockCoordinator?.pulseLine(for: window.windowID)
           }
         } else {
-          // 方案 A：快速移动跨越缩略图缝隙时悬停瞬时未命中，
-          // 鼠标仍在 MC 内容区域内则保持红点不隐藏（缝隙闪烁彻底消失）
-          if tracker.isMouseInsideContentArea() {
-            // 保持当前红点
-          } else {
-            self?.highlightManager?.hideHighlight()
-          }
+          // 红点基石策略（2026-09-22 李工裁定「小红点不能丢失」）：
+          // MC 会话期间悬停瞬时未命中（相邻窗边界/缝隙/慢速移入）**一律保持
+          // 当前红点**，不做任何隐藏——只有 MC 退出 / 点击退出 / Esc 才消失。
         }
       }
 

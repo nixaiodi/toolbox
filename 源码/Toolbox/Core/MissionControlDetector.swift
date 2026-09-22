@@ -496,6 +496,11 @@ class MissionControlDetector: NSObject, ObservableObject {
       WindowServerEvents.shared.onMCOverlayWindowSignal = { [weak self] in
         self?.armBurstFromKey()
       }
+      // 811 突发（审查高危#2 修正）：MC 覆盖窗批量创建 = 立即探测 + 定时补扫，
+      // 不等 815 到达（有竞态丢检风险）
+      WindowServerEvents.shared.onMCOverlayBurstLikely = { [weak self] in
+        self?.armBurstFromKey()
+      }
       WindowServerEvents.shared.surfacesIntervalProvider = { [weak self] in
         self?.surfacesThrottleInterval ?? 3600
       }

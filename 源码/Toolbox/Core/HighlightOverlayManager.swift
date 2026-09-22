@@ -31,7 +31,7 @@ class HighlightOverlayManager: EventHandler {
   private var currentHoverBounds: CGRect?
   /// 快速跨缩略图缝隙时 hit-test 会短暂 nil；延迟隐藏避免红点闪烁丢失。
   private var pendingHideWork: DispatchWorkItem?
-  private let hideLinger: TimeInterval = 0.25
+  private let hideLinger: TimeInterval = 0.45
 
   weak var hoverTracker: WindowHoverTracker?
   weak var actionExecutor: WindowActionExecutor?
@@ -92,12 +92,9 @@ class HighlightOverlayManager: EventHandler {
     pendingHideWork?.cancel()
     pendingHideWork = nil
     guard bounds != currentHoverBounds else { return }
-    // P-7：AX 在 MC 内部动画期会报中间态小 frame——太小就不显示，避免"半个红点"
-    // 小 frame 时也不立刻灭点，走 linger，避免动画中间态把红点闪掉
-    guard min(bounds.width, bounds.height) >= 14 else {
-      hideHighlight()
-      return
-    }
+    // 红点基石策略（2026-09-22）：**不管什么窗口都显示红点**——
+    // 移除 14px 最小尺寸守卫（小窗/辅助窗也必须有点）。AX 动画期的中间态
+    // 小 frame 也直接画（点会相对偏大一瞬，优于丢失）。
     currentHoverBounds = bounds
 
     if overlayWindow == nil {
