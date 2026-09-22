@@ -153,10 +153,15 @@ class WindowHoverTracker: NSObject, ObservableObject {
   }
 
   /// 悬停未命中时的自愈重遍历（2026-09-18：MC 打开动画会持续数秒，慢速弹出的
-  /// 缩略图只有重遍历才能进快照；DOT-1 补闭环：重遍历落地后立刻再 hover 一次，
-  /// 否则扫到了新缩略图也不会自动亮点）
+  /// 缩略图只有重遍历才能进快照；DOT-1 补闭环：重遍历落地后立刻再 hover 一次）。
+  /// DOT-1-补：鼠标仍在内容区却未命中 = 快照很可能缺窗/框过期——强制重扫
+  /// （跳过 1s 全局门闩），个人节流 0.35s 防止 miss→heal→miss 空转。
+  private var lastMissHealAt: CFAbsoluteTime = 0
   func scheduleMissHeal() {
-    dockInspector.scheduleSnapshotRefresh(delay: 0.3) { [weak self] in
+    let now = CFAbsoluteTimeGetCurrent()   // 坑#9
+    guard now - lastMissHealAt >= 0.35 else { return }
+    lastMissHealAt = now
+    dockInspector.scheduleSnapshotRefresh(delay: 0.12, force: true) { [weak self] in
       self?.updateHoverNow()
     }
   }
@@ -182,7 +187,6 @@ class WindowHoverTracker: NSObject, ObservableObject {
 
     guard let thumbnail = dockInspector.getThumbnailAtForHover(mouseLocation: mouseLocation) else {
       // 未命中自愈：MC 打开动画会持续数秒，慢速弹出的缩略图需重遍历进快照
-      //（节流 1s；代价只发生在"本该有红点却没有"的时刻）
       scheduleMissHeal()
       setCurrentHoverWindowIfChanged(nil)
       return

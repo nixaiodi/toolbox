@@ -114,7 +114,7 @@ class DockAXInspector {
   /// 同时挂起空缓存兜底 fetch 并取消在途延迟重遍历（2026-09-20 修复红点残留：
   /// 退出动画期的脏缓存曾被重新播种，撑住内容区域守卫导致红点永不隐藏）
   func clearMCSnapshot() {
-    refreshWorkItem?.cancel()
+    cancelScheduledRefresh()
     lock.lock()
     fetchSuspended = true
     cachedThumbnails = []
@@ -123,9 +123,12 @@ class DockAXInspector {
     Logger.debug("MC layout cache cleared", module: "DockAX")
   }
 
-  /// 取消在途的延迟快照重遍历（MC 退出时调用）
+  /// 取消在途的延迟快照重遍历（MC 退出时调用）。含 force 多槽（DOT-1-补）。
   func cancelScheduledRefresh() {
     refreshWorkItem?.cancel()
+    refreshWorkItem = nil
+    for (_, work) in forceRefreshItems { work.cancel() }
+    forceRefreshItems.removeAll()
   }
 
   /// 立即失效缩略图缓存。macOS 27 关闭/最小化窗口后剩余缩略图会重排，
@@ -211,8 +214,11 @@ class DockAXInspector {
 
   /// 延迟重遍历（合并去抖 + 最小间隔 1s）。DOT-1：间隔不足时不再整单丢弃，
   /// 而是推迟到满足最小间隔——「本该有红点却没有」的自愈不会被 1s 门闩饿死。
-  /// force=true 跳过节流，用于激活时的确定性双遍历。默认 0.6s 覆盖关闭后的重排动画
+  /// force=true 跳过节流，用于激活时的确定性双遍历。默认 0.6s 覆盖关闭后的重排动画。
+  /// DOT-1-补：force 任务**不共用单槽**——原先 0.5s/1.5s 双遍历后者 cancel 前者，
+  /// 激活后前 1.5s 只剩一次重扫（随机缺窗的直接放大器）。
   private var refreshWorkItem: DispatchWorkItem?
+  private var forceRefreshItems: [UUID: DispatchWorkItem] = [:]
   nonisolated(unsafe) private static var lastRefreshAt: TimeInterval = 0
   func scheduleSnapshotRefresh(delay: TimeInterval = 0.6, force: Bool = false, onSeeded: (() -> Void)? = nil) {
     var effectiveDelay = delay
@@ -221,6 +227,17 @@ class DockAXInspector {
       if minGapRemaining > 0 {
         effectiveDelay = max(delay, minGapRemaining)
       }
+    }
+    if force {
+      let token = UUID()
+      let work = DispatchWorkItem { [weak self] in
+        self?.forceRefreshItems.removeValue(forKey: token)
+        Self.lastRefreshAt = Date().timeIntervalSince1970
+        self?.refreshSnapshotNow(onSeeded: onSeeded)
+      }
+      forceRefreshItems[token] = work
+      DispatchQueue.main.asyncAfter(deadline: .now() + effectiveDelay, execute: work)
+      return
     }
     refreshWorkItem?.cancel()
     let work = DispatchWorkItem { [weak self] in
@@ -233,16 +250,47 @@ class DockAXInspector {
 
 
   /// 快照种子守卫（2026-09-18）：后台遍历与主线程遍历并发时，只接受开始时间
-  /// 更新的结果——旧遍历后完成不得覆盖新快照（副屏缩略图被旧快照覆盖的根因）
+  /// 更新的结果——旧遍历后完成不得覆盖新快照（副屏缩略图被旧快照覆盖的根因）。
+  /// DOT-1-补（2026-09-22）：**不完整遍历不得抹掉旧窗**。MC 动画/重排途中 AX 可能
+  /// 漏扫若干节点；原先整表替换会让「本次会话随机某个窗」永久失联（用户实测
+  /// 每次打开 MC 故障窗都不同）。以新结果为准更新 frame，对旧有而新无的条目
+  /// 按 axElement/标题+邻近 frame 合并保留。窗口关闭路径会走 invalidateCache
+  /// 清空，不会靠本合并变成幽灵窗。
   nonisolated(unsafe) private static var lastSeedStamp: TimeInterval = 0
   private func seedIfNewer(_ results: [MCThumbnail], stamp: TimeInterval) {
     lock.lock()
     if stamp >= Self.lastSeedStamp {
-      cachedThumbnails = results
+      cachedThumbnails = mergeSnapshots(existing: cachedThumbnails, incoming: results)
       lastCacheTime = Date()
       Self.lastSeedStamp = stamp
     }
     lock.unlock()
+  }
+
+  /// 快照合并：健康遍历（条目不减）直接替换；出现缺洞时把旧条目补回，避免随机丢窗。
+  private func mergeSnapshots(existing: [MCThumbnail], incoming: [MCThumbnail]) -> [MCThumbnail] {
+    guard !existing.isEmpty else { return incoming }
+    // 丢窗的遍历才合并；条目变多/持平视为最全枚举，直接采用新 frame
+    guard incoming.count < existing.count else { return incoming }
+    // 空结果不可信（清空必须走 clearMCSnapshot 的 fetchSuspended 路径）
+    if incoming.isEmpty { return existing }
+
+    var merged = incoming
+    for old in existing {
+      let covered = merged.contains { m in
+        if CFEqual(m.axElement, old.axElement) { return true }
+        // 标题相同且 frame 基本重合：同一窗被重排扫到
+        if m.displayTitle == old.displayTitle, !m.displayTitle.isEmpty,
+           m.axFrame.intersects(old.axFrame.insetBy(dx: -4, dy: -4)) {
+          return true
+        }
+        return false
+      }
+      if !covered {
+        merged.append(old)
+      }
+    }
+    return merged
   }
 
   /// 鼠标是否仍在 MC 内容区域内（2026-09-18 用户方案 A：快速移动跨越缩略图缝隙时
@@ -289,7 +337,10 @@ class DockAXInspector {
     // 严格 contains 未命中（缩略图缝隙）：取中心距鼠标最近且 ≤ maxDistance 的缩略图，
     // 避免快速划过间隙时红点被整段熄灭。
     // maxDistance 24pt（2026-09-18 用户反馈快速移动红点丢失，16→24 降低灭点率）
-    if let nearest = nearestThumbnail(to: cgMouse, in: thumbnails, maxDistance: 24) {
+    // DOT-1-补：防「粘源窗」——B 框缺失/过期时 nearest 会回落命中上一块 A，
+    // 用户在 B 上看到的却是钉在 A 的红点。缝隙软命中仅当确实落在两框之间；
+    // 若鼠标已深进某缺失窗区域（对任何框都远），返回 nil 触发 miss-heal。
+    if let nearest = nearestThumbnail(to: cgMouse, in: thumbnails, maxDistance: 12) {
       return nearest
     }
     return nil
@@ -657,15 +708,26 @@ class DockAXInspector {
             Logger.debug("THUMB: title='\(title)' role=\(role) frame=(\(Int(p.x)),\(Int(p.y)),\(Int(s.width)),\(Int(s.height)))", module: "DockAX")
             results.append(MCThumbnail(axElement: element, axFrame: frame, title: title, resolvedTitle: nil, pid: nil, windowID: nil))
           }
+        } else {
+          // DOT-1-补：几何成功但面积/在屏过滤被拒（动画中态小 frame、瞬时偏移）
+          // 同样按 axElement 回补旧条目——原先只在 0×0 分支回补，这里被拒=随机丢窗
+          if let prev = cacheSnapshot.first(where: { CFEqual($0.axElement, element) }),
+             !results.contains(where: { CFEqual($0.axElement, prev.axElement) }) {
+            results.append(prev)
+          }
         }
       } else {
-        // 瞬时几何读取失败（实测 0×0）：沿用上一份快照中同标题的条目——
+        // 瞬时几何读取失败（实测 0×0）：沿用上一份快照中同元素/同标题的条目——
         // AX 属性读取可瞬时失败，失败即整条丢弃会让该窗口的红点消失
-        //（2026-09-20 用户报告「某些窗口不显示红点」的直接原因）
-        if !title.isEmpty, title != "桌面", title != "Desktop",
-           let prev = cacheSnapshot.first(where: { $0.displayTitle == title }),
-           !results.contains(where: { $0.axFrame == prev.axFrame && $0.displayTitle == prev.displayTitle }) {
-          results.append(prev)
+        //（2026-09-20 用户报告「某些窗口不显示红点」的直接原因）。
+        // DOT-1-补：优先 axElement 同一性（标题为空/同名窗原先会丢或串台）。
+        if title.isEmpty || (title != "桌面" && title != "Desktop") {
+          let prev = cacheSnapshot.first(where: { CFEqual($0.axElement, element) })
+            ?? (title.isEmpty ? nil : cacheSnapshot.first(where: { $0.displayTitle == title }))
+          if let prev,
+             !results.contains(where: { CFEqual($0.axElement, prev.axElement) }) {
+            results.append(prev)
+          }
         }
       }
     }
