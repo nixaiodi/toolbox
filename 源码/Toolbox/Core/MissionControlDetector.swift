@@ -243,9 +243,23 @@ class MissionControlDetector: NSObject, ObservableObject {
   /// 非激活且无突发 = 0 扫描（打字零功耗）。
   private var burstScanUntil: TimeInterval = 0
 
+  /// arm 突发扫描（2026-09-22）：信号后定时补扫（0.15–1.8s 六次）——
+  /// 不依赖事件流的跟进，覆盖 MC 动画出层全程。
   private func armBurstScan() {
     burstScanUntil = CFAbsoluteTimeGetCurrent() + 2.0
+    burstProbeGeneration += 1
+    let gen = burstProbeGeneration
+    for delay in [0.15, 0.3, 0.5, 0.8, 1.2, 1.8] {
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+        guard let self, !self.isSleeping, self.burstProbeGeneration == gen else { return }
+        if DockAXInspector.usesWindowManager {
+          self.windowManagerPollTick()
+        }
+      }
+    }
   }
+
+  private var burstProbeGeneration = 0
 
   /// 动态节流（2026-09-21 打字功耗归因 + 体验修正）：
   /// - MC 激活期：0.15s（红点跟手、退出即时）
@@ -473,12 +487,17 @@ class MissionControlDetector: NSObject, ObservableObject {
       WindowServerEvents.shared.onSurfacesChanged = { [weak self] in
         self?.surfacesChangedFromWindowServer()
       }
+      // 空间切换前沿：arm 突发 + 立即探测
       WindowServerEvents.shared.onSpaceTransitionLeadingEdge = { [weak self] in
-        self?.surfacesChangedFromWindowServer()
+        self?.armBurstFromKey()
       }
-      // 动态节流：MC 激活期 0.15s，非激活期 1.0s（IME 候选窗噪声，打字功耗归因）
+      // MC 覆盖窗信号（811/815 单窗口级命中，事件雷达实证的完整闭环）：
+      // WM 覆盖窗创建/升层 → level 16–19 命中 → 立即完整检测（MC 秒开 + 红点）
+      WindowServerEvents.shared.onMCOverlayWindowSignal = { [weak self] in
+        self?.armBurstFromKey()
+      }
       WindowServerEvents.shared.surfacesIntervalProvider = { [weak self] in
-        self?.surfacesThrottleInterval ?? 1.0
+        self?.surfacesThrottleInterval ?? 3600
       }
       WindowServerEvents.shared.observe()
       WindowServerEvents.shared.optInAtLeastOneWindow()

@@ -62,6 +62,8 @@ final class WindowServerEvents {
   var onSurfacesChanged: (() -> Void)?
   /// 空间切换的前沿信号（1329/1401 首发即到，~3ms 延迟）——主队列回调
   var onSpaceTransitionLeadingEdge: (() -> Void)?
+  /// MC 覆盖窗命中（layer 16–19，811/815 单窗口级查询）——主队列回调
+  var onMCOverlayWindowSignal: (() -> Void)?
 
   private var started = false
   nonisolated(unsafe) static var sharedForCallback: WindowServerEvents?
@@ -99,10 +101,17 @@ final class WindowServerEvents {
       Logger.info("WindowServerEvents: SkyLight symbols unavailable — event stream off, polling fallback", module: "MCDetect")
       return
     }
-    let notifyProc: CGSConnectionNotifyProc = { event, _, _, _, _ in
+    let notifyProc: CGSConnectionNotifyProc = { event, data, dataLength, _, _ in
       guard let e = WsEvent(rawValue: event), let shared = WindowServerEvents.sharedForCallback else { return }
+      // data 前 4 字节 = 窗口 ID（事件雷达实证：811 len=4 data=[wid]）
+      var wid: UInt32? = nil
+      if let data, dataLength >= 4 {
+        wid = data.load(as: UInt32.self)
+      }
       DispatchQueue.main.async {
+        shared.pendingWid = wid
         shared.handle(e)
+        shared.pendingWid = nil
       }
     }
     for e in [WsEvent.windowCreated, .windowDestroyed, .windowOrderedIn,
@@ -110,6 +119,8 @@ final class WindowServerEvents {
       _ = registerProc(CGS_CONNECTION, notifyProc, e.rawValue, nil)
     }
     optInAtLeastOneWindow()
+    MCWindowSignal.shared.probe()
+    requestWatchList()
     Logger.info("WindowServerEvents: notify procs registered on cid \(CGS_CONNECTION)", module: "MCDetect")
   }
 
@@ -148,20 +159,72 @@ final class WindowServerEvents {
   }
 
   // MARK: - 事件处理（主队列）
+  //
+  // 2026-09-22 事件雷达实证（macOS 27.0）：MC 打开瞬间 WM 创建 8 个覆盖窗，
+  // 811 创建事件**连接级到达**（data = 4 字节窗口 ID）；但覆盖窗升到 layer
+  // 16–19 在创建之后，815 ordered-in 只投递给已 opt-in 窗口。因此：
+  //   811 到达 → level 查询命中 16–19 → 直接发 MC 信号；
+  //              未命中（尚未升层）→ 该窗口加入 watch list → 后续 815 到达再查。
   private func handle(_ e: WsEvent) {
+    // 事件 data 前 4 字节 = 窗口 ID（雷达实证）
     switch e {
     case .spaceCurrentChanged, .activeSpaceChanged:
-      // 风暴静默：切换期间忽略 create/destroy（瞬时动画/快照窗口噪声）
       let wasIdle = ProcessInfo.processInfo.systemUptime >= spaceTransitionUntil
       spaceTransitionUntil = ProcessInfo.processInfo.systemUptime + 0.5
       if wasIdle {
-        onSpaceTransitionLeadingEdge?()   // 前沿 ~3ms：切空间可能关闭 MC，立即探测
+        onSpaceTransitionLeadingEdge?()
         surfacesChanged()
       }
     case .windowCreated, .windowDestroyed, .windowOrderedIn, .windowOrderedOut:
-      if ProcessInfo.processInfo.systemUptime < spaceTransitionUntil { return }   // 风暴静默
+      if let wid = pendingWid {
+        // level 查询用主连接（CGS_CONNECTION）——回调 cid 是窗口所属进程连接
+        if MCWindowSignal.shared.mcLayerWindowLevel(cid: CGS_CONNECTION, wid: wid) == true {
+          Logger.info("MC 覆盖窗命中（event=\(e.rawValue) wid=\(wid)）→ MC 信号", module: "MCDetect")
+          onMCOverlayWindowSignal?()
+          return
+        }
+        if e == .windowCreated {
+          // 811 创建事件加入 watch list（REPLACE 语义：传全集）→ 收它的 815/816
+          // 升降层事件（覆盖窗创建后才升 layer 16–19，创建时刻 level 查询不命中）。
+          // 不依赖 owner 查询；列表上限 128，超限剔除失效 wid。
+          watchedWids.insert(wid)
+          if watchedWids.count > 128 {
+            watchedWids = watchedWids.filter {
+              MCWindowSignal.shared.mcLayerWindowLevel(cid: CGS_CONNECTION, wid: $0) != nil
+            }
+          }
+          requestWatchList()
+        }
+      }
+      if ProcessInfo.processInfo.systemUptime < spaceTransitionUntil { return }
       surfacesChanged()
     }
+  }
+
+  /// 当前事件的窗口 ID（notifyProc 解析后暂存，主队列消费）
+  private var pendingWid: UInt32?
+  /// watch list（锚点 + 宿主进程窗口）；REPLACE 语义必须传全集
+  private var watchedWids: Set<UInt32> = []
+  private var wmPID: pid_t {
+    NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.WindowManager").first?.processIdentifier ?? 0
+  }
+  private var dockPID: pid_t {
+    NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier ?? 0
+  }
+
+  /// 按 watch list 全集 opt-in（REPLACE 语义：只传增量会静默其余窗口，alt-tab 实测）
+  private func requestWatchList() {
+    guard let request = loadSkyLightSymbols().request else { return }
+    var wids = Array(watchedWids)
+    if let anchor = anchorWindow, anchor.windowNumber > 0 {
+      let a = CGWindowID(UInt32(anchor.windowNumber))
+      if !wids.contains(a) { wids.insert(a, at: 0) }
+    }
+    guard !wids.isEmpty else { return }
+    let status = wids.withUnsafeMutableBufferPointer { ptr -> CGError in
+      request(CGS_CONNECTION, ptr.baseAddress!, Int32(ptr.count))
+    }
+    Logger.info("watch list 已更新（\(wids.count) 个，status=\(status.rawValue)）", module: "MCDetect")
   }
 
   /// 合并节流：事件风暴只触发一次廉价检查；间隔由动态提供者决定
