@@ -69,12 +69,9 @@ class HighlightView: NSView {
     guard let ctx = NSGraphicsContext.current?.cgContext else { return }
 
     let minSide = min(bounds.width, bounds.height)
-    guard minSide >= 3 else {
-      closeDotRect = .zero
-      return
-    }
-    let diameter = min(dotDiameter, max(4, floor(minSide * 0.22)))
-    let inset = max(1, min(dotInset, (minSide - diameter) / 2))
+    // 补11：极小框也画最小可见角点（宁极小勿丢失）
+    let diameter = min(dotDiameter, max(3, floor(minSide * 0.22)))
+    let inset = max(1, min(dotInset, max((minSide - diameter) / 2, 0)))
     let r = diameter / 2
     let center = CGPoint(x: bounds.minX + inset + r, y: bounds.maxY - inset - r)
     let dotRect = CGRect(x: center.x - r, y: center.y - r, width: diameter, height: diameter)

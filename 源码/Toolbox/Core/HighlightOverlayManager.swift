@@ -38,32 +38,48 @@ class HighlightOverlayManager: EventHandler {
   var onDockedWindowClicked: ((CGWindowID, pid_t) -> Void)?
   private weak var eventTapManager: EventTapManager?
 
-  /// 角色 C：点击后短抑制（**只**防「退出动画期把点又点亮」，2026-09-23 职责拆分）。
-  ///
-  /// 历史：2026-09-20 为「点完红点不要赖着」写了 1.5s 禁画；副作用是点空白后
-  /// 正常悬停也不亮，与快捷键不对称（⌘W 不看本开关）。
-  /// 现语义：
-  /// - **纯悬停永不进入本抑制**
-  /// - 仅 `leftMouseDown`（点缩略图/空白 = 可能退出 MC）后短暂抑制
-  /// - `endSession`（MC 确认关闭）= 权威收口，点不再出现
-  /// - 探测/超时发现 MC **仍在** → 立刻解除并补画（点击并未退出）
-  /// - 角色 A 指示点、角色 B 关窗按钮在抑制期内一同隐藏，避免残留
+  /// 角色 C：点击后短抑制（只防「退出动画期把点又点亮」）。
+  /// - Note: 补11。**鼠标一动 / 一换窗即解除**（退出动画通常伴随布局变；
+  ///   用户主动移到别窗 = 明确还要用 MC）。TTL 只是上限兜底，不再全程禁满。
   private var dismissSuppressUntil: CFAbsoluteTime = 0
-  private let dismissSuppressTTL: TimeInterval = 0.8
+  private var suppressStartMouse: CGPoint = .zero
+  private var suppressHoverWindowID: CGWindowID = 0
+  private let dismissSuppressTTL: TimeInterval = 1.0
+  /// 鼠标离开点击点多远视为「还要用 MC」→ 解除禁画
+  private let suppressReleaseMoveDistance: CGFloat = 36
 
   /// 是否处于「点击退出预测期」——只拦画点，不拦识别/快捷键
   var isDismissSuppressed: Bool {
     CFAbsoluteTimeGetCurrent() < dismissSuppressUntil
   }
 
-  /// 点击后开启短抑制 + 熄灭（仅点击路径；关窗按钮点击也设）。
-  /// - Note: **TTL 到期不再自动补画**（2026-09-23 残留修复）——退出动画中若被
-  ///   TTL 拉回会「点完还有零点几秒红点」。恢复只走：1.0s 探测仍在 MC / 会话重建。
+  /// 点击后开启短抑制 + 熄灭（仅点击路径）。
+  /// - Note: 不做 TTL 自动补画（残留源）。恢复走 noteHoverDuringSuppression / 1.0s 探测 / 会话。
   func beginDismissSuppression() {
     dismissSuppressUntil = CFAbsoluteTimeGetCurrent() + dismissSuppressTTL
+    suppressStartMouse = NSEvent.mouseLocation
+    suppressHoverWindowID = hoverTracker?.getThreadSafeHoverWindow()?.windowID ?? 0
   }
 
-  /// 解除抑制。restoreHighlight=true 时按当前悬停补画（角色 A+B 一并恢复）。
+  /// 补11：悬停期间若「鼠标已挪开点击点」或「已换到别的窗」→ 立刻解除禁画并补画。
+  /// - Parameter currentMouse: AppKit 鼠标
+  /// - Parameter hoverWindowID: 当前悬停窗 ID（0=未命中）
+  /// - Note: 只在 sink/轮询里、且仍处于抑制时调用。退出动画中鼠标通常不换窗，
+  ///   不会被误解除。
+  func noteHoverDuringSuppression(currentMouse: CGPoint, hoverWindowID: CGWindowID) {
+    guard isDismissSuppressed else { return }
+    if hoverWindowID != 0, hoverWindowID != suppressHoverWindowID {
+      clearDismissSuppression(restoreHighlight: true)
+      return
+    }
+    let dx = currentMouse.x - suppressStartMouse.x
+    let dy = currentMouse.y - suppressStartMouse.y
+    if (dx * dx + dy * dy).squareRoot() >= suppressReleaseMoveDistance {
+      clearDismissSuppression(restoreHighlight: true)
+    }
+  }
+
+  /// 解除抑制。restoreHighlight=true 时按当前悬停补画。
   func clearDismissSuppression(restoreHighlight: Bool = false) {
     dismissSuppressUntil = 0
     if restoreHighlight, let hover = hoverTracker?.getThreadSafeHoverWindow() {

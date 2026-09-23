@@ -153,29 +153,35 @@ class DockAXInspector {
     )
   }
 
-  /// 悬停红点用矩形（CG 坐标）。
-  /// - Parameter thumbnail: hitTest 命中的缩略图（其 axFrame **就是**命中框）
-  /// - Returns: 与 hitTest 同一套矩形；无效则 nil 语义用鼠标旁（仅最后手段）
-  /// - Note: DOT-1-补8。**只认命中框 axFrame**。live 仅当 contains(mouse) 才采用
-  ///   并写回快照；禁止无条件写回（脏 live 毒化缓存 → 越用越坏）。
-  ///   不再「live 优先」——那会与 hitTest 分叉，点画飞而 ⌘W 仍好使。
+  /// 悬停关窗角点用矩形（CG 坐标）。
+  /// - Parameter thumbnail: hitTest 命中的缩略图
+  /// - Returns: 钉在「眼睛看到的窗」上的矩形
+  /// - Note: 补11。优先 live 且含鼠标（视觉真相）→ 命中框含鼠标 → 命中框
+  ///   → live → 鼠标旁。保证角点不画飞到别处。
   func displayBounds(for thumbnail: MCThumbnail) -> CGRect {
     return displayBounds(for: thumbnail, mouse: NSEvent.mouseLocation)
   }
 
-  /// 同上，鼠标位置由调用方传入（与 hitTest 同一采样）。
+  /// 同上，鼠标由调用方传入（与 hitTest 同一采样）。
   func displayBounds(for thumbnail: MCThumbnail, mouse: CGPoint) -> CGRect {
-    let snap = thumbnail.axFrame
-    if snap.width > 3, snap.height > 3 {
-      return snap
-    }
     let cgMouse = CGWindowHelpers.flippedPointToCG(mouse)
-    if let live = liveFrame(for: thumbnail.axElement),
-       live.insetBy(dx: -8, dy: -8).contains(cgMouse) {
+    let snap = thumbnail.axFrame
+    let live = liveFrame(for: thumbnail.axElement)
+
+    // ① 视觉真相：live 框且盖住鼠标 → 钉这里（并保鲜）
+    if let live, live.insetBy(dx: -8, dy: -8).contains(cgMouse) {
       applyLiveFrame(live, for: thumbnail.axElement)
       return live
     }
-    // 最后手段：鼠标旁小框（保证少窗必现；一般不走到——axFrame 有效即返回）
+    // ② 命中框盖住鼠标 → 与 hitTest 一致
+    if snap.width > 3, snap.height > 3, snap.insetBy(dx: -8, dy: -8).contains(cgMouse) {
+      return snap
+    }
+    // ③ 命中框有效 → 钉角（宁可微偏也不丢失）
+    if snap.width > 3, snap.height > 3 {
+      return snap
+    }
+    if let live { return live }
     return CGRect(x: cgMouse.x - 14, y: cgMouse.y - 14, width: 28, height: 28)
   }
 
