@@ -68,10 +68,9 @@ class HighlightOverlayManager: EventHandler {
     disableBadgeEventTap()
   }
 
-  /// 在命中框上显示**左上角关窗按钮**（唯一红点；无鼠标指示点，2026-09-23 用户裁定）。
-  /// - Parameter bounds: CG 坐标命中框（与 hitTest 一致）
-  /// - Note: 每次 show 强制 orderFront + 重绘。点击退出路径用 beginDismissSuppression
-  ///   + hideHighlightNow，避免零点几秒残留。
+  /// 显示关窗角点。目标真源：文档/产品目标/MC红点与快捷键目标.md（目标3/5）。
+  /// - Parameter bounds: 必须是「鼠标附近」矩形（displayBounds 保证）；角点画在其左上
+  /// - Note: 识别成功用户看不见 = 未达标。每次 show 强制 orderFront + 重绘。
   func showHighlight(on bounds: CGRect) {
     pendingHideWork?.cancel()
     pendingHideWork = nil

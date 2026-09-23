@@ -16,7 +16,7 @@ macOS 菜单栏工具「工具箱」。纯本地、事件驱动、极低能耗�
 |---|---|---|
 | EdgeDock 边缘吸附 | `源码/Toolbox/EdgeDock/` | 招牌功能：拖到屏幕边缘隐藏成线、悬停预览、点击取回、⌃⌥ 钉住、热插拔迁移 |
 | 窗口排列 | `源码/Toolbox/Core/` + `源码/Toolbox/Overlay/` | 拖窗口到屏幕顶部 → 左半屏/全屏/右半屏（120s 内同区段再 Snap 即撤销） |
-| Mission Control 增强 | `源码/Toolbox/Core/MissionControlDetector` 等 | 悬停缩略图关闭/最小化/最大化，⌘Q/⌘W |
+| Mission Control 增强 | `源码/Toolbox/Core/MissionControlDetector` 等 | 悬停缩略图关闭/最小化/最大化，⌘Q/⌘W；**目标真源见 `文档/产品目标/MC红点与快捷键目标.md`（五条验收，允许推倒重写）** |
 | 截图（原「轻截图」并入） | `源码/Toolbox/Screenshot/` | 区域/贴图 + 标注 + 剪贴板导出，最大子系统 |
 | 剪切板历史 | `源码/Toolbox/Clipboard/` | ⌥V，全量记录 |
 | 清理模式 | `源码/Toolbox/Core/CleaningModeController` | 锁键盘，长按 ⌘L 解锁 |

@@ -153,36 +153,32 @@ class DockAXInspector {
     )
   }
 
-  /// 悬停关窗角点用矩形（CG 坐标）。
-  /// - Parameter thumbnail: hitTest 命中的缩略图
-  /// - Returns: 钉在「眼睛看到的窗」上的矩形
-  /// - Note: 补11。优先 live 且含鼠标（视觉真相）→ 命中框含鼠标 → 命中框
-  ///   → live → 鼠标旁。保证角点不画飞到别处。
+  /// 显示用矩形：**必须落在鼠标附近**（目标3：认出却看不见=未达标）。
+  /// - Note: 权威目标见 文档/产品目标/MC红点与快捷键目标.md。
+  ///   顺序：含鼠标的 live → 含鼠标的命中框 → 鼠标旁小框。
+  ///   **禁止**返回「不含鼠标且远离鼠标」的旧框（Safari/企微来回移时角点画飞）。
   func displayBounds(for thumbnail: MCThumbnail) -> CGRect {
     return displayBounds(for: thumbnail, mouse: NSEvent.mouseLocation)
   }
 
-  /// 同上，鼠标由调用方传入（与 hitTest 同一采样）。
+  /// 同上；mouse 与 hitTest 同采样。
   func displayBounds(for thumbnail: MCThumbnail, mouse: CGPoint) -> CGRect {
     let cgMouse = CGWindowHelpers.flippedPointToCG(mouse)
     let snap = thumbnail.axFrame
     let live = liveFrame(for: thumbnail.axElement)
 
-    // ① 视觉真相：live 框且盖住鼠标 → 钉这里（并保鲜）
     if let live, live.insetBy(dx: -8, dy: -8).contains(cgMouse) {
       applyLiveFrame(live, for: thumbnail.axElement)
       return live
     }
-    // ② 命中框盖住鼠标 → 与 hitTest 一致
     if snap.width > 3, snap.height > 3, snap.insetBy(dx: -8, dy: -8).contains(cgMouse) {
       return snap
     }
-    // ③ 命中框有效 → 钉角（宁可微偏也不丢失）
-    if snap.width > 3, snap.height > 3 {
-      return snap
+    // 旧框有效但不含鼠标 = 过期，不得用（会画到别处，体感「无红点」）
+    if let live, live.insetBy(dx: -30, dy: -30).contains(cgMouse) {
+      return live
     }
-    if let live { return live }
-    return CGRect(x: cgMouse.x - 14, y: cgMouse.y - 14, width: 28, height: 28)
+    return CGRect(x: cgMouse.x - 16, y: cgMouse.y - 16, width: 32, height: 32)
   }
 
   // MARK: - 统一悬停解析（DOT-1-补7）
