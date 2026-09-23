@@ -401,12 +401,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
           self?.highlightManager?.hideHighlightNow()
           return
         }
-        // 点击退出 MC 的预测性抑制（2026-09-20 用户需求：点击窗口后红点立刻消失且不再亮）：
-        // 点击熄灭红点后，退出动画 + 失活确认期间悬停仍会命中动画中的缩略图，
-        // 此处必须保持隐藏——否则红点被重新点亮跟着动画跑，直到失活确认才熄灭。
-        // 解除：endSession（失活确认）/ beginSession（重开 MC）/ TTL 过期或 1.0s 探测自愈。
+        // 点击/Esc 预测性抑制（补8）：抑制期**跳过 show**，不再 hide 打架。
+        // 快捷键不看抑制 → 「无点但 ⌘W 好使」与本门卫同构。TTL/探测/会话恢复会补画。
         if self?.highlightManager?.isDismissSuppressed == true {
-          self?.highlightManager?.hideHighlightNow()
           return
         }
         if let window = hoverWindow {

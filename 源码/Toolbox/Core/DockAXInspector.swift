@@ -116,9 +116,11 @@ class DockAXInspector {
   /// 把 live frame 写回快照同一 axElement 的 axFrame（帧保鲜）。
   /// - Parameter frame: 刚读到的有效几何
   /// - Parameter element: 缩略图 AXButton
-  /// - Note: DOT-1-补6。多窗大小不一、来回移动时快照 frame 会过期；写回后
-  ///   下一次 hitTest（用 axFrame）与显示逐渐对齐，消灭「命中一套框、画点另一套框」。
-  ///   变化 <0.5pt 不写，避免高频抖动。失败/元素不在快照则静默返回。
+  /// - Note: DOT-1-补6/补8。多窗重排时快照会过期；写回后 hitTest 与显示对齐。
+  ///   **补8 加校验**：与旧框面积比须在 1/8～8 且中心距 ≤400pt，否则视为脏 live
+  ///   （动画中间态/读错元素），**禁止写回**——原先无校验写回会毒化快照，
+  ///   造成「多操作几下越来越多窗无红点」的进行性恶化。
+  ///   变化 <0.5pt 不写。失败/不在快照则静默返回。
   func applyLiveFrame(_ frame: CGRect, for element: AXUIElement) {
     lock.lock()
     defer { lock.unlock() }
@@ -129,6 +131,17 @@ class DockAXInspector {
       || abs(old.axFrame.width - frame.width) > 0.5
       || abs(old.axFrame.height - frame.height) > 0.5
     guard moved else { return }
+    // 脏 live 拒写（DOT-1-补8）：面积比与中心距双门闩
+    let oldArea = max(old.axFrame.width * old.axFrame.height, 1)
+    let newArea = max(frame.width * frame.height, 1)
+    let areaRatio = max(oldArea, newArea) / min(oldArea, newArea)
+    let oldC = CGPoint(x: old.axFrame.midX, y: old.axFrame.midY)
+    let newC = CGPoint(x: frame.midX, y: frame.midY)
+    let centerJump = hypot(oldC.x - newC.x, oldC.y - newC.y)
+    guard areaRatio <= 8, centerJump <= 400 else {
+      Logger.debug("applyLiveFrame reject dirty: areaRatio=\(String(format: "%.1f", areaRatio)) jump=\(Int(centerJump))", module: "DockAX")
+      return
+    }
     cachedThumbnails[i] = MCThumbnail(
       axElement: old.axElement,
       axFrame: frame,
@@ -141,33 +154,28 @@ class DockAXInspector {
   }
 
   /// 悬停红点用矩形（CG 坐标）。
-  /// - Parameter thumbnail: hitTest 命中的缩略图（其 axFrame 即命中框）
-  /// - Returns: 与「判定鼠标在此窗上」尽量同一套矩形
-  /// - Note: **DOT-1-补6 多窗丢点主因**。原先 displayBounds 优先 liveFrame、
-  ///   hitTest 却用 axFrame——多窗大小不一且来回移动重排时两套矩形分叉。
-  ///   现策略：live 若覆盖鼠标则用 live（并写回快照保鲜）；否则用命中框 axFrame
-  ///   （与 hitTest 一致）；两者皆无则鼠标旁兜底。
+  /// - Parameter thumbnail: hitTest 命中的缩略图（其 axFrame **就是**命中框）
+  /// - Returns: 与 hitTest 同一套矩形；无效则 nil 语义用鼠标旁（仅最后手段）
+  /// - Note: DOT-1-补8。**只认命中框 axFrame**。live 仅当 contains(mouse) 才采用
+  ///   并写回快照；禁止无条件写回（脏 live 毒化缓存 → 越用越坏）。
+  ///   不再「live 优先」——那会与 hitTest 分叉，点画飞而 ⌘W 仍好使。
   func displayBounds(for thumbnail: MCThumbnail) -> CGRect {
     return displayBounds(for: thumbnail, mouse: NSEvent.mouseLocation)
   }
 
-  /// 同上，鼠标位置由调用方传入（与 hitTest 同一采样，避免多线程下 mouse 漂移）。
+  /// 同上，鼠标位置由调用方传入（与 hitTest 同一采样）。
   func displayBounds(for thumbnail: MCThumbnail, mouse: CGPoint) -> CGRect {
-    let cgMouse = CGWindowHelpers.flippedPointToCG(mouse)
-
-    if let live = liveFrame(for: thumbnail.axElement) {
-      applyLiveFrame(live, for: thumbnail.axElement)
-      if live.insetBy(dx: -8, dy: -8).contains(cgMouse) {
-        return live
-      }
-    }
     let snap = thumbnail.axFrame
     if snap.width > 3, snap.height > 3 {
       return snap
     }
-    if let live = liveFrame(for: thumbnail.axElement) {
+    let cgMouse = CGWindowHelpers.flippedPointToCG(mouse)
+    if let live = liveFrame(for: thumbnail.axElement),
+       live.insetBy(dx: -8, dy: -8).contains(cgMouse) {
+      applyLiveFrame(live, for: thumbnail.axElement)
       return live
     }
+    // 最后手段：鼠标旁小框（保证少窗必现；一般不走到——axFrame 有效即返回）
     return CGRect(x: cgMouse.x - 14, y: cgMouse.y - 14, width: 28, height: 28)
   }
 
@@ -465,18 +473,17 @@ class DockAXInspector {
   }
 
   /// 快照合并：健康遍历（条目不减）直接替换；出现缺洞时把旧条目补回，避免随机丢窗。
+  /// 快照合并：incoming 帧优先；旧有而新无按 axElement/标题+邻近 frame 保留。
+  /// - Note: 补8。原先「incoming 变多则整表替换」会在动画脏遍历时抹掉真窗，
+  ///   进行性「越来越多窗无点」。关闭路径必须 invalidateCache，防幽灵窗。
   private func mergeSnapshots(existing: [MCThumbnail], incoming: [MCThumbnail]) -> [MCThumbnail] {
     guard !existing.isEmpty else { return incoming }
-    // 丢窗的遍历才合并；条目变多/持平视为最全枚举，直接采用新 frame
-    guard incoming.count < existing.count else { return incoming }
-    // 空结果不可信（清空必须走 clearMCSnapshot 的 fetchSuspended 路径）
     if incoming.isEmpty { return existing }
 
     var merged = incoming
     for old in existing {
       let covered = merged.contains { m in
         if CFEqual(m.axElement, old.axElement) { return true }
-        // 标题相同且 frame 基本重合：同一窗被重排扫到
         if m.displayTitle == old.displayTitle, !m.displayTitle.isEmpty,
            m.axFrame.intersects(old.axFrame.insetBy(dx: -4, dy: -4)) {
           return true

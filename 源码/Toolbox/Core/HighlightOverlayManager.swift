@@ -59,9 +59,19 @@ class HighlightOverlayManager: EventHandler {
     CFAbsoluteTimeGetCurrent() < dismissSuppressUntil
   }
 
-  /// 点击熄灭红点的同时开启抑制（只在点击退出路径调用；红点按钮点击不设）
+  /// 点击熄灭红点的同时开启抑制（只在点击退出路径调用；红点按钮点击不设）。
+  /// - Note: 补8：TTL 到期后安排一次恢复——快捷键不看抑制、红点看抑制，
+  ///   「点击后一段时间无点但 ⌘W 好使」会与本窗口重叠。TTL 自愈调用 restore。
   func beginDismissSuppression() {
     dismissSuppressUntil = CFAbsoluteTimeGetCurrent() + dismissSuppressTTL
+    let ttl = dismissSuppressTTL
+    DispatchQueue.main.asyncAfter(deadline: .now() + ttl + 0.05) { [weak self] in
+      guard let self else { return }
+      guard !self.isDismissSuppressed else { return }
+      if let hover = self.hoverTracker?.getThreadSafeHoverWindow() {
+        self.showHighlight(on: hover.bounds)
+      }
+    }
   }
 
   /// 清除抑制（失活确认 / 重开 MC / 探测发现 MC 仍在）。
@@ -76,11 +86,10 @@ class HighlightOverlayManager: EventHandler {
 
   // MARK: - Public Methods
 
-  /// P-7：MC 会话开始——tap 注册覆盖**整个会话期**（含无高亮时刻），
-  /// mouseMoved 才能从"空白处进入缩略图"的第一刻就被捕获，实现即时显点。
-  /// 会话结束时 endSession() 注销；MC 非激活期 tap 仍为零开销（P-1 语义不变）。
+  /// P-7：MC 会话开始——tap 注册覆盖整个会话期。
+  /// - Note: 补8。clear 抑制后按当前悬停补画（原先不 restore，同窗会一直无点）。
   func beginSession() {
-    clearDismissSuppression()   // 抑制期内重开 MC：新会话红点必须正常点亮
+    clearDismissSuppression(restoreHighlight: true)
     enableBadgeEventTap()
   }
 
@@ -96,12 +105,12 @@ class HighlightOverlayManager: EventHandler {
 
   /// 在指定 bounds 上显示红点（零动画，直接跳变）。
   /// - Parameter bounds: CG 坐标（左上原点）；**必须是 hitTest 命中框**（见 displayBounds）
-  /// - Note: DOT-1「认出后必画」：不可见必 orderFront；DOT-1-补6：bounds 与命中框
-  ///   同一语义后，多窗重排不再出现「认出窗却点画在别处」。同 frame 且已可见才短路。
+  /// - Note: DOT-1「认出后必画」；补8：**禁止** `wasVisible && !frameChanged` 早退
+  ///   跳过重绘——overlay 可见但内容未画时会永久无点（快捷键仍好使）。
+  ///   每次 show 都 orderFront + needsDisplay，成本可忽略。
   func showHighlight(on bounds: CGRect) {
     pendingHideWork?.cancel()
     pendingHideWork = nil
-    // 红点基石策略（2026-09-22）：小窗/动画中间态也画点，不设最小尺寸守卫
     currentHoverBounds = bounds
 
     if overlayWindow == nil {
@@ -113,18 +122,11 @@ class HighlightOverlayManager: EventHandler {
 
     // CG → AppKit，overlay 与命中框等大（红点画在内部左上）
     let frame = CGWindowHelpers.cgRectToFlipped(bounds)
-    let frameChanged = overlay.frame != frame
-    let wasVisible = overlay.isVisible
-
-    if wasVisible && !frameChanged {
-      return
-    }
-    if frameChanged {
+    if overlay.frame != frame {
       overlay.setFrame(frame, display: true)
     }
-    if !wasVisible || frameChanged {
-      overlay.orderFrontRegardless()
-    }
+    // 补8：无条件拉前 + 强制重绘，消灭「窗在、点没画上」
+    overlay.orderFrontRegardless()
     overlay.contentView?.needsDisplay = true
   }
 
@@ -141,10 +143,13 @@ class HighlightOverlayManager: EventHandler {
     DispatchQueue.main.asyncAfter(deadline: .now() + hideLinger, execute: work)
   }
 
-  /// 立即隐藏（Esc / 点击退出 / 会话结束 / 按住 ⌘ 等意图性关闭）
+  /// 立即隐藏（Esc / 点击退出 / 会话结束 / 按住 ⌘ 等意图性关闭）。
+  /// - Note: 补8。同步取消 trailing 补采样，防止 hide 后 ≤30ms 又 update 再亮。
   func hideHighlightNow() {
     pendingHideWork?.cancel()
     pendingHideWork = nil
+    pendingHoverWork?.cancel()
+    pendingHoverWork = nil
     doHideHighlight()
   }
 
@@ -232,10 +237,12 @@ class HighlightOverlayManager: EventHandler {
         DispatchQueue.main.async { self.hideHighlightNow() }
         return .passthrough
       }
-      // P-8b：Esc（keycode 53）是 MC 的标准退出键——预测性熄灭红点，
-      // 不等 MC 退出动画走完（空间切换/层消失信号都晚于用户动作）。
+      // Esc（53）= 退出 MC。补8：同步短抑制，防异步 sink 晚到把点又点亮。
       if event.getIntegerValueField(.keyboardEventKeycode) == 53 {
-        DispatchQueue.main.async { self.hideHighlightNow() }
+        DispatchQueue.main.async {
+          self.beginDismissSuppression()
+          self.hideHighlightNow()
+        }
       }
       return .passthrough
     }
