@@ -177,6 +177,9 @@ class WindowHoverTracker: NSObject, ObservableObject {
     Logger.info("Window hover tracking stopped", module: "HoverTrack")
   }
 
+  /// 采样一次鼠标悬停并写入 currentHoverWindow（mouseMoved / 0.25s 兜底 / 补扫回调入口）。
+  /// - Note: DOT-1-补6。bounds 必须走 displayBounds——与 hitTest 的 axFrame 对齐
+  ///   （live 覆盖鼠标才用 live，否则用命中框），禁止显示层另取一套几何。
   private func pollUpdate() {
     guard isMCActive else {
       setCurrentHoverWindowIfChanged(nil)
@@ -186,7 +189,7 @@ class WindowHoverTracker: NSObject, ObservableObject {
     let mouseLocation = NSEvent.mouseLocation
 
     guard let thumbnail = dockInspector.getThumbnailAtForHover(mouseLocation: mouseLocation) else {
-      // 未命中自愈：MC 打开动画会持续数秒，慢速弹出的缩略图需重遍历进快照
+      // 未命中自愈：快照可能缺窗/框过期，强制重扫后回 hover
       scheduleMissHeal()
       setCurrentHoverWindowIfChanged(nil)
       return
@@ -223,6 +226,10 @@ class WindowHoverTracker: NSObject, ObservableObject {
     }
   }
 
+  /// 写入悬停窗；有值时总是重发（@Published），保证显示层有机会补画。
+  /// - Parameter newWindow: 新悬停；nil 表示未命中（红点是否隐藏由 sink 基石策略决定）
+  /// - Note: changed 比较含 bounds（27 重排同窗 frame 会变）；相同窗也重发，
+  ///   避免「值同但点未画」时静默卡死。
   private func setCurrentHoverWindowIfChanged(_ newWindow: HoverWindow?) {
     lock.lock()
     let oldWindow = currentHoverWindow
@@ -230,7 +237,6 @@ class WindowHoverTracker: NSObject, ObservableObject {
 
     let changed: Bool
     if let old = oldWindow, let new = newWindow {
-      // bounds 也要比：macOS 27 缩略图重排后同 windowID 的 frame 会变
       changed = old.ownerName != new.ownerName ||
                 old.windowID != new.windowID ||
                 old.isDocked != new.isDocked ||
@@ -244,8 +250,6 @@ class WindowHoverTracker: NSObject, ObservableObject {
       currentHoverWindow = newWindow
       lock.unlock()
     } else if newWindow != nil {
-      // DOT-1「认出后必画」：同一窗重复命中也重发——
-      // 显示层可能在抑制窗/失败 hide 后处于「值同但点未画」状态，静默不更新会一直无点
       lock.lock()
       currentHoverWindow = newWindow
       lock.unlock()

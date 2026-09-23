@@ -100,8 +100,10 @@ class DockAXInspector {
     return (true, results)
   }
 
-  /// 方案 E-②：当场向 AX 读该元素的 position/size——红点坐标不信快照。
-  /// 读失败/0×0 返回 nil，由 displayBounds 回退。
+  /// 当场向 AX 读该缩略图元素的 position/size（CG 坐标，左上原点）。
+  /// - Parameter element: Dock/WM 树里的缩略图 AXButton
+  /// - Returns: 有效框；读失败或 ≤3pt 返回 nil（调用方回退）
+  /// - Note: DOT-1-补6。仅读 pos/size 两次 IPC，远轻于全树 DFS。
   func liveFrame(for element: AXUIElement) -> CGRect? {
     guard let p = getPointAttribute(element, kAXPositionAttribute),
           let s = getSizeAttribute(element, kAXSizeAttribute),
@@ -111,17 +113,62 @@ class DockAXInspector {
     return CGRect(origin: p, size: s)
   }
 
-  /// 显示用坐标：live frame → 快照 frame → 鼠标旁兜底（方案 E-④，保证少窗必现）
+  /// 把 live frame 写回快照同一 axElement 的 axFrame（帧保鲜）。
+  /// - Parameter frame: 刚读到的有效几何
+  /// - Parameter element: 缩略图 AXButton
+  /// - Note: DOT-1-补6。多窗大小不一、来回移动时快照 frame 会过期；写回后
+  ///   下一次 hitTest（用 axFrame）与显示逐渐对齐，消灭「命中一套框、画点另一套框」。
+  ///   变化 <0.5pt 不写，避免高频抖动。失败/元素不在快照则静默返回。
+  func applyLiveFrame(_ frame: CGRect, for element: AXUIElement) {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let i = cachedThumbnails.firstIndex(where: { CFEqual($0.axElement, element) }) else { return }
+    let old = cachedThumbnails[i]
+    let moved = abs(old.axFrame.minX - frame.minX) > 0.5
+      || abs(old.axFrame.minY - frame.minY) > 0.5
+      || abs(old.axFrame.width - frame.width) > 0.5
+      || abs(old.axFrame.height - frame.height) > 0.5
+    guard moved else { return }
+    cachedThumbnails[i] = MCThumbnail(
+      axElement: old.axElement,
+      axFrame: frame,
+      title: old.title,
+      resolvedTitle: old.resolvedTitle,
+      pid: old.pid,
+      windowID: old.windowID,
+      titleSource: old.titleSource
+    )
+  }
+
+  /// 悬停红点用矩形（CG 坐标）。
+  /// - Parameter thumbnail: hitTest 命中的缩略图（其 axFrame 即命中框）
+  /// - Returns: 与「判定鼠标在此窗上」尽量同一套矩形
+  /// - Note: **DOT-1-补6 多窗丢点主因**。原先 displayBounds 优先 liveFrame、
+  ///   hitTest 却用 axFrame——多窗大小不一且来回移动重排时两套矩形分叉：
+  ///   命中 A 的旧框、点画在 A 的新位置（别处），鼠标下看起来就是没点；
+  ///   ⌘W 走 axElement→关对窗，故「快捷键仍好使」。
+  ///   现策略：live 若覆盖鼠标则用 live（并写回快照保鲜）；否则用命中框 axFrame
+  ///   （与 hitTest 一致）；两者皆无则鼠标旁兜底。
   func displayBounds(for thumbnail: MCThumbnail) -> CGRect {
+    let mouse = NSEvent.mouseLocation
+    let cgMouse = CGWindowHelpers.flippedPointToCG(mouse)
+
     if let live = liveFrame(for: thumbnail.axElement) {
-      return live
+      applyLiveFrame(live, for: thumbnail.axElement)
+      // live 覆盖鼠标 = 当前视觉就在此框上，画 live 与眼睛一致
+      if live.insetBy(dx: -8, dy: -8).contains(cgMouse) {
+        return live
+      }
     }
+    // 命中框（hitTest 用的 axFrame）：保证点至少落在「判定命中」的矩形上
     let snap = thumbnail.axFrame
     if snap.width > 3, snap.height > 3 {
       return snap
     }
-    let mouse = CGWindowHelpers.flippedPointToCG(NSEvent.mouseLocation)
-    return CGRect(x: mouse.x - 14, y: mouse.y - 14, width: 28, height: 28)
+    if let live = liveFrame(for: thumbnail.axElement) {
+      return live
+    }
+    return CGRect(x: cgMouse.x - 14, y: cgMouse.y - 14, width: 28, height: 28)
   }
 
   /// 设置缓存持续时间（供 MissionControlDetector 根据状态调整）
@@ -399,7 +446,12 @@ class DockAXInspector {
     return union.insetBy(dx: -30, dy: -30).contains(cgMouse)
   }
 
-  /// 缓存命中判定（纯本地，无 AX 调用）
+  /// 缓存命中判定（纯本地，无 AX 调用）。
+  /// - Parameter thumbnails: 当前快照
+  /// - Parameter mouseLocation: AppKit 鼠标（左下原点），内部转 CG
+  /// - Returns: 命中缩略图；其 axFrame **就是命中框**，显示层必须与之对齐
+  /// - Note: DOT-1-补6。命中只认 axFrame（外扩 8pt，多命中取面积最小）；
+  ///   缝隙 nearest≤12pt 仅软命中防灭点。显示勿另取一套几何，否则多窗重排丢点。
   private func hitTest(thumbnails: [MCThumbnail], mouseLocation: CGPoint) -> MCThumbnail? {
     guard !thumbnails.isEmpty else { return nil }
 
@@ -423,12 +475,8 @@ class DockAXInspector {
       return match
     }
 
-    // 严格 contains 未命中（缩略图缝隙）：取中心距鼠标最近且 ≤ maxDistance 的缩略图，
-    // 避免快速划过间隙时红点被整段熄灭。
-    // maxDistance 24pt（2026-09-18 用户反馈快速移动红点丢失，16→24 降低灭点率）
-    // DOT-1-补：防「粘源窗」——B 框缺失/过期时 nearest 会回落命中上一块 A，
-    // 用户在 B 上看到的却是钉在 A 的红点。缝隙软命中仅当确实落在两框之间；
-    // 若鼠标已深进某缺失窗区域（对任何框都远），返回 nil 触发 miss-heal。
+    // 严格 contains 未命中（缩略图缝隙）：取矩形距离 ≤12pt 的最近缩略图，避免划过间隙灭点。
+    // 不用更大半径粘住已移走的源窗（DOT-1-补）。
     if let nearest = nearestThumbnail(to: cgMouse, in: thumbnails, maxDistance: 12) {
       return nearest
     }

@@ -95,14 +95,13 @@ class HighlightOverlayManager: EventHandler {
   }
 
   /// 在指定 bounds 上显示红点（零动画，直接跳变）。
-  /// DOT-1「认出后必画」：同 bounds 且已可见才短路；一旦不可见（抑制解除/曾被 hide/
-  /// 空间切换）必须重新 orderFront + 重绘，不能只比 bounds。
+  /// - Parameter bounds: CG 坐标（左上原点）；**必须是 hitTest 命中框**（见 displayBounds）
+  /// - Note: DOT-1「认出后必画」：不可见必 orderFront；DOT-1-补6：bounds 与命中框
+  ///   同一语义后，多窗重排不再出现「认出窗却点画在别处」。同 frame 且已可见才短路。
   func showHighlight(on bounds: CGRect) {
     pendingHideWork?.cancel()
     pendingHideWork = nil
-    // 红点基石策略（2026-09-22）：**不管什么窗口都显示红点**——
-    // 移除 14px 最小尺寸守卫（小窗/辅助窗也必须有点）。AX 动画期的中间态
-    // 小 frame 也直接画（点会相对偏大一瞬，优于丢失）。
+    // 红点基石策略（2026-09-22）：小窗/动画中间态也画点，不设最小尺寸守卫
     currentHoverBounds = bounds
 
     if overlayWindow == nil {
@@ -112,23 +111,20 @@ class HighlightOverlayManager: EventHandler {
     }
     guard let overlay = overlayWindow else { return }
 
-    // CG → AppKit 坐标，overlay 与缩略图等大（红点画在内部，无需外扩）
+    // CG → AppKit，overlay 与命中框等大（红点画在内部左上）
     let frame = CGWindowHelpers.cgRectToFlipped(bounds)
     let frameChanged = overlay.frame != frame
     let wasVisible = overlay.isVisible
 
-    // 已可见且 frame 未变：无需任何窗口操作（高频 mouseMoved 路径）
     if wasVisible && !frameChanged {
       return
     }
     if frameChanged {
       overlay.setFrame(frame, display: true)
     }
-    // DOT-1：不可见时必须拉回；可见但 frame 变了也要保证在最前（被同级窗压住时自愈）
     if !wasVisible || frameChanged {
       overlay.orderFrontRegardless()
     }
-    // P-7：强制整体重绘，确保红点画在新 frame 的正确位置（消灭跳变期裁剪伪影）
     overlay.contentView?.needsDisplay = true
   }
 
