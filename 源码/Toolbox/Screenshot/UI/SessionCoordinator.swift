@@ -324,6 +324,8 @@ final class SessionCoordinator {
 
     private func exportActive(_ destination: Destination) {
         Self.perfExportStart = CFAbsoluteTimeGetCurrent()
+        // 2026-09-23 零提示：导出瞬间收掉 HUD，避免与「复制」同时被看到
+        HUD.dismiss()
         guard let view = activeView, let snap = view.exportSnapshot() else {
             teardown(); return
         }
@@ -439,6 +441,8 @@ final class SessionCoordinator {
     // MARK: - 会话收尾（幂等）
 
     func teardown() {
+        // 2026-09-23 零提示：收尾立刻 dismiss 任何历史 HUD（点复制时不再残留黑条）
+        HUD.dismiss()
         // P0-9：随会话收尾拆除本地/全局事件监视器（installEventMonitor 注释承诺的行为）。
         // 此前 removeEventMonitor 为零调用死代码，首次截图后 mouseMoved/keyDown
         // 监听伴随进程终身——违反能耗红线①，见《能耗审计报告》问题 #1。

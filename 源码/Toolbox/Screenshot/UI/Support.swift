@@ -26,10 +26,12 @@ enum Clipboard {
     }
 }
 
-// MARK: - 轻量结果提示 HUD
-// 单次出现，Task.sleep 单次延迟后关闭——不用 Timer（铁律①）。
-// F-7（2026-09-16 用户裁定）：不做淡入/淡出动画，直接出现/直接关闭——
-// 结果提示要即时可读，动画只拖慢感知。
+// MARK: - 轻量结果提示 HUD（已禁用）
+// 2026-09-23 李工裁定：**截图全程零提示**——含操作反馈/成功/失败/取消。
+// 根因：会话内 HUD（画标注、调选区、注释提交等）停留约 1.1s，用户点「复制到剪贴板」
+// 时残留未消，被当成「截图完成后的系统提示」。
+// 做法：show 空实现；dismiss 保证 teardown/导出时清掉任何历史窗口。
+// 不影响其他模块（ToastHUD 等归宿主）。
 
 @MainActor
 enum HUD {
@@ -37,49 +39,19 @@ enum HUD {
     private static var window: NSPanel?
     private static var task: Task<Void, Never>?
 
-    /// - Parameters:
-    ///   - duration: 停留秒数（路径类信息建议 3~4s）
+    /// 截图模块内一律不提示（2026-09-23 全程零提示）。
+    /// - Parameter text: 忽略
+    /// - Parameter duration: 忽略
     static func show(_ text: String, duration: TimeInterval = 1.1) {
+        // 零提示：不创建窗口、不写日志噪音
+    }
+
+    /// 立即关闭可能残留的 HUD（导出/会话收尾时调用）。
+    static func dismiss() {
         task?.cancel()
+        task = nil
         window?.close()
-
-        let mainFrame = NSScreen.main?.frame ?? .zero
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 13, weight: .medium),
-        ]
-        let textSize = text.size(withAttributes: attrs)
-        let maxW = mainFrame.width * 0.62
-        let width = min(max(textSize.width + 36, 180), maxW)
-        let size = NSSize(width: width, height: 44)
-        let origin = NSPoint(
-            x: mainFrame.midX - size.width / 2,
-            y: mainFrame.maxY - 90
-        )
-
-        let panel = NSPanel(
-            contentRect: NSRect(origin: origin, size: size),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered, defer: false
-        )
-        panel.level = .statusBar
-        panel.backgroundColor = .clear
-        panel.isOpaque = false
-        panel.hasShadow = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.contentView = HUDView(frame: NSRect(origin: .zero, size: size), text: text)
-        panel.alphaValue = 1      // F-7：无淡入，直接出现
-        panel.orderFrontRegardless()
-        window = panel
-
-        task = Task { [weak panel] in
-            try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                guard let panel else { return }
-                panel.close()     // F-7：无淡出，直接关闭
-                if HUD.window === panel { HUD.window = nil }
-            }
-        }
+        window = nil
     }
 }
 
