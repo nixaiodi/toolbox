@@ -64,7 +64,7 @@ class WindowHoverTracker: NSObject, ObservableObject {
         windowID: match.windowID,
         ownerName: match.ownerName,
         windowName: match.windowName,
-        bounds: thumbnail.axFrame,
+        bounds: dockInspector.displayBounds(for: thumbnail),
         bundleIdentifier: NSRunningApplication(processIdentifier: match.pid)?.bundleIdentifier,
         axElement: thumbnail.axElement,
         isDocked: isDocked
@@ -88,7 +88,7 @@ class WindowHoverTracker: NSObject, ObservableObject {
         windowID: 0,
         ownerName: ownerName,
         windowName: nil,
-        bounds: thumbnail.axFrame,
+        bounds: dockInspector.displayBounds(for: thumbnail),
         bundleIdentifier: nil,
         axElement: thumbnail.axElement,
         isDocked: false
@@ -200,7 +200,7 @@ class WindowHoverTracker: NSObject, ObservableObject {
         windowID: match.windowID,
         ownerName: match.ownerName,
         windowName: match.windowName,
-        bounds: thumbnail.axFrame,
+        bounds: dockInspector.displayBounds(for: thumbnail),
         bundleIdentifier: NSRunningApplication(processIdentifier: match.pid)?.bundleIdentifier,
         axElement: thumbnail.axElement,
         isDocked: isDocked
@@ -214,7 +214,7 @@ class WindowHoverTracker: NSObject, ObservableObject {
         windowID: 0,
         ownerName: thumbnail.displayTitle,
         windowName: nil,
-        bounds: thumbnail.axFrame,
+        bounds: dockInspector.displayBounds(for: thumbnail),
         bundleIdentifier: nil,
         axElement: thumbnail.axElement,
         isDocked: false

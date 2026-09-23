@@ -59,26 +59,31 @@ class DockAXInspector {
     return checkMissionControlActive().isActive
   }
 
-  /// 单次遍历同时返回 MC 是否激活 + 缩略图列表，避免双重 AX 树遍历
-  func checkMissionControlActive() -> (isActive: Bool, thumbnails: [MCThumbnail]) {
+  /// 单次遍历同时返回 MC 是否激活 + 缩略图列表，避免双重 AX 树遍历。
+  /// assumeExpose=true（方案 E-①）：WindowManager 覆盖层已在 = 系统已确认 MC——
+  /// 跳过 largeSizes≥2 与 Launchpad 尺寸离散鉴别（少窗/两窗大小接近曾被整场误杀，
+  /// 导致无红点且 ⌘W/⌘Q 失效）。真 Launchpad 无覆盖层，仍走原鉴别。
+  func checkMissionControlActive(assumeExpose: Bool = false) -> (isActive: Bool, thumbnails: [MCThumbnail]) {
     guard let pid = dockPID else { return (false, []) }
 
     let dockApp = AXUIElementCreateApplication(pid)
     let context = multiScreenContext
 
-    var largeSizes: [CGSize] = []
-    collectLargeThumbnailSizes(element: dockApp, screens: context.frames, fallbackArea: context.totalArea, sizes: &largeSizes, depth: 0)
+    if !assumeExpose {
+      var largeSizes: [CGSize] = []
+      collectLargeThumbnailSizes(element: dockApp, screens: context.frames, fallbackArea: context.totalArea, sizes: &largeSizes, depth: 0)
 
-    guard largeSizes.count >= 2 else { return (false, []) }
+      guard largeSizes.count >= 2 else { return (false, []) }
 
-    // Launchpad icons are uniform in size; Mission Control thumbnails vary.
-    // If all thumbnails are nearly identical in size, it's Launchpad, not MC.
-    let avgW = largeSizes.map { $0.width }.reduce(0, +) / CGFloat(largeSizes.count)
-    let avgH = largeSizes.map { $0.height }.reduce(0, +) / CGFloat(largeSizes.count)
-    let maxDeviation = largeSizes.map { max(abs($0.width - avgW), abs($0.height - avgH)) }.max() ?? 0
-    let avgDim = (avgW + avgH) / 2
-    if avgDim > 0 && maxDeviation / avgDim < 0.1 {
-      return (false, [])
+      // Launchpad icons are uniform in size; Mission Control thumbnails vary.
+      // If all thumbnails are nearly identical in size, it's Launchpad, not MC.
+      let avgW = largeSizes.map { $0.width }.reduce(0, +) / CGFloat(largeSizes.count)
+      let avgH = largeSizes.map { $0.height }.reduce(0, +) / CGFloat(largeSizes.count)
+      let maxDeviation = largeSizes.map { max(abs($0.width - avgW), abs($0.height - avgH)) }.max() ?? 0
+      let avgDim = (avgW + avgH) / 2
+      if avgDim > 0 && maxDeviation / avgDim < 0.1 {
+        return (false, [])
+      }
     }
 
     // MC 已确认激活，收集完整缩略图（同一次遍历，不再额外调用 collectThumbnailFrames）
@@ -91,7 +96,32 @@ class DockAXInspector {
     // （副屏/谷歌窗口实测）只有这里能发现，不回写则悬停快照永久缺失
     seedIfNewer(results, stamp: walkStamp)
 
+    // assumeExpose 时动画中扫到 0 条也视为 MC 在，由 settle/后续遍历补齐
     return (true, results)
+  }
+
+  /// 方案 E-②：当场向 AX 读该元素的 position/size——红点坐标不信快照。
+  /// 读失败/0×0 返回 nil，由 displayBounds 回退。
+  func liveFrame(for element: AXUIElement) -> CGRect? {
+    guard let p = getPointAttribute(element, kAXPositionAttribute),
+          let s = getSizeAttribute(element, kAXSizeAttribute),
+          s.width > 3, s.height > 3 else {
+      return nil
+    }
+    return CGRect(origin: p, size: s)
+  }
+
+  /// 显示用坐标：live frame → 快照 frame → 鼠标旁兜底（方案 E-④，保证少窗必现）
+  func displayBounds(for thumbnail: MCThumbnail) -> CGRect {
+    if let live = liveFrame(for: thumbnail.axElement) {
+      return live
+    }
+    let snap = thumbnail.axFrame
+    if snap.width > 3, snap.height > 3 {
+      return snap
+    }
+    let mouse = CGWindowHelpers.flippedPointToCG(NSEvent.mouseLocation)
+    return CGRect(x: mouse.x - 14, y: mouse.y - 14, width: 28, height: 28)
   }
 
   /// 设置缓存持续时间（供 MissionControlDetector 根据状态调整）
@@ -361,7 +391,8 @@ class DockAXInspector {
     let thumbs = cachedThumbnails
     lock.unlock()
     guard !thumbs.isEmpty else { return false }
-    let primaryHeight = NSScreen.screens.first?.frame.height ?? 1112
+    // 统一用 maxY 作 CG zeroY（与 CGWindowHelpers.cgWindowZeroYInAppKit 一致）
+    let primaryHeight = NSScreen.screens.first?.frame.maxY ?? 1112
     let cgMouse = CGPoint(x: appKitMouse.x, y: primaryHeight - appKitMouse.y)
     var union = thumbs[0].axFrame
     for t in thumbs.dropFirst() { union = union.union(t.axFrame) }
@@ -702,7 +733,8 @@ class DockAXInspector {
   /// 两个坐标系直接比较时，主屏（全局原点）恰好重合而外接屏永远不相交——
   /// 这正是「外屏缩略图随机缺失、主屏正常」的总根源。转换：cgY = 主屏高 - appkitMaxY。
   private var multiScreenContext: (frames: [CGRect], totalArea: CGFloat) {
-    let primaryHeight = NSScreen.screens.first?.frame.height ?? 1112
+    // 统一用 maxY 作 CG zeroY（与 CGWindowHelpers.cgWindowZeroYInAppKit 一致）
+    let primaryHeight = NSScreen.screens.first?.frame.maxY ?? 1112
     let frames = NSScreen.screens.map { s -> CGRect in
       let f = s.frame
       return CGRect(x: f.minX, y: primaryHeight - f.maxY, width: f.width, height: f.height)
@@ -754,13 +786,14 @@ class DockAXInspector {
     }
 
     if role == kAXButtonRole {
-      if let p = pos, let s = size, s.width > 50, s.height > 50 {
+      // 方案 E-②宽采：size 50→28、areaRatio 下限 0.002→0.0008（副屏小缩略图曾被丢）
+      if let p = pos, let s = size, s.width > 28, s.height > 28 {
         let frame = CGRect(origin: p, size: s)
         // 面积比按缩略图所在屏的面积校准（单窗口大缩略图不再被主屏校准误拒）
         let area = s.width * s.height
         let areaRatio = area / screenAreaForThumbnail(frame, frames: screens, fallbackArea: fallbackArea)
         // 在屏判定：与任意屏幕相交（外接屏在主屏上方/下方时不再被排除）
-        if areaRatio > 0.002, areaRatio < 0.6,
+        if areaRatio > 0.0008, areaRatio < 0.6,
            frameIntersectsAnyScreen(frame, frames: screens) {
           if !title.hasPrefix("桌面") && !title.hasPrefix("Desktop") {
             Logger.debug("THUMB: title='\(title)' role=\(role) frame=(\(Int(p.x)),\(Int(p.y)),\(Int(s.width)),\(Int(s.height)))", module: "DockAX")

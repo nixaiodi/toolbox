@@ -228,12 +228,19 @@ class MissionControlDetector: NSObject, ObservableObject {
 
   /// WindowServer 事件源（SkyLight 连接通知）回报：MC 覆盖层有变化。
   /// 纯事件驱动：MC 开/关由窗口 create/destroy 事件触发探测，不再依赖轮询发现。
+  /// 布局重建后回调（方案 E-③：宿主补 hover）
+  var onSnapshotRebuilt: (() -> Void)?
+
   func surfacesChangedFromWindowServer() {
     windowManagerPollTick()
-    // MC 激活期间收到窗口销毁/重排事件 → 延迟 0.6s 重遍历一次（覆盖重排动画，
-    // 用户裁定：关闭/退出窗口后才重遍历，悬停期间零遍历）
+    // 方案 E-③（2026-09-23 用户「碰顶部就好」机制自动化）：
+    // 布局变化 = 全量重建花名册（invalidate + 立即重扫），重建后补 hover。
+    // 仅 MC 激活期执行——未开 MC 零扫描（用户红线）。
     if isMissionControlActive {
-      dockInspector.scheduleSnapshotRefresh(delay: 0.6)
+      dockInspector.invalidateCache()
+      dockInspector.refreshSnapshotNow { [weak self] in
+        self?.onSnapshotRebuilt?()
+      }
     }
   }
 
@@ -515,7 +522,8 @@ class MissionControlDetector: NSObject, ObservableObject {
     if isAXExposePending {
       pendingAXExposeActivation = false
     }
-    let result = dockInspector.checkMissionControlActive()
+    // 方案 E-①：覆盖层已在 = 系统已确认 MC，跳过 Launchpad/largeSizes 门闩
+    let result = dockInspector.checkMissionControlActive(assumeExpose: exposeSurfacePresent())
     let hasThumbnails = result.isActive
 
     if hasThumbnails {

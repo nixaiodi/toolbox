@@ -381,6 +381,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         tapManager?.unregister(mcSessionWatcher)
       }
     }
+    // 方案 E-③：布局全量重建后补 hover（对齐「碰顶部就好」）
+    detector.onSnapshotRebuilt = { [weak tracker] in
+      tracker?.updateHoverNow()
+    }
     // 点击预测性抑制的自愈（2026-09-20）：点击后 1.0s 探测发现 MC 仍在
     // （点击未真正退出 MC，如点空白区）→ 清除抑制，红点恢复正常点亮
     detector.onDismissProbeStillActive = { [weak self] in
