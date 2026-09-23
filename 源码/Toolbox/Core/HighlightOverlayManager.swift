@@ -56,18 +56,11 @@ class HighlightOverlayManager: EventHandler {
     CFAbsoluteTimeGetCurrent() < dismissSuppressUntil
   }
 
-  /// 点击后开启短抑制 + 熄灭（仅点击路径；关窗按钮点击不设）。
-  /// - Note: TTL 0.8s 覆盖退出动画；到期或探测仍在 MC 会 restore。
+  /// 点击后开启短抑制 + 熄灭（仅点击路径；关窗按钮点击也设）。
+  /// - Note: **TTL 到期不再自动补画**（2026-09-23 残留修复）——退出动画中若被
+  ///   TTL 拉回会「点完还有零点几秒红点」。恢复只走：1.0s 探测仍在 MC / 会话重建。
   func beginDismissSuppression() {
     dismissSuppressUntil = CFAbsoluteTimeGetCurrent() + dismissSuppressTTL
-    let ttl = dismissSuppressTTL
-    DispatchQueue.main.asyncAfter(deadline: .now() + ttl + 0.05) { [weak self] in
-      guard let self else { return }
-      guard !self.isDismissSuppressed else { return }
-      if let hover = self.hoverTracker?.getThreadSafeHoverWindow() {
-        self.showHighlight(on: hover.bounds)
-      }
-    }
   }
 
   /// 解除抑制。restoreHighlight=true 时按当前悬停补画（角色 A+B 一并恢复）。
@@ -97,9 +90,10 @@ class HighlightOverlayManager: EventHandler {
     disableBadgeEventTap()
   }
 
-  /// 在命中框上显示：左上**关窗按钮**（角色 B）+ 鼠标旁**悬停指示**（角色 A）。
+  /// 在命中框上显示**左上角关窗按钮**（唯一红点；无鼠标指示点，2026-09-23 用户裁定）。
   /// - Parameter bounds: CG 坐标命中框（与 hitTest 一致）
-  /// - Note: 指示跟鼠标画在 HighlightView.draw；按钮钉角。每次 show 强制重绘。
+  /// - Note: 每次 show 强制 orderFront + 重绘。点击退出路径用 beginDismissSuppression
+  ///   + hideHighlightNow，避免零点几秒残留。
   func showHighlight(on bounds: CGRect) {
     pendingHideWork?.cancel()
     pendingHideWork = nil
@@ -152,8 +146,11 @@ class HighlightOverlayManager: EventHandler {
 
   // MARK: - Close
 
+  /// 关窗按钮点击后的收口：立即熄灭并进入短抑制（防退出动画残留）。
+  /// - Note: 2026-09-23 用户：点完不能有零点几秒残留。与缩略图点击同语义。
   private func handleCloseClick() {
     guard let hover = hoverTracker?.getThreadSafeHoverWindow() else { return }
+    beginDismissSuppression()
     hideHighlightNow()
     guard let executor = actionExecutor else { return }
     Logger.info("Close: '\(hover.windowName ?? "?")'", module: "Badge")

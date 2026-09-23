@@ -208,22 +208,17 @@ class MissionControlDetector: NSObject, ObservableObject {
     deactivateMissionControl()
   }
 
-  /// MC 激活期间点击左键（可能退出 MC）→ 短延迟探测 + 禁画自愈。
-  /// - Note: 职责拆分（2026-09-23）：0.35s 仍在 MC 多半是点空白/未退出——
-  ///   提前解除「点击禁画」并补画；1.0s 兜底再解一次。真正退出由 layer 消失
-  ///   → deactivate → endSession 权威收口。
+  /// MC 激活期间点击左键（可能退出 MC）→ 探测 + 禁画自愈。
+  /// - Note: 职责拆分（2026-09-23）。**不要 0.35s 过早 restore**——退出动画期
+  ///   isMissionControlActive 仍为 true，提前补画会造成「点完还有零点几秒残留」。
+  ///   仅 1.0s 兜底（点击并未退出时解禁）；真正退出由 layer 消失 → endSession 收口。
   func probeAfterDismissalAction() {
     guard !isSleeping, isMissionControlActive else { return }
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
       guard let self, !self.isSleeping, self.isMissionControlActive else { return }
       self.windowManagerPollTick()
     }
-    // 0.35s：MC 仍在 = 本次点击多半没退出 → 解除禁画（正常悬停恢复）
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-      guard let self, !self.isSleeping, self.isMissionControlActive else { return }
-      self.onDismissProbeStillActive?()
-    }
-    // 1.0s 兜底（覆盖 0.35s 时层抖动误判仍 active）
+    // 1.0s：MC 仍在 = 本次点击并未退出 → 解除禁画
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
       guard let self, !self.isSleeping, self.isMissionControlActive else { return }
       self.onDismissProbeStillActive?()
