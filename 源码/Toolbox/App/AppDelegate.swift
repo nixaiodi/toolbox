@@ -381,39 +381,33 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         tapManager?.unregister(mcSessionWatcher)
       }
     }
-    // 点击预测性抑制的自愈（2026-09-20）：点击后 1.0s 探测发现 MC 仍在
-    // （点击未真正退出 MC，如点空白区）→ 清除抑制，红点恢复正常点亮
-    detector.onDismissProbeStillActive = { [weak self] in
-      self?.highlightManager?.clearDismissSuppression()
+    // 方案 E-③：布局全量重建后补 hover（对齐「碰顶部就好」）
+    detector.onSnapshotRebuilt = { [weak tracker] in
+      tracker?.updateHoverNow()
     }
+    // 点击后 1.0s 若 MC 仍在：目标5 锁由 redDotsEnabled 承担，此处无需补画。
+    detector.onDismissProbeStillActive = { }
 
     hoverWindowCancellable = tracker.$currentHoverWindow
       .receive(on: DispatchQueue.main)
       .sink { [weak self] hoverWindow in
-        // 会话状态校验（2026-09-20 修复红点残留）：endSession 之后迟到的悬停事件
-        // （Combine receive(on:) 异步派发）不得重新点亮红点
         guard tracker.isMCActive else {
           self?.highlightManager?.hideHighlightNow()
           return
         }
-        // 点击退出 MC 的预测性抑制（2026-09-20 用户需求：点击窗口后红点立刻消失且不再亮）：
-        // 点击熄灭红点后，退出动画 + 失活确认期间悬停仍会命中动画中的缩略图，
-        // 此处必须保持隐藏——否则红点被重新点亮跟着动画跑，直到失活确认才熄灭。
-        // 解除：endSession（失活确认）/ beginSession（重开 MC）/ TTL 过期或 1.0s 探测自愈。
-        if self?.highlightManager?.isDismissSuppressed == true {
+        // 目标真源：文档/产品目标/MC红点与快捷键目标.md — 悬停有窗才亮；无窗无点。
+        // 目标5 锁在 MissionControlRedDot 内部（lockRestOfSession）。
+        guard tracker.isMCActive else {
           self?.highlightManager?.hideHighlightNow()
           return
         }
         if let window = hoverWindow {
           self?.highlightManager?.showHighlight(on: window.bounds)
-          // 悬停的窗口如果被吸附，脉冲边缘线条提示
           if window.isDocked {
             self?.edgeDockCoordinator?.pulseLine(for: window.windowID)
           }
         } else {
-          // 红点基石策略（2026-09-22 李工裁定「小红点不能丢失」）：
-          // MC 会话期间悬停瞬时未命中（相邻窗边界/缝隙/慢速移入）**一律保持
-          // 当前红点**，不做任何隐藏——只有 MC 退出 / 点击退出 / Esc 才消失。
+          self?.highlightManager?.hideHighlightNow()
         }
       }
 

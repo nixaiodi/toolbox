@@ -59,26 +59,31 @@ class DockAXInspector {
     return checkMissionControlActive().isActive
   }
 
-  /// 单次遍历同时返回 MC 是否激活 + 缩略图列表，避免双重 AX 树遍历
-  func checkMissionControlActive() -> (isActive: Bool, thumbnails: [MCThumbnail]) {
+  /// 单次遍历同时返回 MC 是否激活 + 缩略图列表，避免双重 AX 树遍历。
+  /// assumeExpose=true（方案 E-①）：WindowManager 覆盖层已在 = 系统已确认 MC——
+  /// 跳过 largeSizes≥2 与 Launchpad 尺寸离散鉴别（少窗/两窗大小接近曾被整场误杀，
+  /// 导致无红点且 ⌘W/⌘Q 失效）。真 Launchpad 无覆盖层，仍走原鉴别。
+  func checkMissionControlActive(assumeExpose: Bool = false) -> (isActive: Bool, thumbnails: [MCThumbnail]) {
     guard let pid = dockPID else { return (false, []) }
 
     let dockApp = AXUIElementCreateApplication(pid)
     let context = multiScreenContext
 
-    var largeSizes: [CGSize] = []
-    collectLargeThumbnailSizes(element: dockApp, screens: context.frames, fallbackArea: context.totalArea, sizes: &largeSizes, depth: 0)
+    if !assumeExpose {
+      var largeSizes: [CGSize] = []
+      collectLargeThumbnailSizes(element: dockApp, screens: context.frames, fallbackArea: context.totalArea, sizes: &largeSizes, depth: 0)
 
-    guard largeSizes.count >= 2 else { return (false, []) }
+      guard largeSizes.count >= 2 else { return (false, []) }
 
-    // Launchpad icons are uniform in size; Mission Control thumbnails vary.
-    // If all thumbnails are nearly identical in size, it's Launchpad, not MC.
-    let avgW = largeSizes.map { $0.width }.reduce(0, +) / CGFloat(largeSizes.count)
-    let avgH = largeSizes.map { $0.height }.reduce(0, +) / CGFloat(largeSizes.count)
-    let maxDeviation = largeSizes.map { max(abs($0.width - avgW), abs($0.height - avgH)) }.max() ?? 0
-    let avgDim = (avgW + avgH) / 2
-    if avgDim > 0 && maxDeviation / avgDim < 0.1 {
-      return (false, [])
+      // Launchpad icons are uniform in size; Mission Control thumbnails vary.
+      // If all thumbnails are nearly identical in size, it's Launchpad, not MC.
+      let avgW = largeSizes.map { $0.width }.reduce(0, +) / CGFloat(largeSizes.count)
+      let avgH = largeSizes.map { $0.height }.reduce(0, +) / CGFloat(largeSizes.count)
+      let maxDeviation = largeSizes.map { max(abs($0.width - avgW), abs($0.height - avgH)) }.max() ?? 0
+      let avgDim = (avgW + avgH) / 2
+      if avgDim > 0 && maxDeviation / avgDim < 0.1 {
+        return (false, [])
+      }
     }
 
     // MC 已确认激活，收集完整缩略图（同一次遍历，不再额外调用 collectThumbnailFrames）
@@ -91,7 +96,151 @@ class DockAXInspector {
     // （副屏/谷歌窗口实测）只有这里能发现，不回写则悬停快照永久缺失
     seedIfNewer(results, stamp: walkStamp)
 
+    // assumeExpose 时动画中扫到 0 条也视为 MC 在，由 settle/后续遍历补齐
     return (true, results)
+  }
+
+  /// 当场向 AX 读该缩略图元素的 position/size（CG 坐标，左上原点）。
+  /// - Parameter element: Dock/WM 树里的缩略图 AXButton
+  /// - Returns: 有效框；读失败或 ≤3pt 返回 nil（调用方回退）
+  /// - Note: DOT-1-补6。仅读 pos/size 两次 IPC，远轻于全树 DFS。
+  func liveFrame(for element: AXUIElement) -> CGRect? {
+    guard let p = getPointAttribute(element, kAXPositionAttribute),
+          let s = getSizeAttribute(element, kAXSizeAttribute),
+          s.width > 3, s.height > 3 else {
+      return nil
+    }
+    return CGRect(origin: p, size: s)
+  }
+
+  /// 把 live frame 写回快照同一 axElement 的 axFrame（帧保鲜）。
+  /// - Parameter frame: 刚读到的有效几何
+  /// - Parameter element: 缩略图 AXButton
+  /// - Note: DOT-1-补6/补8。多窗重排时快照会过期；写回后 hitTest 与显示对齐。
+  ///   **补8 加校验**：与旧框面积比须在 1/8～8 且中心距 ≤400pt，否则视为脏 live
+  ///   （动画中间态/读错元素），**禁止写回**——原先无校验写回会毒化快照，
+  ///   造成「多操作几下越来越多窗无红点」的进行性恶化。
+  ///   变化 <0.5pt 不写。失败/不在快照则静默返回。
+  func applyLiveFrame(_ frame: CGRect, for element: AXUIElement) {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let i = cachedThumbnails.firstIndex(where: { CFEqual($0.axElement, element) }) else { return }
+    let old = cachedThumbnails[i]
+    let moved = abs(old.axFrame.minX - frame.minX) > 0.5
+      || abs(old.axFrame.minY - frame.minY) > 0.5
+      || abs(old.axFrame.width - frame.width) > 0.5
+      || abs(old.axFrame.height - frame.height) > 0.5
+    guard moved else { return }
+    // 脏 live 拒写（DOT-1-补8）：面积比与中心距双门闩
+    let oldArea = max(old.axFrame.width * old.axFrame.height, 1)
+    let newArea = max(frame.width * frame.height, 1)
+    let areaRatio = max(oldArea, newArea) / min(oldArea, newArea)
+    let oldC = CGPoint(x: old.axFrame.midX, y: old.axFrame.midY)
+    let newC = CGPoint(x: frame.midX, y: frame.midY)
+    let centerJump = hypot(oldC.x - newC.x, oldC.y - newC.y)
+    guard areaRatio <= 8, centerJump <= 400 else {
+      Logger.debug("applyLiveFrame reject dirty: areaRatio=\(String(format: "%.1f", areaRatio)) jump=\(Int(centerJump))", module: "DockAX")
+      return
+    }
+    cachedThumbnails[i] = MCThumbnail(
+      axElement: old.axElement,
+      axFrame: frame,
+      title: old.title,
+      resolvedTitle: old.resolvedTitle,
+      pid: old.pid,
+      windowID: old.windowID,
+      titleSource: old.titleSource
+    )
+  }
+
+  /// 显示用矩形：**必须落在鼠标附近**（目标3：认出却看不见=未达标）。
+  /// - Note: 权威目标见 文档/产品目标/MC红点与快捷键目标.md。
+  ///   顺序：含鼠标的 live → 含鼠标的命中框 → 鼠标旁小框。
+  ///   **禁止**返回「不含鼠标且远离鼠标」的旧框（Safari/企微来回移时角点画飞）。
+  func displayBounds(for thumbnail: MCThumbnail) -> CGRect {
+    return displayBounds(for: thumbnail, mouse: NSEvent.mouseLocation)
+  }
+
+  /// 同上；mouse 与 hitTest 同采样。
+  func displayBounds(for thumbnail: MCThumbnail, mouse: CGPoint) -> CGRect {
+    let cgMouse = CGWindowHelpers.flippedPointToCG(mouse)
+    let snap = thumbnail.axFrame
+    let live = liveFrame(for: thumbnail.axElement)
+
+    if let live, live.insetBy(dx: -8, dy: -8).contains(cgMouse) {
+      applyLiveFrame(live, for: thumbnail.axElement)
+      return live
+    }
+    if snap.width > 3, snap.height > 3, snap.insetBy(dx: -8, dy: -8).contains(cgMouse) {
+      return snap
+    }
+    // 旧框有效但不含鼠标 = 过期，不得用（会画到别处，体感「无红点」）
+    if let live, live.insetBy(dx: -30, dy: -30).contains(cgMouse) {
+      return live
+    }
+    return CGRect(x: cgMouse.x - 16, y: cgMouse.y - 16, width: 32, height: 32)
+  }
+
+  // MARK: - 统一悬停解析（DOT-1-补7）
+
+  /// 上次 live 刷帧救援时间（未命中重试节流，避免 N×2 次 AX 空转）
+  private var lastLiveReliefAt: CFAbsoluteTime = 0
+
+  /// 统一悬停解析：一次给出「身份 + 与命中一致的显示矩形」。
+  /// - Parameter mouseLocation: AppKit 鼠标（左下原点）
+  /// - Returns: (缩略图, 显示矩形)；未命中为 nil
+  /// - Note: **显示与快捷键必须都走这里**（DOT-1-补7）。画点要几何、⌘W 要身份，
+  ///   但两者的「是谁、在哪」只能由同一次 hitTest 确定；禁止显示另取 live、
+  ///   命中另取快照。未命中时 live 刷帧后重试一次（治「第一次不亮、来回才亮」）。
+  func resolveHoverTarget(mouseLocation: CGPoint) -> (thumbnail: MCThumbnail, displayFrame: CGRect)? {
+    lock.lock()
+    var cached = cachedThumbnails
+    let suspended = fetchSuspended
+    lock.unlock()
+
+    if cached.isEmpty {
+      guard !suspended else { return nil }
+      cached = fetchThumbnails()
+      lock.lock()
+      cachedThumbnails = cached
+      lastCacheTime = Date()
+      lock.unlock()
+    }
+
+    if let thumb = hitTest(thumbnails: cached, mouseLocation: mouseLocation) {
+      let frame = displayBounds(for: thumb, mouse: mouseLocation)
+      return (thumb, frame)
+    }
+
+    // 首次进入救援：快照 frame 过期导致 contains 失败——live 刷帧后立刻重试。
+    // 节流 80ms；治「个别窗第一次不亮、多来回几次才亮」。
+    let now = CFAbsoluteTimeGetCurrent()
+    if now - lastLiveReliefAt >= 0.08 {
+      lastLiveReliefAt = now
+      refreshAllFramesFromLive()
+      lock.lock()
+      cached = cachedThumbnails
+      lock.unlock()
+      if let thumb = hitTest(thumbnails: cached, mouseLocation: mouseLocation) {
+        let frame = displayBounds(for: thumb, mouse: mouseLocation)
+        Logger.debug("AX-HIT after live relief: \(thumb.displayTitle)", module: "DockAX")
+        return (thumb, frame)
+      }
+    }
+    return nil
+  }
+
+  /// 用 liveFrame 刷新快照内全部条目的 axFrame（帧保鲜）。
+  /// - Note: 仅 pos/size 两次 IPC/条；未命中救援与布局重建后调用。失败条目保留旧框。
+  private func refreshAllFramesFromLive() {
+    lock.lock()
+    let thumbs = cachedThumbnails
+    lock.unlock()
+    for t in thumbs {
+      if let live = liveFrame(for: t.axElement) {
+        applyLiveFrame(live, for: t.axElement)
+      }
+    }
   }
 
   /// 设置缓存持续时间（供 MissionControlDetector 根据状态调整）
@@ -114,7 +263,8 @@ class DockAXInspector {
   /// 同时挂起空缓存兜底 fetch 并取消在途延迟重遍历（2026-09-20 修复红点残留：
   /// 退出动画期的脏缓存曾被重新播种，撑住内容区域守卫导致红点永不隐藏）
   func clearMCSnapshot() {
-    refreshWorkItem?.cancel()
+    settleToken &+= 1   // 打断补扫到稳定
+    cancelScheduledRefresh()
     lock.lock()
     fetchSuspended = true
     cachedThumbnails = []
@@ -123,9 +273,69 @@ class DockAXInspector {
     Logger.debug("MC layout cache cleared", module: "DockAX")
   }
 
-  /// 取消在途的延迟快照重遍历（MC 退出时调用）
+  // MARK: - 打开后补扫到稳定（DOT-1-补2，2026-09-22 用户裁定）
+
+  /// 用户实测：开场只扫 0/0.5/1.5s 三次时列表不完整；移到顶部桌面条触发布局变化
+  /// 补扫一次后红点从此稳定。故打开后**补扫到列表不再变化**为止，稳定或超时即停。
+  /// 仅 MC 刚打开约 3s 内付费；稳定后与空闲期零扫描（R1）。
+  private var settleToken: UInt64 = 0
+
+  /// 开始补扫。interval=两次补扫间隔；window=最长持续时间。
+  func startSnapshotSettle(interval: TimeInterval = 0.4, window: TimeInterval = 3.2) {
+    settleToken &+= 1
+    let token = settleToken
+    scheduleSettleStep(token: token, remaining: window, interval: interval, lastSig: nil, stableCount: 0)
+  }
+
+  private func scheduleSettleStep(token: UInt64, remaining: TimeInterval, interval: TimeInterval, lastSig: String?, stableCount: Int) {
+    guard remaining > 0 else {
+      Logger.info("MC snapshot settle window ended", module: "DockAX")
+      return
+    }
+    // 走 force 多槽：不与 miss-heal/布局变化的重扫互相取消
+    scheduleSnapshotRefresh(delay: interval, force: true) { [weak self] in
+      guard let self, token == self.settleToken else { return }
+      let sig = self.snapshotSignature()
+      var stable = stableCount
+      if let lastSig, sig == lastSig {
+        stable += 1
+      } else {
+        stable = 0
+      }
+      // 连续 2 次签名一致 = 列表不再变化
+      if stable >= 2 {
+        Logger.info("MC snapshot settled (\(sig))", module: "DockAX")
+        return
+      }
+      self.scheduleSettleStep(
+        token: token,
+        remaining: remaining - interval,
+        interval: interval,
+        lastSig: sig,
+        stableCount: stable
+      )
+    }
+  }
+
+  /// 快照签名：条目数 + 排序后的标题/几何。两次一致即视为稳定。
+  private func snapshotSignature() -> String {
+    lock.lock()
+    let thumbs = cachedThumbnails
+    lock.unlock()
+    let parts = thumbs
+      .map { t in
+        "\(t.displayTitle)|\(Int(t.axFrame.minX)),\(Int(t.axFrame.minY)),\(Int(t.axFrame.width)),\(Int(t.axFrame.height))"
+      }
+      .sorted()
+    return "\(thumbs.count):" + parts.joined(separator: ";")
+  }
+
+  /// 取消在途的延迟快照重遍历（MC 退出时调用）。含 force 多槽（DOT-1-补）。
   func cancelScheduledRefresh() {
     refreshWorkItem?.cancel()
+    refreshWorkItem = nil
+    for (_, work) in forceRefreshItems { work.cancel() }
+    forceRefreshItems.removeAll()
   }
 
   /// 立即失效缩略图缓存。macOS 27 关闭/最小化窗口后剩余缩略图会重排，
@@ -196,42 +406,97 @@ class DockAXInspector {
   }
 
   /// 立即重遍历一次并播种快照（AX 遍历在后台队列执行）
-  func refreshSnapshotNow() {
+  /// onSeeded：在主线程回调一次（DOT-1：miss-heal 闭环，调用方补 hover）
+  func refreshSnapshotNow(onSeeded: (() -> Void)? = nil) {
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       guard let self else { return }
       let stamp = Date().timeIntervalSince1970   // 遍历开始时间（早于主线程新遍历时丢弃）
       let thumbs = self.fetchThumbnails()
       self.seedIfNewer(thumbs, stamp: stamp)
+      if let onSeeded {
+        DispatchQueue.main.async { onSeeded() }
+      }
     }
   }
 
-  /// 延迟重遍历（合并去抖 + 最小间隔 1s：悬停未命中的连续触发不会饿死重遍历；
-  /// force=true 跳过节流，用于激活时的确定性双遍历。默认 0.6s 覆盖关闭后的重排动画）
+  /// 延迟重遍历（合并去抖 + 最小间隔 1s）。DOT-1：间隔不足时不再整单丢弃，
+  /// 而是推迟到满足最小间隔——「本该有红点却没有」的自愈不会被 1s 门闩饿死。
+  /// force=true 跳过节流，用于激活时的确定性双遍历。默认 0.6s 覆盖关闭后的重排动画。
+  /// DOT-1-补：force 任务**不共用单槽**——原先 0.5s/1.5s 双遍历后者 cancel 前者，
+  /// 激活后前 1.5s 只剩一次重扫（随机缺窗的直接放大器）。
   private var refreshWorkItem: DispatchWorkItem?
+  private var forceRefreshItems: [UUID: DispatchWorkItem] = [:]
   nonisolated(unsafe) private static var lastRefreshAt: TimeInterval = 0
-  func scheduleSnapshotRefresh(delay: TimeInterval = 0.6, force: Bool = false) {
-    if !force, Date().timeIntervalSince1970 - Self.lastRefreshAt < 1.0 { return }
+  func scheduleSnapshotRefresh(delay: TimeInterval = 0.6, force: Bool = false, onSeeded: (() -> Void)? = nil) {
+    var effectiveDelay = delay
+    if !force {
+      let minGapRemaining = 1.0 - (Date().timeIntervalSince1970 - Self.lastRefreshAt)
+      if minGapRemaining > 0 {
+        effectiveDelay = max(delay, minGapRemaining)
+      }
+    }
+    if force {
+      let token = UUID()
+      let work = DispatchWorkItem { [weak self] in
+        self?.forceRefreshItems.removeValue(forKey: token)
+        Self.lastRefreshAt = Date().timeIntervalSince1970
+        self?.refreshSnapshotNow(onSeeded: onSeeded)
+      }
+      forceRefreshItems[token] = work
+      DispatchQueue.main.asyncAfter(deadline: .now() + effectiveDelay, execute: work)
+      return
+    }
     refreshWorkItem?.cancel()
     let work = DispatchWorkItem { [weak self] in
       Self.lastRefreshAt = Date().timeIntervalSince1970
-      self?.refreshSnapshotNow()
+      self?.refreshSnapshotNow(onSeeded: onSeeded)
     }
     refreshWorkItem = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    DispatchQueue.main.asyncAfter(deadline: .now() + effectiveDelay, execute: work)
   }
 
 
   /// 快照种子守卫（2026-09-18）：后台遍历与主线程遍历并发时，只接受开始时间
-  /// 更新的结果——旧遍历后完成不得覆盖新快照（副屏缩略图被旧快照覆盖的根因）
+  /// 更新的结果——旧遍历后完成不得覆盖新快照（副屏缩略图被旧快照覆盖的根因）。
+  /// DOT-1-补（2026-09-22）：**不完整遍历不得抹掉旧窗**。MC 动画/重排途中 AX 可能
+  /// 漏扫若干节点；原先整表替换会让「本次会话随机某个窗」永久失联（用户实测
+  /// 每次打开 MC 故障窗都不同）。以新结果为准更新 frame，对旧有而新无的条目
+  /// 按 axElement/标题+邻近 frame 合并保留。窗口关闭路径会走 invalidateCache
+  /// 清空，不会靠本合并变成幽灵窗。
   nonisolated(unsafe) private static var lastSeedStamp: TimeInterval = 0
   private func seedIfNewer(_ results: [MCThumbnail], stamp: TimeInterval) {
     lock.lock()
     if stamp >= Self.lastSeedStamp {
-      cachedThumbnails = results
+      cachedThumbnails = mergeSnapshots(existing: cachedThumbnails, incoming: results)
       lastCacheTime = Date()
       Self.lastSeedStamp = stamp
     }
     lock.unlock()
+  }
+
+  /// 快照合并：健康遍历（条目不减）直接替换；出现缺洞时把旧条目补回，避免随机丢窗。
+  /// 快照合并：incoming 帧优先；旧有而新无按 axElement/标题+邻近 frame 保留。
+  /// - Note: 补8。原先「incoming 变多则整表替换」会在动画脏遍历时抹掉真窗，
+  ///   进行性「越来越多窗无点」。关闭路径必须 invalidateCache，防幽灵窗。
+  private func mergeSnapshots(existing: [MCThumbnail], incoming: [MCThumbnail]) -> [MCThumbnail] {
+    guard !existing.isEmpty else { return incoming }
+    if incoming.isEmpty { return existing }
+
+    var merged = incoming
+    for old in existing {
+      let covered = merged.contains { m in
+        if CFEqual(m.axElement, old.axElement) { return true }
+        if m.displayTitle == old.displayTitle, !m.displayTitle.isEmpty,
+           m.axFrame.intersects(old.axFrame.insetBy(dx: -4, dy: -4)) {
+          return true
+        }
+        return false
+      }
+      if !covered {
+        merged.append(old)
+      }
+    }
+    return merged
   }
 
   /// 鼠标是否仍在 MC 内容区域内（2026-09-18 用户方案 A：快速移动跨越缩略图缝隙时
@@ -244,14 +509,20 @@ class DockAXInspector {
     let thumbs = cachedThumbnails
     lock.unlock()
     guard !thumbs.isEmpty else { return false }
-    let primaryHeight = NSScreen.screens.first?.frame.height ?? 1112
+    // 统一用 maxY 作 CG zeroY（与 CGWindowHelpers.cgWindowZeroYInAppKit 一致）
+    let primaryHeight = NSScreen.screens.first?.frame.maxY ?? 1112
     let cgMouse = CGPoint(x: appKitMouse.x, y: primaryHeight - appKitMouse.y)
     var union = thumbs[0].axFrame
     for t in thumbs.dropFirst() { union = union.union(t.axFrame) }
     return union.insetBy(dx: -30, dy: -30).contains(cgMouse)
   }
 
-  /// 缓存命中判定（纯本地，无 AX 调用）
+  /// 缓存命中判定（纯本地，无 AX 调用）。
+  /// - Parameter thumbnails: 当前快照
+  /// - Parameter mouseLocation: AppKit 鼠标（左下原点），内部转 CG
+  /// - Returns: 命中缩略图；其 axFrame **就是命中框**，显示层必须与之对齐
+  /// - Note: DOT-1-补6。命中只认 axFrame（外扩 8pt，多命中取面积最小）；
+  ///   缝隙 nearest≤12pt 仅软命中防灭点。显示勿另取一套几何，否则多窗重排丢点。
   private func hitTest(thumbnails: [MCThumbnail], mouseLocation: CGPoint) -> MCThumbnail? {
     guard !thumbnails.isEmpty else { return nil }
 
@@ -275,10 +546,9 @@ class DockAXInspector {
       return match
     }
 
-    // 严格 contains 未命中（缩略图缝隙）：取中心距鼠标最近且 ≤ maxDistance 的缩略图，
-    // 避免快速划过间隙时红点被整段熄灭。
-    // maxDistance 24pt（2026-09-18 用户反馈快速移动红点丢失，16→24 降低灭点率）
-    if let nearest = nearestThumbnail(to: cgMouse, in: thumbnails, maxDistance: 24) {
+    // 严格 contains 未命中（缩略图缝隙）：取矩形距离 ≤12pt 的最近缩略图，避免划过间隙灭点。
+    // 不用更大半径粘住已移走的源窗（DOT-1-补）。
+    if let nearest = nearestThumbnail(to: cgMouse, in: thumbnails, maxDistance: 12) {
       return nearest
     }
     return nil
@@ -582,7 +852,8 @@ class DockAXInspector {
   /// 两个坐标系直接比较时，主屏（全局原点）恰好重合而外接屏永远不相交——
   /// 这正是「外屏缩略图随机缺失、主屏正常」的总根源。转换：cgY = 主屏高 - appkitMaxY。
   private var multiScreenContext: (frames: [CGRect], totalArea: CGFloat) {
-    let primaryHeight = NSScreen.screens.first?.frame.height ?? 1112
+    // 统一用 maxY 作 CG zeroY（与 CGWindowHelpers.cgWindowZeroYInAppKit 一致）
+    let primaryHeight = NSScreen.screens.first?.frame.maxY ?? 1112
     let frames = NSScreen.screens.map { s -> CGRect in
       let f = s.frame
       return CGRect(x: f.minX, y: primaryHeight - f.maxY, width: f.width, height: f.height)
@@ -633,27 +904,34 @@ class DockAXInspector {
       Logger.debug("AX[\(depth)]: role=\(role) title='\(title)' size=(\(Int(s.width)),\(Int(s.height))) pos=(\(Int(p.x)),\(Int(p.y)))", module: "DockAX")
     }
 
-    if role == kAXButtonRole {
-      if let p = pos, let s = size, s.width > 50, s.height > 50 {
+    if role == kAXButtonRole || role == kAXImageRole || role == kAXGroupRole {
+      // 目标2：Safari / 企微图片预览等——**空标题也收**；角色放宽到 Image/Group
+      //（2026-09-23 用户：无红点时快捷键也不灵 = 整窗未入表）。只拒：桌面/Spaces/贴顶 chrome。
+      if let p = pos, let s = size, s.width > 20, s.height > 20 {
         let frame = CGRect(origin: p, size: s)
-        // 面积比按缩略图所在屏的面积校准（单窗口大缩略图不再被主屏校准误拒）
+        let onScreen = frameIntersectsAnyScreen(frame, frames: screens)
+        let notDesktop = !title.hasPrefix("桌面") && !title.hasPrefix("Desktop")
+        let chromeLike = frame.height < 48 && frame.width > (screens.map { $0.width }.max() ?? 2000) * 0.7
+          && frame.minY < 80
+        // 过滤「非窗」大块：必须像缩略图（不能整屏壁纸）
         let area = s.width * s.height
-        let areaRatio = area / screenAreaForThumbnail(frame, frames: screens, fallbackArea: fallbackArea)
-        // 在屏判定：与任意屏幕相交（外接屏在主屏上方/下方时不再被排除）
-        if areaRatio > 0.002, areaRatio < 0.6,
-           frameIntersectsAnyScreen(frame, frames: screens) {
-          if !title.hasPrefix("桌面") && !title.hasPrefix("Desktop") {
-            Logger.debug("THUMB: title='\(title)' role=\(role) frame=(\(Int(p.x)),\(Int(p.y)),\(Int(s.width)),\(Int(s.height)))", module: "DockAX")
-            results.append(MCThumbnail(axElement: element, axFrame: frame, title: title, resolvedTitle: nil, pid: nil, windowID: nil))
+        let screenA = screenAreaForThumbnail(frame, frames: screens, fallbackArea: fallbackArea)
+        let areaRatio = area / max(screenA, 1)
+        if onScreen, notDesktop, !chromeLike, areaRatio > 0.0005, areaRatio < 0.98 {
+          Logger.debug("THUMB: role=\(role) title='\(title)' frame=(\(Int(p.x)),\(Int(p.y)),\(Int(s.width)),\(Int(s.height)))", module: "DockAX")
+          results.append(MCThumbnail(axElement: element, axFrame: frame, title: title, resolvedTitle: nil, pid: nil, windowID: nil))
+        } else {
+          if let prev = cacheSnapshot.first(where: { CFEqual($0.axElement, element) }),
+             !results.contains(where: { CFEqual($0.axElement, prev.axElement) }) {
+            results.append(prev)
           }
         }
       } else {
-        // 瞬时几何读取失败（实测 0×0）：沿用上一份快照中同标题的条目——
-        // AX 属性读取可瞬时失败，失败即整条丢弃会让该窗口的红点消失
-        //（2026-09-20 用户报告「某些窗口不显示红点」的直接原因）
-        if !title.isEmpty, title != "桌面", title != "Desktop",
-           let prev = cacheSnapshot.first(where: { $0.displayTitle == title }),
-           !results.contains(where: { $0.axFrame == prev.axFrame && $0.displayTitle == prev.displayTitle }) {
+        // 瞬时几何失败：按 axElement 回补（标题可空）
+        let prev = cacheSnapshot.first(where: { CFEqual($0.axElement, element) })
+          ?? (title.isEmpty ? nil : cacheSnapshot.first(where: { $0.displayTitle == title }))
+        if let prev,
+           !results.contains(where: { CFEqual($0.axElement, prev.axElement) }) {
           results.append(prev)
         }
       }

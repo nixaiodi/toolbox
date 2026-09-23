@@ -208,18 +208,17 @@ class MissionControlDetector: NSObject, ObservableObject {
     deactivateMissionControl()
   }
 
-  /// MC 激活期间点击左键（切空间/点桌面 = 可能关闭 MC）→ 短延迟后探测一次
-  /// （事件驱动关闭检测；layer 消失 → deactivate，还在 → 零副作用）
+  /// MC 激活期间点击左键（可能退出 MC）→ 探测 + 禁画自愈。
+  /// - Note: 职责拆分（2026-09-23）。**不要 0.35s 过早 restore**——退出动画期
+  ///   isMissionControlActive 仍为 true，提前补画会造成「点完还有零点几秒残留」。
+  ///   仅 1.0s 兜底（点击并未退出时解禁）；真正退出由 layer 消失 → endSession 收口。
   func probeAfterDismissalAction() {
     guard !isSleeping, isMissionControlActive else { return }
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
       guard let self, !self.isSleeping, self.isMissionControlActive else { return }
       self.windowManagerPollTick()
     }
-    // 点击预测性抑制的自愈探测（2026-09-20）：1.0s 后 MC 仍在 = 本次点击并未
-    // 退出 MC（点空白区等边缘情况）→ 通知宿主清除抑制，红点恢复正常点亮。
-    // 用 1.0s 而非 0.3s：退出动画 + 失活 2 帧确认通常 ~0.6s 内完成，0.3s 时
-    // isMissionControlActive 仍为 true（动画未完），提前清除会误放行重新点亮。
+    // 1.0s：MC 仍在 = 本次点击并未退出 → 解除禁画
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
       guard let self, !self.isSleeping, self.isMissionControlActive else { return }
       self.onDismissProbeStillActive?()
@@ -228,12 +227,19 @@ class MissionControlDetector: NSObject, ObservableObject {
 
   /// WindowServer 事件源（SkyLight 连接通知）回报：MC 覆盖层有变化。
   /// 纯事件驱动：MC 开/关由窗口 create/destroy 事件触发探测，不再依赖轮询发现。
+  /// 布局重建后回调（方案 E-③：宿主补 hover）
+  var onSnapshotRebuilt: (() -> Void)?
+
   func surfacesChangedFromWindowServer() {
     windowManagerPollTick()
-    // MC 激活期间收到窗口销毁/重排事件 → 延迟 0.6s 重遍历一次（覆盖重排动画，
-    // 用户裁定：关闭/退出窗口后才重遍历，悬停期间零遍历）
+    // 方案 E-③（2026-09-23 用户「碰顶部就好」机制自动化）：
+    // 布局变化 = 全量重建花名册（invalidate + 立即重扫），重建后补 hover。
+    // 仅 MC 激活期执行——未开 MC 零扫描（用户红线）。
     if isMissionControlActive {
-      dockInspector.scheduleSnapshotRefresh(delay: 0.6)
+      dockInspector.invalidateCache()
+      dockInspector.refreshSnapshotNow { [weak self] in
+        self?.onSnapshotRebuilt?()
+      }
     }
   }
 
@@ -398,8 +404,12 @@ class MissionControlDetector: NSObject, ObservableObject {
   @objc private func activeSpaceDidChange() {
     guard !isSleeping else { return }
     if isMissionControlActive {
-      Logger.info("Space changed while MC active — instant deactivation (P-8)", module: "MCDetect")
-      deactivateMissionControl()
+      // 开 MC 本身伴随 Space 通知。多代理：通知反序会误 endSession→锁死红点。
+      // 仅当 expose 层已消失才失活。
+      Logger.debug("Space changed while MC active — verify layers before deactivate", module: "MCDetect")
+      if !exposeSurfacePresent() {
+        deactivateMissionControl()
+      }
       return
     }
     // 打开 MC / 切空间：arm 突发扫描窗（0.15s 密集 2s）+ 立即一次廉价 layer 探测——
@@ -515,7 +525,8 @@ class MissionControlDetector: NSObject, ObservableObject {
     if isAXExposePending {
       pendingAXExposeActivation = false
     }
-    let result = dockInspector.checkMissionControlActive()
+    // 方案 E-①：覆盖层已在 = 系统已确认 MC，跳过 Launchpad/largeSizes 门闩
+    let result = dockInspector.checkMissionControlActive(assumeExpose: exposeSurfacePresent())
     let hasThumbnails = result.isActive
 
     if hasThumbnails {
@@ -557,10 +568,10 @@ class MissionControlDetector: NSObject, ObservableObject {
         if currentState {
           Logger.info("Mission Control activated", module: "MCDetect")
           self.dockInspector.setMCSnapshot(result.thumbnails)
-          // 双遍历（2026-09-18 用户裁定）：0.5s 后再遍历一次，确保缩略图
-          // 全部就位（外接屏/慢速弹出的缩略图），主屏外接屏都覆盖
-          self.dockInspector.scheduleSnapshotRefresh(delay: 0.5, force: true)
-          self.dockInspector.scheduleSnapshotRefresh(delay: 1.5, force: true)
+          // DOT-1-补2（2026-09-22 用户裁定）：开场死板双遍历（0.5/1.5s）扫不全——
+          // 改为「补扫到列表不再变化」（约 3s 内，稳定即停）。用户实测：布局一变
+          // 补扫一次后红点从此稳定，故把该动作自动化。
+          self.dockInspector.startSnapshotSettle()
           self.onMissionControlActivated?()
         } else {
           Logger.info("Mission Control deactivated", module: "MCDetect")

@@ -1,11 +1,10 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
 // HighlightOverlayManager.swift
-// 工具箱 MC 悬停覆盖层管理
+// MC 红点 — 事件入口 + 会话锁；**显示全部委托 MissionControlRedDot**
 //
-// 管理 HighlightOverlayWindow 的显示/隐藏/移动。
-// 零动画：setFrame 走 CATransaction.setDisableActions，orderFront 仅首次。
-// bounds 为 CGWindow 坐标系（左上原点），内部转 AppKit 后直接 setFrame。
+// 产品目标（权威）：`文档/产品目标/MC红点与快捷键目标.md`
+// 认出就必须看见；框不盖鼠标则钉鼠标旁；点击退出本会话锁死。
 
 import AppKit
 
@@ -25,127 +24,66 @@ class HighlightOverlayManager: EventHandler {
     Logger.warning("HighlightOverlayManager: tap disabled", module: "Badge")
   }
 
-  // MARK: - Properties
-
-  private var overlayWindow: HighlightOverlayWindow?
-  private var currentHoverBounds: CGRect?
-  /// 快速跨缩略图缝隙时 hit-test 会短暂 nil；延迟隐藏避免红点闪烁丢失。
-  private var pendingHideWork: DispatchWorkItem?
-  private let hideLinger: TimeInterval = 0.45
+  // MARK: - Dependencies
 
   weak var hoverTracker: WindowHoverTracker?
   weak var actionExecutor: WindowActionExecutor?
   var onDockedWindowClicked: ((CGWindowID, pid_t) -> Void)?
   private weak var eventTapManager: EventTapManager?
 
-  /// 点击退出 MC 的预测性抑制窗口（2026-09-20 用户需求：点击窗口后红点必须立刻消失且不再亮）。
-  ///
-  /// 背景：P-8b 在 leftMouseDown 时已经 `hideHighlightNow()` 熄灭红点，但 MC 退出
-  /// 动画 + 失活 2 帧确认期间（~0.3-0.6s），0.25s 兜底轮询 / mouseMoved 仍会命中
-  /// **动画中的缩略图**（bounds 持续变化 → sink 触发）→ `showHighlight` 把红点
-  /// 重新点亮并跟着动画跑，直到失活确认才熄灭——用户体感"点了之后等一会儿才消失"。
-  ///
-  /// 抑制窗口内宿主的 sink 不执行 `showHighlight`（AppDelegate 侧判
-  /// `isDismissSuppressed`）。解除条件三路：
-  /// 1. `endSession()`（失活确认 = 权威信号，正常路径在 ~0.6s 内解除）
-  /// 2. `beginSession()`（抑制期内重开 MC——否则新会话红点点不亮）
-  /// 3. TTL 过期自愈（点击并未退出 MC 的边缘情况，如点 MC 空白区；
-  ///    另有 `onDismissProbeStillActive` 探测在 1.0s 提前解除）
-  private var dismissSuppressUntil: CFAbsoluteTime = 0
-  private let dismissSuppressTTL: TimeInterval = 1.5
+  // MARK: - Red Dot (display)
 
-  /// 是否处于"点击后禁止重新点亮"的抑制窗口内
-  var isDismissSuppressed: Bool {
-    CFAbsoluteTimeGetCurrent() < dismissSuppressUntil
-  }
+  private let redDot = MissionControlRedDot()
+  private var pendingHoverWork: DispatchWorkItem?
+  private var lastHoverUpdateTime: CFAbsoluteTime = 0
+  private let hoverUpdateMinInterval: CFTimeInterval = 0.03
 
-  /// 点击熄灭红点的同时开启抑制（只在点击退出路径调用；红点按钮点击不设）
-  func beginDismissSuppression() {
-    dismissSuppressUntil = CFAbsoluteTimeGetCurrent() + dismissSuppressTTL
-  }
+  // MARK: - Session（目标 1/5）
 
-  /// 清除抑制（失活确认 / 重开 MC / 探测发现 MC 仍在）
-  func clearDismissSuppression() {
-    dismissSuppressUntil = 0
-  }
-
-  // MARK: - Public Methods
-
-  /// P-7：MC 会话开始——tap 注册覆盖**整个会话期**（含无高亮时刻），
-  /// mouseMoved 才能从"空白处进入缩略图"的第一刻就被捕获，实现即时显点。
-  /// 会话结束时 endSession() 注销；MC 非激活期 tap 仍为零开销（P-1 语义不变）。
+  /// MC 会话开始：解锁红点 + 会话期 tap
   func beginSession() {
-    clearDismissSuppression()   // 抑制期内重开 MC：新会话红点必须正常点亮
+    redDot.beginSession()
     enableBadgeEventTap()
   }
 
-  /// P-7：MC 会话结束——隐藏高亮并注销 tap（会话期注册的对称收口）。
-  /// 失活确认 = 预测性抑制的权威解除信号（点击路径的 TTL 只是兜底）。
+  /// MC 会话结束：立即无点、锁死、注销 tap
   func endSession() {
-    clearDismissSuppression()
-    hideHighlightNow()
+    redDot.endSession()
+    pendingHoverWork?.cancel()
+    pendingHoverWork = nil
     disableBadgeEventTap()
   }
 
-  /// 在指定 bounds 上显示红点（零动画，直接跳变）
+  /// 目标5：点击退出 → 本会话不再显示
+  func lockRedDotsForRestOfSession() {
+    redDot.lockRestOfSession()
+  }
+
+  // MARK: - Display API（宿主 AppDelegate sink 调用）
+
+  /// 目标3：认出窗就必须看见。bounds=命中框；内部会保证落在鼠标可见处。
   func showHighlight(on bounds: CGRect) {
-    pendingHideWork?.cancel()
-    pendingHideWork = nil
-    guard bounds != currentHoverBounds else { return }
-    // 红点基石策略（2026-09-22）：**不管什么窗口都显示红点**——
-    // 移除 14px 最小尺寸守卫（小窗/辅助窗也必须有点）。AX 动画期的中间态
-    // 小 frame 也直接画（点会相对偏大一瞬，优于丢失）。
-    currentHoverBounds = bounds
-
-    if overlayWindow == nil {
-      let w = HighlightOverlayWindow()
-      w.highlightView?.onCloseClick = { [weak self] in self?.handleCloseClick() }
-      overlayWindow = w
-    }
-    guard let overlay = overlayWindow else { return }
-
-    // CG → AppKit 坐标，overlay 与缩略图等大（红点画在内部，无需外扩）
-    let frame = CGWindowHelpers.cgRectToFlipped(bounds)
-
-    let wasVisible = overlay.isVisible
-    overlay.setFrame(frame, display: true)
-    if !wasVisible {
-      overlay.orderFrontRegardless()
-    }
-    // P-7：强制整体重绘，确保红点画在新 frame 的正确位置（消灭跳变期裁剪伪影）
-    overlay.contentView?.needsDisplay = true
+    pendingHoverWork?.cancel() // 不取消 trailing 的 update，只清 hide
+    redDot.show(cgFrame: bounds, appKitMouse: NSEvent.mouseLocation)
   }
 
-  /// 隐藏（默认 linger，跨缝不闪；意图性关闭用 hideHighlightNow）。
-  /// P-7：只隐藏视觉，**不再注销 tap**——会话期内 tap 常驻。
   func hideHighlight() {
-    pendingHideWork?.cancel()
-    let work = DispatchWorkItem { [weak self] in
-      guard let self else { return }
-      self.pendingHideWork = nil
-      self.doHideHighlight()
-    }
-    pendingHideWork = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + hideLinger, execute: work)
+    hideHighlightNow()
   }
 
-  /// 立即隐藏（Esc / 点击退出 / 会话结束 / 按住 ⌘ 等意图性关闭）
+  /// 立即隐藏（无悬停 / 意图性关闭）
   func hideHighlightNow() {
-    pendingHideWork?.cancel()
-    pendingHideWork = nil
-    doHideHighlight()
-  }
-
-  private func doHideHighlight() {
-    currentHoverBounds = nil
-    overlayWindow?.orderOut(nil)
+    pendingHoverWork?.cancel()
+    pendingHoverWork = nil
+    redDot.hide()
   }
 
   // MARK: - Close
 
+  /// 点关窗钮：只关窗，**不**锁会话（仍可继续亮红点）
   private func handleCloseClick() {
     guard let hover = hoverTracker?.getThreadSafeHoverWindow() else { return }
-    hideHighlightNow()
+    redDot.hide()
     guard let executor = actionExecutor else { return }
     Logger.info("Close: '\(hover.windowName ?? "?")'", module: "Badge")
     executor.closeWindow(
@@ -180,79 +118,57 @@ class HighlightOverlayManager: EventHandler {
 
   // MARK: - EventHandler
 
-  /// P-7：mouseMoved 节流阈值（30ms ≈ 33Hz 上限；AX 缩略图缓存 200ms，多为缓存命中）
-  private var lastHoverUpdateTime: CFAbsoluteTime = 0
-  private let hoverUpdateMinInterval: CFTimeInterval = 0.03
-
   func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> EventTapResult {
     if type == .mouseMoved {
-      // P-7：事件直驱悬停更新——移到 A 即显 A、移到 B 即显 B，无 100ms 轮询跟随
-      let now = CFAbsoluteTimeGetCurrent()   // 坑#9：计时一律 CFAbsoluteTimeGetCurrent
-      if now - lastHoverUpdateTime >= hoverUpdateMinInterval {
+      let now = CFAbsoluteTimeGetCurrent()
+      let elapsed = now - lastHoverUpdateTime
+      if elapsed >= hoverUpdateMinInterval {
         lastHoverUpdateTime = now
         hoverTracker?.updateHoverNow()
-      }
-      if event.flags.contains(.maskCommand) {
-        DispatchQueue.main.async { self.hideHighlightNow() }
+      } else {
+        // 尾帧补采样（甩到目标窗停住不丢最后一拍）
+        let delay = hoverUpdateMinInterval - elapsed
+        pendingHoverWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+          guard let self else { return }
+          self.pendingHoverWork = nil
+          self.lastHoverUpdateTime = CFAbsoluteTimeGetCurrent()
+          self.hoverTracker?.updateHoverNow()
+        }
+        pendingHoverWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
       }
       return .passthrough
     }
 
     if type == .keyDown {
-      if event.getIntegerValueField(.keyboardEventKeycode) == 48, event.flags.contains(.maskCommand) {
-        DispatchQueue.main.async { self.hideHighlightNow() }
-        return .passthrough
-      }
-      // P-8b：Esc（keycode 53）是 MC 的标准退出键——预测性熄灭红点，
-      // 不等 MC 退出动画走完（空间切换/层消失信号都晚于用户动作）。
       if event.getIntegerValueField(.keyboardEventKeycode) == 53 {
-        DispatchQueue.main.async { self.hideHighlightNow() }
+        // Esc 退出 MC → 目标5 锁死
+        DispatchQueue.main.async { self.lockRedDotsForRestOfSession() }
       }
       return .passthrough
     }
 
     guard type == .leftMouseDown else { return .passthrough }
 
-    // 红点优先
-    if processCloseDotClick(event: event) == .consume { return .consume }
+    if redDot.hitCloseDot(cgEventLocation: event.location) {
+      DispatchQueue.main.async { [weak self] in self?.handleCloseClick() }
+      return .consume
+    }
 
-    // 已吸附窗口主体点击（点吸附窗 MC 同样退出 → 同样需要预测性抑制）
     if let hover = hoverTracker?.queryHoverWindowAtMouse(), hover.isDocked, hover.windowID > 0 {
-      beginDismissSuppression()
-      hideHighlightNow()
+      lockRedDotsForRestOfSession()
       onDockedWindowClicked?(hover.windowID, hover.pid)
       return .consume
     }
 
-    // P-8b：MC 里点击缩略图（非吸附窗）= 选中窗口退出 MC——预测性熄灭红点。
-    // 事件继续 passthrough（原生选中不受影响）。
-    // ⚠ 2026-09-20 用户需求：点击窗口后红点必须立刻消失且**不再被重新点亮**。
-    // 此前熄灭后，退出动画 + 失活确认期间的兜底轮询/ mouseMoved 会命中动画中的
-    // 缩略图，经 sink 的 showHighlight 把红点重新点亮——现在由抑制窗口挡住
-    //（AppDelegate sink 判 isDismissSuppressed；解除见 dismissSuppressUntil 注释）。
-    // 若点击并未真正退出 MC（点空白区等边缘情况），TTL 过期或 1.0s 探测自愈。
-    beginDismissSuppression()
-    hideHighlightNow()
+    // 目标5：点在**窗口上**（选中退出）→ 本会话锁死。
+    // 点空白只灭不锁（多代理：任意点击锁死会导致整场无点）。
+    if hoverTracker?.queryHoverWindowAtMouse() != nil {
+      lockRedDotsForRestOfSession()
+    } else {
+      redDot.hide()
+    }
     return .passthrough
-  }
-
-  private func processCloseDotClick(event: CGEvent) -> EventTapResult {
-    guard let overlay = overlayWindow, overlay.isVisible,
-          let hv = overlay.highlightView else {
-      return .passthrough
-    }
-
-    let appKitPoint = CGWindowHelpers.cgToFlipped(event.location)
-    let localPoint = CGPoint(
-      x: appKitPoint.x - overlay.frame.origin.x,
-      y: appKitPoint.y - overlay.frame.origin.y
-    )
-
-    guard hv.closeDotRect.insetBy(dx: -5, dy: -5).contains(localPoint) else {
-      return .passthrough
-    }
-
-    DispatchQueue.main.async { [weak self] in self?.handleCloseClick() }
-    return .consume
   }
 }
