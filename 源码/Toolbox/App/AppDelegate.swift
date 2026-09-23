@@ -395,8 +395,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
           self?.highlightManager?.hideHighlightNow()
           return
         }
-        // 目标3/5：悬停有窗才亮；无窗立即无点；本会话点过后 redDotsEnabled=false 不再亮。
-        guard tracker.isMCActive, self?.highlightManager?.redDotsEnabled == true else {
+        // 目标真源：文档/产品目标/MC红点与快捷键目标.md — 悬停有窗才亮；无窗无点。
+        // 目标5 锁在 MissionControlRedDot 内部（lockRestOfSession）。
+        guard tracker.isMCActive else {
           self?.highlightManager?.hideHighlightNow()
           return
         }
@@ -406,7 +407,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             self?.edgeDockCoordinator?.pulseLine(for: window.windowID)
           }
         } else {
-          // 目标3：没悬停 = 立即无点（不留 linger）
           self?.highlightManager?.hideHighlightNow()
         }
       }
