@@ -47,60 +47,54 @@ class WindowHoverTracker: NSObject, ObservableObject {
     return currentHoverWindow
   }
 
+  /// ⌘Q/⌘W 入口：与 pollUpdate **同一条** resolveHoverTarget + makeHoverWindow——
+  /// 身份与画点矩形必须同源（DOT-1-补7）。
   func queryHoverWindowAtMouse() -> HoverWindow? {
     guard isMCActive else { return nil }
     let mouseLocation = NSEvent.mouseLocation
-
-    guard let thumbnail = dockInspector.getThumbnailAtForHover(mouseLocation: mouseLocation) else {
+    guard let hit = dockInspector.resolveHoverTarget(mouseLocation: mouseLocation) else {
       return nil
     }
+    let hoverWindow = makeHoverWindow(thumbnail: hit.thumbnail, displayFrame: hit.displayFrame)
+    lock.lock()
+    currentHoverWindow = hoverWindow
+    lock.unlock()
+    Logger.debug("Hover(query): \(hoverWindow.ownerName) wid=\(hoverWindow.windowID)", module: "HoverTrack")
+    return hoverWindow
+  }
 
+  /// 由统一解析结果构造 HoverWindow（显示 bounds + 快捷键身份都取自此）。
+  /// - Parameter thumbnail: resolveHoverTarget 命中的缩略图
+  /// - Parameter displayFrame: 与命中一致的显示矩形（已由 displayBounds 对齐）
+  /// - Note: DOT-1-补7。禁止在构造时再 live 读一套框——那会再次分叉。
+  private func makeHoverWindow(thumbnail: DockAXInspector.MCThumbnail, displayFrame: CGRect) -> HoverWindow {
     let ownerName = thumbnail.displayTitle
-
     if let match = dockInspector.matchThumbnailToCGWindow(thumbnail: thumbnail) {
       let isDocked = dockedWindowChecker?(match.windowID, match.pid) ?? false
-      let hoverWindow = HoverWindow(
+      return HoverWindow(
         pid: match.pid,
         windowID: match.windowID,
         ownerName: match.ownerName,
         windowName: match.windowName,
-        bounds: dockInspector.displayBounds(for: thumbnail),
+        bounds: displayFrame,
         bundleIdentifier: NSRunningApplication(processIdentifier: match.pid)?.bundleIdentifier,
         axElement: thumbnail.axElement,
         isDocked: isDocked
       )
-
-      lock.lock()
-      currentHoverWindow = hoverWindow
-      lock.unlock()
-
-      Logger.debug("Hover: \(match.ownerName) wid=\(match.windowID)", module: "HoverTrack")
-      return hoverWindow
-    } else if let docked = dockedWindowResolver?(ownerName, thumbnail.axFrame) {
-      lock.lock()
-      currentHoverWindow = docked
-      lock.unlock()
-      Logger.debug("Hover (docked): \(docked.ownerName) wid=\(docked.windowID)", module: "HoverTrack")
-      return docked
-    } else {
-      let hoverWindow = HoverWindow(
-        pid: 0,
-        windowID: 0,
-        ownerName: ownerName,
-        windowName: nil,
-        bounds: dockInspector.displayBounds(for: thumbnail),
-        bundleIdentifier: nil,
-        axElement: thumbnail.axElement,
-        isDocked: false
-      )
-
-      lock.lock()
-      currentHoverWindow = hoverWindow
-      lock.unlock()
-
-      Logger.debug("Hover (title only): \(ownerName)", module: "HoverTrack")
-      return hoverWindow
     }
+    if let docked = dockedWindowResolver?(ownerName, displayFrame) {
+      return docked
+    }
+    return HoverWindow(
+      pid: 0,
+      windowID: 0,
+      ownerName: ownerName,
+      windowName: nil,
+      bounds: displayFrame,
+      bundleIdentifier: nil,
+      axElement: thumbnail.axElement,
+      isDocked: false
+    )
   }
 
   func clearHoverWindow() {
@@ -177,9 +171,9 @@ class WindowHoverTracker: NSObject, ObservableObject {
     Logger.info("Window hover tracking stopped", module: "HoverTrack")
   }
 
-  /// 采样一次鼠标悬停并写入 currentHoverWindow（mouseMoved / 0.25s 兜底 / 补扫回调入口）。
-  /// - Note: DOT-1-补6。bounds 必须走 displayBounds——与 hitTest 的 axFrame 对齐
-  ///   （live 覆盖鼠标才用 live，否则用命中框），禁止显示层另取一套几何。
+  /// 采样一次鼠标悬停（mouseMoved / 0.25s 兜底 / 补扫回调）。
+  /// - Note: DOT-1-补7。与 queryHoverWindowAtMouse **同一条** resolveHoverTarget
+  ///   + makeHoverWindow——画点与快捷键不得分叉。
   private func pollUpdate() {
     guard isMCActive else {
       setCurrentHoverWindowIfChanged(nil)
@@ -188,42 +182,14 @@ class WindowHoverTracker: NSObject, ObservableObject {
 
     let mouseLocation = NSEvent.mouseLocation
 
-    guard let thumbnail = dockInspector.getThumbnailAtForHover(mouseLocation: mouseLocation) else {
+    guard let hit = dockInspector.resolveHoverTarget(mouseLocation: mouseLocation) else {
       // 未命中自愈：快照可能缺窗/框过期，强制重扫后回 hover
       scheduleMissHeal()
       setCurrentHoverWindowIfChanged(nil)
       return
     }
-    Logger.debug("POLL: mouse=\(mouseLocation) -> \(thumbnail.displayTitle) frame=\(thumbnail.axFrame)", module: "HoverTrack")
-
-    if let match = dockInspector.matchThumbnailToCGWindow(thumbnail: thumbnail) {
-      let isDocked = dockedWindowChecker?(match.windowID, match.pid) ?? false
-      let hoverWindow = HoverWindow(
-        pid: match.pid,
-        windowID: match.windowID,
-        ownerName: match.ownerName,
-        windowName: match.windowName,
-        bounds: dockInspector.displayBounds(for: thumbnail),
-        bundleIdentifier: NSRunningApplication(processIdentifier: match.pid)?.bundleIdentifier,
-        axElement: thumbnail.axElement,
-        isDocked: isDocked
-      )
-      setCurrentHoverWindowIfChanged(hoverWindow)
-    } else if let docked = dockedWindowResolver?(thumbnail.displayTitle, thumbnail.axFrame) {
-      setCurrentHoverWindowIfChanged(docked)
-    } else {
-      let hoverWindow = HoverWindow(
-        pid: 0,
-        windowID: 0,
-        ownerName: thumbnail.displayTitle,
-        windowName: nil,
-        bounds: dockInspector.displayBounds(for: thumbnail),
-        bundleIdentifier: nil,
-        axElement: thumbnail.axElement,
-        isDocked: false
-      )
-      setCurrentHoverWindowIfChanged(hoverWindow)
-    }
+    Logger.debug("POLL: mouse=\(mouseLocation) -> \(hit.thumbnail.displayTitle) frame=\(hit.displayFrame)", module: "HoverTrack")
+    setCurrentHoverWindowIfChanged(makeHoverWindow(thumbnail: hit.thumbnail, displayFrame: hit.displayFrame))
   }
 
   /// 写入悬停窗；有值时总是重发（@Published），保证显示层有机会补画。

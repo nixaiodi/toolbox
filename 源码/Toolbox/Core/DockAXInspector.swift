@@ -144,23 +144,23 @@ class DockAXInspector {
   /// - Parameter thumbnail: hitTest 命中的缩略图（其 axFrame 即命中框）
   /// - Returns: 与「判定鼠标在此窗上」尽量同一套矩形
   /// - Note: **DOT-1-补6 多窗丢点主因**。原先 displayBounds 优先 liveFrame、
-  ///   hitTest 却用 axFrame——多窗大小不一且来回移动重排时两套矩形分叉：
-  ///   命中 A 的旧框、点画在 A 的新位置（别处），鼠标下看起来就是没点；
-  ///   ⌘W 走 axElement→关对窗，故「快捷键仍好使」。
+  ///   hitTest 却用 axFrame——多窗大小不一且来回移动重排时两套矩形分叉。
   ///   现策略：live 若覆盖鼠标则用 live（并写回快照保鲜）；否则用命中框 axFrame
   ///   （与 hitTest 一致）；两者皆无则鼠标旁兜底。
   func displayBounds(for thumbnail: MCThumbnail) -> CGRect {
-    let mouse = NSEvent.mouseLocation
+    return displayBounds(for: thumbnail, mouse: NSEvent.mouseLocation)
+  }
+
+  /// 同上，鼠标位置由调用方传入（与 hitTest 同一采样，避免多线程下 mouse 漂移）。
+  func displayBounds(for thumbnail: MCThumbnail, mouse: CGPoint) -> CGRect {
     let cgMouse = CGWindowHelpers.flippedPointToCG(mouse)
 
     if let live = liveFrame(for: thumbnail.axElement) {
       applyLiveFrame(live, for: thumbnail.axElement)
-      // live 覆盖鼠标 = 当前视觉就在此框上，画 live 与眼睛一致
       if live.insetBy(dx: -8, dy: -8).contains(cgMouse) {
         return live
       }
     }
-    // 命中框（hitTest 用的 axFrame）：保证点至少落在「判定命中」的矩形上
     let snap = thumbnail.axFrame
     if snap.width > 3, snap.height > 3 {
       return snap
@@ -169,6 +169,68 @@ class DockAXInspector {
       return live
     }
     return CGRect(x: cgMouse.x - 14, y: cgMouse.y - 14, width: 28, height: 28)
+  }
+
+  // MARK: - 统一悬停解析（DOT-1-补7）
+
+  /// 上次 live 刷帧救援时间（未命中重试节流，避免 N×2 次 AX 空转）
+  private var lastLiveReliefAt: CFAbsoluteTime = 0
+
+  /// 统一悬停解析：一次给出「身份 + 与命中一致的显示矩形」。
+  /// - Parameter mouseLocation: AppKit 鼠标（左下原点）
+  /// - Returns: (缩略图, 显示矩形)；未命中为 nil
+  /// - Note: **显示与快捷键必须都走这里**（DOT-1-补7）。画点要几何、⌘W 要身份，
+  ///   但两者的「是谁、在哪」只能由同一次 hitTest 确定；禁止显示另取 live、
+  ///   命中另取快照。未命中时 live 刷帧后重试一次（治「第一次不亮、来回才亮」）。
+  func resolveHoverTarget(mouseLocation: CGPoint) -> (thumbnail: MCThumbnail, displayFrame: CGRect)? {
+    lock.lock()
+    var cached = cachedThumbnails
+    let suspended = fetchSuspended
+    lock.unlock()
+
+    if cached.isEmpty {
+      guard !suspended else { return nil }
+      cached = fetchThumbnails()
+      lock.lock()
+      cachedThumbnails = cached
+      lastCacheTime = Date()
+      lock.unlock()
+    }
+
+    if let thumb = hitTest(thumbnails: cached, mouseLocation: mouseLocation) {
+      let frame = displayBounds(for: thumb, mouse: mouseLocation)
+      return (thumb, frame)
+    }
+
+    // 首次进入救援：快照 frame 过期导致 contains 失败——live 刷帧后立刻重试。
+    // 节流 80ms；治「个别窗第一次不亮、多来回几次才亮」。
+    let now = CFAbsoluteTimeGetCurrent()
+    if now - lastLiveReliefAt >= 0.08 {
+      lastLiveReliefAt = now
+      refreshAllFramesFromLive()
+      lock.lock()
+      cached = cachedThumbnails
+      lock.unlock()
+      if let thumb = hitTest(thumbnails: cached, mouseLocation: mouseLocation) {
+        let frame = displayBounds(for: thumb, mouse: mouseLocation)
+        Logger.debug("AX-HIT after live relief: \(thumb.displayTitle)", module: "DockAX")
+        return (thumb, frame)
+      }
+    }
+    return nil
+  }
+
+  /// 用 liveFrame 刷新快照内全部条目的 axFrame（帧保鲜）。
+  /// - Note: 仅 pos/size 两次 IPC/条；未命中救援与布局重建后调用。失败条目保留旧框。
+  private func refreshAllFramesFromLive() {
+    lock.lock()
+    let thumbs = cachedThumbnails
+    lock.unlock()
+    for t in thumbs {
+      if let live = liveFrame(for: t.axElement) {
+        applyLiveFrame(live, for: t.axElement)
+      }
+    }
   }
 
   /// 设置缓存持续时间（供 MissionControlDetector 根据状态调整）
