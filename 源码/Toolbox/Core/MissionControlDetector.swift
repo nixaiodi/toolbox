@@ -208,18 +208,22 @@ class MissionControlDetector: NSObject, ObservableObject {
     deactivateMissionControl()
   }
 
-  /// MC 激活期间点击左键（切空间/点桌面 = 可能关闭 MC）→ 短延迟后探测一次
-  /// （事件驱动关闭检测；layer 消失 → deactivate，还在 → 零副作用）
+  /// MC 激活期间点击左键（可能退出 MC）→ 短延迟探测 + 禁画自愈。
+  /// - Note: 职责拆分（2026-09-23）：0.35s 仍在 MC 多半是点空白/未退出——
+  ///   提前解除「点击禁画」并补画；1.0s 兜底再解一次。真正退出由 layer 消失
+  ///   → deactivate → endSession 权威收口。
   func probeAfterDismissalAction() {
     guard !isSleeping, isMissionControlActive else { return }
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
       guard let self, !self.isSleeping, self.isMissionControlActive else { return }
       self.windowManagerPollTick()
     }
-    // 点击预测性抑制的自愈探测（2026-09-20）：1.0s 后 MC 仍在 = 本次点击并未
-    // 退出 MC（点空白区等边缘情况）→ 通知宿主清除抑制，红点恢复正常点亮。
-    // 用 1.0s 而非 0.3s：退出动画 + 失活 2 帧确认通常 ~0.6s 内完成，0.3s 时
-    // isMissionControlActive 仍为 true（动画未完），提前清除会误放行重新点亮。
+    // 0.35s：MC 仍在 = 本次点击多半没退出 → 解除禁画（正常悬停恢复）
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+      guard let self, !self.isSleeping, self.isMissionControlActive else { return }
+      self.onDismissProbeStillActive?()
+    }
+    // 1.0s 兜底（覆盖 0.35s 时层抖动误判仍 active）
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
       guard let self, !self.isSleeping, self.isMissionControlActive else { return }
       self.onDismissProbeStillActive?()

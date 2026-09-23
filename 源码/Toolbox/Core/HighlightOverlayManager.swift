@@ -38,30 +38,26 @@ class HighlightOverlayManager: EventHandler {
   var onDockedWindowClicked: ((CGWindowID, pid_t) -> Void)?
   private weak var eventTapManager: EventTapManager?
 
-  /// 点击退出 MC 的预测性抑制窗口（2026-09-20 用户需求：点击窗口后红点必须立刻消失且不再亮）。
+  /// 角色 C：点击后短抑制（**只**防「退出动画期把点又点亮」，2026-09-23 职责拆分）。
   ///
-  /// 背景：P-8b 在 leftMouseDown 时已经 `hideHighlightNow()` 熄灭红点，但 MC 退出
-  /// 动画 + 失活 2 帧确认期间（~0.3-0.6s），0.25s 兜底轮询 / mouseMoved 仍会命中
-  /// **动画中的缩略图**（bounds 持续变化 → sink 触发）→ `showHighlight` 把红点
-  /// 重新点亮并跟着动画跑，直到失活确认才熄灭——用户体感"点了之后等一会儿才消失"。
-  ///
-  /// 抑制窗口内宿主的 sink 不执行 `showHighlight`（AppDelegate 侧判
-  /// `isDismissSuppressed`）。解除条件三路：
-  /// 1. `endSession()`（失活确认 = 权威信号，正常路径在 ~0.6s 内解除）
-  /// 2. `beginSession()`（抑制期内重开 MC——否则新会话红点点不亮）
-  /// 3. TTL 过期自愈（点击并未退出 MC 的边缘情况，如点 MC 空白区；
-  ///    另有 `onDismissProbeStillActive` 探测在 1.0s 提前解除）
+  /// 历史：2026-09-20 为「点完红点不要赖着」写了 1.5s 禁画；副作用是点空白后
+  /// 正常悬停也不亮，与快捷键不对称（⌘W 不看本开关）。
+  /// 现语义：
+  /// - **纯悬停永不进入本抑制**
+  /// - 仅 `leftMouseDown`（点缩略图/空白 = 可能退出 MC）后短暂抑制
+  /// - `endSession`（MC 确认关闭）= 权威收口，点不再出现
+  /// - 探测/超时发现 MC **仍在** → 立刻解除并补画（点击并未退出）
+  /// - 角色 A 指示点、角色 B 关窗按钮在抑制期内一同隐藏，避免残留
   private var dismissSuppressUntil: CFAbsoluteTime = 0
-  private let dismissSuppressTTL: TimeInterval = 1.5
+  private let dismissSuppressTTL: TimeInterval = 0.8
 
-  /// 是否处于"点击后禁止重新点亮"的抑制窗口内
+  /// 是否处于「点击退出预测期」——只拦画点，不拦识别/快捷键
   var isDismissSuppressed: Bool {
     CFAbsoluteTimeGetCurrent() < dismissSuppressUntil
   }
 
-  /// 点击熄灭红点的同时开启抑制（只在点击退出路径调用；红点按钮点击不设）。
-  /// - Note: 补8：TTL 到期后安排一次恢复——快捷键不看抑制、红点看抑制，
-  ///   「点击后一段时间无点但 ⌘W 好使」会与本窗口重叠。TTL 自愈调用 restore。
+  /// 点击后开启短抑制 + 熄灭（仅点击路径；关窗按钮点击不设）。
+  /// - Note: TTL 0.8s 覆盖退出动画；到期或探测仍在 MC 会 restore。
   func beginDismissSuppression() {
     dismissSuppressUntil = CFAbsoluteTimeGetCurrent() + dismissSuppressTTL
     let ttl = dismissSuppressTTL
@@ -74,9 +70,7 @@ class HighlightOverlayManager: EventHandler {
     }
   }
 
-  /// 清除抑制（失活确认 / 重开 MC / 探测发现 MC 仍在）。
-  /// restoreHighlight=true 时若鼠标仍悬停在窗口上则立刻补画（DOT-1：认出后必画——
-  /// 抑制期内 hover 已更新但 sink 被挡，解除后若不主动补画会一直无点）。
+  /// 解除抑制。restoreHighlight=true 时按当前悬停补画（角色 A+B 一并恢复）。
   func clearDismissSuppression(restoreHighlight: Bool = false) {
     dismissSuppressUntil = 0
     if restoreHighlight, let hover = hoverTracker?.getThreadSafeHoverWindow() {
@@ -103,11 +97,9 @@ class HighlightOverlayManager: EventHandler {
     disableBadgeEventTap()
   }
 
-  /// 在指定 bounds 上显示红点（零动画，直接跳变）。
-  /// - Parameter bounds: CG 坐标（左上原点）；**必须是 hitTest 命中框**（见 displayBounds）
-  /// - Note: DOT-1「认出后必画」；补8：**禁止** `wasVisible && !frameChanged` 早退
-  ///   跳过重绘——overlay 可见但内容未画时会永久无点（快捷键仍好使）。
-  ///   每次 show 都 orderFront + needsDisplay，成本可忽略。
+  /// 在命中框上显示：左上**关窗按钮**（角色 B）+ 鼠标旁**悬停指示**（角色 A）。
+  /// - Parameter bounds: CG 坐标命中框（与 hitTest 一致）
+  /// - Note: 指示跟鼠标画在 HighlightView.draw；按钮钉角。每次 show 强制重绘。
   func showHighlight(on bounds: CGRect) {
     pendingHideWork?.cancel()
     pendingHideWork = nil

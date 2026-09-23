@@ -401,8 +401,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
           self?.highlightManager?.hideHighlightNow()
           return
         }
-        // 点击/Esc 预测性抑制（补8）：抑制期**跳过 show**，不再 hide 打架。
-        // 快捷键不看抑制 → 「无点但 ⌘W 好使」与本门卫同构。TTL/探测/会话恢复会补画。
+        // 角色 C：点击退出预测期只跳过 show（不 hide 打架）。
+        // 识别/⌘W 不看本开关；探测 0.35s/1.0s 或 TTL 会 restore（职责拆分 2026-09-23）。
         if self?.highlightManager?.isDismissSuppressed == true {
           return
         }
