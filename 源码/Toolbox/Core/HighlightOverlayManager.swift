@@ -162,8 +162,13 @@ class HighlightOverlayManager: EventHandler {
       return .consume
     }
 
-    // 目标5：点击（含缩略图退出）→ 立即无点且本会话锁死；原生选窗仍 passthrough
-    lockRedDotsForRestOfSession()
+    // 目标5：点在**窗口上**（选中退出）→ 本会话锁死。
+    // 点空白只灭不锁（多代理：任意点击锁死会导致整场无点）。
+    if hoverTracker?.queryHoverWindowAtMouse() != nil {
+      lockRedDotsForRestOfSession()
+    } else {
+      redDot.hide()
+    }
     return .passthrough
   }
 }

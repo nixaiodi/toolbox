@@ -404,8 +404,12 @@ class MissionControlDetector: NSObject, ObservableObject {
   @objc private func activeSpaceDidChange() {
     guard !isSleeping else { return }
     if isMissionControlActive {
-      Logger.info("Space changed while MC active — instant deactivation (P-8)", module: "MCDetect")
-      deactivateMissionControl()
+      // 开 MC 本身伴随 Space 通知。多代理：通知反序会误 endSession→锁死红点。
+      // 仅当 expose 层已消失才失活。
+      Logger.debug("Space changed while MC active — verify layers before deactivate", module: "MCDetect")
+      if !exposeSurfacePresent() {
+        deactivateMissionControl()
+      }
       return
     }
     // 打开 MC / 切空间：arm 突发扫描窗（0.15s 密集 2s）+ 立即一次廉价 layer 探测——
