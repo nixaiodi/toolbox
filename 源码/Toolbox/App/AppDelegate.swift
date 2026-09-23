@@ -385,43 +385,29 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     detector.onSnapshotRebuilt = { [weak tracker] in
       tracker?.updateHoverNow()
     }
-    // 点击预测性抑制的自愈（2026-09-20）：点击后 1.0s 探测发现 MC 仍在
-    // （点击未真正退出 MC，如点空白区）→ 清除抑制，红点恢复正常点亮
-    detector.onDismissProbeStillActive = { [weak self] in
-      // DOT-1：解除抑制后立刻按当前悬停补画（否则同一窗上 hover 不变会一直无点）
-      self?.highlightManager?.clearDismissSuppression(restoreHighlight: true)
-    }
+    // 点击后 1.0s 若 MC 仍在：目标5 锁由 redDotsEnabled 承担，此处无需补画。
+    detector.onDismissProbeStillActive = { }
 
     hoverWindowCancellable = tracker.$currentHoverWindow
       .receive(on: DispatchQueue.main)
       .sink { [weak self] hoverWindow in
-        // 会话状态校验（2026-09-20 修复红点残留）：endSession 之后迟到的悬停事件
-        // （Combine receive(on:) 异步派发）不得重新点亮红点
         guard tracker.isMCActive else {
           self?.highlightManager?.hideHighlightNow()
           return
         }
-        // 补11：点击禁画可被「挪鼠标 / 换窗」提前结束（退出动画通常不换窗）。
-        // 仍处于抑制才跳过 show；快捷键不看本开关。
-        if self?.highlightManager?.isDismissSuppressed == true {
-          self?.highlightManager?.noteHoverDuringSuppression(
-            currentMouse: NSEvent.mouseLocation,
-            hoverWindowID: hoverWindow?.windowID ?? 0
-          )
-          if self?.highlightManager?.isDismissSuppressed == true {
-            return
-          }
+        // 目标3/5：悬停有窗才亮；无窗立即无点；本会话点过后 redDotsEnabled=false 不再亮。
+        guard tracker.isMCActive, self?.highlightManager?.redDotsEnabled == true else {
+          self?.highlightManager?.hideHighlightNow()
+          return
         }
         if let window = hoverWindow {
           self?.highlightManager?.showHighlight(on: window.bounds)
-          // 悬停的窗口如果被吸附，脉冲边缘线条提示
           if window.isDocked {
             self?.edgeDockCoordinator?.pulseLine(for: window.windowID)
           }
         } else {
-          // 红点基石策略（2026-09-22 李工裁定「小红点不能丢失」）：
-          // MC 会话期间悬停瞬时未命中（相邻窗边界/缝隙/慢速移入）**一律保持
-          // 当前红点**，不做任何隐藏——只有 MC 退出 / 点击退出 / Esc 才消失。
+          // 目标3：没悬停 = 立即无点（不留 linger）
+          self?.highlightManager?.hideHighlightNow()
         }
       }
 

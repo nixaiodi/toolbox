@@ -29,77 +29,39 @@ class HighlightOverlayManager: EventHandler {
 
   private var overlayWindow: HighlightOverlayWindow?
   private var currentHoverBounds: CGRect?
-  /// 快速跨缩略图缝隙时 hit-test 会短暂 nil；延迟隐藏避免红点闪烁丢失。
+  /// 跨缝/重排短暂 miss 时延迟隐藏（目标3 稳态=无点；linger 仅防闪断）。
   private var pendingHideWork: DispatchWorkItem?
-  private let hideLinger: TimeInterval = 0.45
+  private let hideLinger: TimeInterval = 0.18
 
   weak var hoverTracker: WindowHoverTracker?
   weak var actionExecutor: WindowActionExecutor?
   var onDockedWindowClicked: ((CGWindowID, pid_t) -> Void)?
   private weak var eventTapManager: EventTapManager?
 
-  /// 角色 C：点击后短抑制（只防「退出动画期把点又点亮」）。
-  /// - Note: 补11。**鼠标一动 / 一换窗即解除**（退出动画通常伴随布局变；
-  ///   用户主动移到别窗 = 明确还要用 MC）。TTL 只是上限兜底，不再全程禁满。
-  private var dismissSuppressUntil: CFAbsoluteTime = 0
-  private var suppressStartMouse: CGPoint = .zero
-  private var suppressHoverWindowID: CGWindowID = 0
-  private let dismissSuppressTTL: TimeInterval = 1.0
-  /// 鼠标离开点击点多远视为「还要用 MC」→ 解除禁画
-  private let suppressReleaseMoveDistance: CGFloat = 36
+  /// 目标5：本次 MC 会话是否允许画红点。
+  /// - true = 悬停可亮
+  /// - false = 本会话点过/退出中 → 一律不亮（直到下次 beginSession）
+  /// - Note: ⚠️ 交互变更（用户 2026-09-23 目标5 明确批准）。禁止秒级禁画+补画
+  ///   （那是残留根因）。快捷键不看本开关。
+  private(set) var redDotsEnabled: Bool = true
 
-  /// 是否处于「点击退出预测期」——只拦画点，不拦识别/快捷键
-  var isDismissSuppressed: Bool {
-    CFAbsoluteTimeGetCurrent() < dismissSuppressUntil
-  }
-
-  /// 点击后开启短抑制 + 熄灭（仅点击路径）。
-  /// - Note: 不做 TTL 自动补画（残留源）。恢复走 noteHoverDuringSuppression / 1.0s 探测 / 会话。
-  func beginDismissSuppression() {
-    dismissSuppressUntil = CFAbsoluteTimeGetCurrent() + dismissSuppressTTL
-    suppressStartMouse = NSEvent.mouseLocation
-    suppressHoverWindowID = hoverTracker?.getThreadSafeHoverWindow()?.windowID ?? 0
-  }
-
-  /// 补11：悬停期间若「鼠标已挪开点击点」或「已换到别的窗」→ 立刻解除禁画并补画。
-  /// - Parameter currentMouse: AppKit 鼠标
-  /// - Parameter hoverWindowID: 当前悬停窗 ID（0=未命中）
-  /// - Note: 只在 sink/轮询里、且仍处于抑制时调用。退出动画中鼠标通常不换窗，
-  ///   不会被误解除。
-  func noteHoverDuringSuppression(currentMouse: CGPoint, hoverWindowID: CGWindowID) {
-    guard isDismissSuppressed else { return }
-    if hoverWindowID != 0, hoverWindowID != suppressHoverWindowID {
-      clearDismissSuppression(restoreHighlight: true)
-      return
-    }
-    let dx = currentMouse.x - suppressStartMouse.x
-    let dy = currentMouse.y - suppressStartMouse.y
-    if (dx * dx + dy * dy).squareRoot() >= suppressReleaseMoveDistance {
-      clearDismissSuppression(restoreHighlight: true)
-    }
-  }
-
-  /// 解除抑制。restoreHighlight=true 时按当前悬停补画。
-  func clearDismissSuppression(restoreHighlight: Bool = false) {
-    dismissSuppressUntil = 0
-    if restoreHighlight, let hover = hoverTracker?.getThreadSafeHoverWindow() {
-      showHighlight(on: hover.bounds)
-    }
+  /// 目标5：会话内锁定红点（点击退出等）。立即隐藏，本会话不再亮。
+  func lockRedDotsForRestOfSession() {
+    redDotsEnabled = false
+    hideHighlightNow()
   }
 
   // MARK: - Public Methods
 
-  /// P-7：MC 会话开始——tap 注册覆盖整个会话期。
-  /// - Note: 补8。clear 抑制后按当前悬停补画（原先不 restore，同窗会一直无点）。
+  /// MC 会话开始：允许红点（目标5 锁的复位点）+ 注册会话期 tap。
   func beginSession() {
-    clearDismissSuppression(restoreHighlight: true)
+    redDotsEnabled = true
     enableBadgeEventTap()
   }
 
-  /// P-7：MC 会话结束——隐藏高亮并注销 tap（会话期注册的对称收口）。
-  /// 失活确认 = 预测性抑制的权威解除信号（点击路径的 TTL 只是兜底）。
+  /// MC 会话结束：立即无点 + 本会话锁死 + 注销 tap（目标1/5）。
   func endSession() {
-    clearDismissSuppression()
+    redDotsEnabled = false
     pendingHoverWork?.cancel()
     pendingHoverWork = nil
     hideHighlightNow()
@@ -132,17 +94,9 @@ class HighlightOverlayManager: EventHandler {
     overlay.contentView?.needsDisplay = true
   }
 
-  /// 隐藏（默认 linger，跨缝不闪；意图性关闭用 hideHighlightNow）。
-  /// P-7：只隐藏视觉，**不再注销 tap**——会话期内 tap 常驻。
+  /// 隐藏视觉（目标3：无悬停/锁死均立即消失）。会话期 tap 不注销。
   func hideHighlight() {
-    pendingHideWork?.cancel()
-    let work = DispatchWorkItem { [weak self] in
-      guard let self else { return }
-      self.pendingHideWork = nil
-      self.doHideHighlight()
-    }
-    pendingHideWork = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + hideLinger, execute: work)
+    hideHighlightNow()
   }
 
   /// 立即隐藏（Esc / 点击退出 / 会话结束 / 按住 ⌘ 等意图性关闭）。
@@ -162,11 +116,10 @@ class HighlightOverlayManager: EventHandler {
 
   // MARK: - Close
 
-  /// 关窗按钮点击后的收口：立即熄灭并进入短抑制（防退出动画残留）。
-  /// - Note: 2026-09-23 用户：点完不能有零点几秒残留。与缩略图点击同语义。
+  /// 关窗按钮点击：只关窗、**不**锁死本会话（仍留在 MC，可继续悬停）。
+  /// 目标5 锁死仅用于「点击退出 MC」路径。关窗后立即藏点，下一悬停再亮。
   private func handleCloseClick() {
     guard let hover = hoverTracker?.getThreadSafeHoverWindow() else { return }
-    beginDismissSuppression()
     hideHighlightNow()
     guard let executor = actionExecutor else { return }
     Logger.info("Close: '\(hover.windowName ?? "?")'", module: "Badge")
@@ -242,11 +195,10 @@ class HighlightOverlayManager: EventHandler {
         DispatchQueue.main.async { self.hideHighlightNow() }
         return .passthrough
       }
-      // Esc（53）= 退出 MC。补8：同步短抑制，防异步 sink 晚到把点又点亮。
+      // Esc：意图性无点（目标5 口径：退出路径不再亮）
       if event.getIntegerValueField(.keyboardEventKeycode) == 53 {
         DispatchQueue.main.async {
-          self.beginDismissSuppression()
-          self.hideHighlightNow()
+          self.lockRedDotsForRestOfSession()
         }
       }
       return .passthrough
@@ -257,23 +209,16 @@ class HighlightOverlayManager: EventHandler {
     // 红点优先
     if processCloseDotClick(event: event) == .consume { return .consume }
 
-    // 已吸附窗口主体点击（点吸附窗 MC 同样退出 → 同样需要预测性抑制）
+    // 已吸附窗主体点击：锁 + 灭（目标5）
     if let hover = hoverTracker?.queryHoverWindowAtMouse(), hover.isDocked, hover.windowID > 0 {
-      beginDismissSuppression()
-      hideHighlightNow()
+      lockRedDotsForRestOfSession()
       onDockedWindowClicked?(hover.windowID, hover.pid)
       return .consume
     }
 
-    // P-8b：MC 里点击缩略图（非吸附窗）= 选中窗口退出 MC——预测性熄灭红点。
-    // 事件继续 passthrough（原生选中不受影响）。
-    // ⚠ 2026-09-20 用户需求：点击窗口后红点必须立刻消失且**不再被重新点亮**。
-    // 此前熄灭后，退出动画 + 失活确认期间的兜底轮询/ mouseMoved 会命中动画中的
-    // 缩略图，经 sink 的 showHighlight 把红点重新点亮——现在由抑制窗口挡住
-    //（AppDelegate sink 判 isDismissSuppressed；解除见 dismissSuppressUntil 注释）。
-    // 若点击并未真正退出 MC（点空白区等边缘情况），TTL 过期或 1.0s 探测自愈。
-    beginDismissSuppression()
-    hideHighlightNow()
+    // 任意左键（点缩略图/空白）：目标5 —— 立即无点，本会话不再亮。
+    // 事件仍 passthrough（MC 原生选窗不受影响）。
+    lockRedDotsForRestOfSession()
     return .passthrough
   }
 

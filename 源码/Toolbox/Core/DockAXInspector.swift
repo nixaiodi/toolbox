@@ -912,20 +912,15 @@ class DockAXInspector {
       // 方案 E-②宽采：size 50→28、areaRatio 下限 0.002→0.0008（副屏小缩略图曾被丢）
       if let p = pos, let s = size, s.width > 28, s.height > 28 {
         let frame = CGRect(origin: p, size: s)
-        // 面积比按缩略图所在屏的面积校准（单窗口大缩略图不再被主屏校准误拒）
-        let area = s.width * s.height
-        let areaRatio = area / screenAreaForThumbnail(frame, frames: screens, fallbackArea: fallbackArea)
+        // 目标2 宁滥勿缺：不按面积砍窗。黑名单=空标题/桌面/贴顶通栏（chrome）
         let onScreen = frameIntersectsAnyScreen(frame, frames: screens)
         let notDesktop = !title.hasPrefix("桌面") && !title.hasPrefix("Desktop")
-        // DOT-1-补5（2026-09-23 用户实测「主副屏各 1 窗、企业微信永不亮」+「与大小有关」）：
-        // **去掉面积上限 0.6**——2～3 窗时 MC 缩略图本身可达半屏以上，大窗
-        // （企业微信）被上限整条丢弃；碰顶部后缩略图被挤小才低于 0.6 而「突然正常」。
-        // 仍用标题排除桌面/Spaces Bar；宁大勿丢（基石：小红点不能丢失）。
-        if onScreen, notDesktop, areaRatio > 0.0008 {
-          Logger.debug("THUMB: title='\(title)' role=\(role) frame=(\(Int(p.x)),\(Int(p.y)),\(Int(s.width)),\(Int(s.height))) ratio=\(String(format: "%.4f", areaRatio))", module: "DockAX")
+        let chromeLike = frame.height < 48 && frame.width > (screens.map { $0.width }.max() ?? 2000) * 0.7
+          && frame.minY < 80
+        if onScreen, !title.isEmpty, notDesktop, !chromeLike {
+          Logger.debug("THUMB: title='\(title)' role=\(role) frame=(\(Int(p.x)),\(Int(p.y)),\(Int(s.width)),\(Int(s.height)))", module: "DockAX")
           results.append(MCThumbnail(axElement: element, axFrame: frame, title: title, resolvedTitle: nil, pid: nil, windowID: nil))
         } else {
-          // DOT-1-补：过滤被拒时按 axElement 回补旧条目
           if let prev = cacheSnapshot.first(where: { CFEqual($0.axElement, element) }),
              !results.contains(where: { CFEqual($0.axElement, prev.axElement) }) {
             results.append(prev)
