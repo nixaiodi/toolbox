@@ -908,17 +908,21 @@ class DockAXInspector {
       Logger.debug("AX[\(depth)]: role=\(role) title='\(title)' size=(\(Int(s.width)),\(Int(s.height))) pos=(\(Int(p.x)),\(Int(p.y)))", module: "DockAX")
     }
 
-    if role == kAXButtonRole {
-      // 方案 E-②宽采：size 50→28、areaRatio 下限 0.002→0.0008（副屏小缩略图曾被丢）
-      if let p = pos, let s = size, s.width > 28, s.height > 28 {
+    if role == kAXButtonRole || role == kAXImageRole || role == kAXGroupRole {
+      // 目标2：Safari / 企微图片预览等——**空标题也收**；角色放宽到 Image/Group
+      //（2026-09-23 用户：无红点时快捷键也不灵 = 整窗未入表）。只拒：桌面/Spaces/贴顶 chrome。
+      if let p = pos, let s = size, s.width > 20, s.height > 20 {
         let frame = CGRect(origin: p, size: s)
-        // 目标2 宁滥勿缺：不按面积砍窗。黑名单=空标题/桌面/贴顶通栏（chrome）
         let onScreen = frameIntersectsAnyScreen(frame, frames: screens)
         let notDesktop = !title.hasPrefix("桌面") && !title.hasPrefix("Desktop")
         let chromeLike = frame.height < 48 && frame.width > (screens.map { $0.width }.max() ?? 2000) * 0.7
           && frame.minY < 80
-        if onScreen, !title.isEmpty, notDesktop, !chromeLike {
-          Logger.debug("THUMB: title='\(title)' role=\(role) frame=(\(Int(p.x)),\(Int(p.y)),\(Int(s.width)),\(Int(s.height)))", module: "DockAX")
+        // 过滤「非窗」大块：必须像缩略图（不能整屏壁纸）
+        let area = s.width * s.height
+        let screenA = screenAreaForThumbnail(frame, frames: screens, fallbackArea: fallbackArea)
+        let areaRatio = area / max(screenA, 1)
+        if onScreen, notDesktop, !chromeLike, areaRatio > 0.0005, areaRatio < 0.98 {
+          Logger.debug("THUMB: role=\(role) title='\(title)' frame=(\(Int(p.x)),\(Int(p.y)),\(Int(s.width)),\(Int(s.height)))", module: "DockAX")
           results.append(MCThumbnail(axElement: element, axFrame: frame, title: title, resolvedTitle: nil, pid: nil, windowID: nil))
         } else {
           if let prev = cacheSnapshot.first(where: { CFEqual($0.axElement, element) }),
@@ -927,17 +931,12 @@ class DockAXInspector {
           }
         }
       } else {
-        // 瞬时几何读取失败（实测 0×0）：沿用上一份快照中同元素/同标题的条目——
-        // AX 属性读取可瞬时失败，失败即整条丢弃会让该窗口的红点消失
-        //（2026-09-20 用户报告「某些窗口不显示红点」的直接原因）。
-        // DOT-1-补：优先 axElement 同一性（标题为空/同名窗原先会丢或串台）。
-        if title.isEmpty || (title != "桌面" && title != "Desktop") {
-          let prev = cacheSnapshot.first(where: { CFEqual($0.axElement, element) })
-            ?? (title.isEmpty ? nil : cacheSnapshot.first(where: { $0.displayTitle == title }))
-          if let prev,
-             !results.contains(where: { CFEqual($0.axElement, prev.axElement) }) {
-            results.append(prev)
-          }
+        // 瞬时几何失败：按 axElement 回补（标题可空）
+        let prev = cacheSnapshot.first(where: { CFEqual($0.axElement, element) })
+          ?? (title.isEmpty ? nil : cacheSnapshot.first(where: { $0.displayTitle == title }))
+        if let prev,
+           !results.contains(where: { CFEqual($0.axElement, prev.axElement) }) {
+          results.append(prev)
         }
       }
     }
