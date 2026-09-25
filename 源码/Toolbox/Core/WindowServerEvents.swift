@@ -90,16 +90,26 @@ final class WindowServerEvents {
       burstTimestamps.removeFirst(drop)
       if burstWids.count > drop { burstWids.removeFirst(drop) }
     }
-    // 滑窗 2 个/150ms：单屏 MC 覆盖窗约 2–4 个也能进；IME 首波 3 连但非宿主，主线程过滤
-    guard burstTimestamps.count >= 2,
-          burstTimestamps[burstTimestamps.count - 1] - burstTimestamps[0] <= 0.15 else { return }
+    // 双通道突发（DOT-2c）：
+    // A) 全局 5 个/100ms——单屏 MC 实证能打中（21:48 日志）
+    // B) 宿主窗 2 个/150ms——少窗形态兜底
+    // 任一条成立即发信号，不再因通道互斥漏检。
+    let n = burstTimestamps.count
+    let globalBurst = n >= 5 && burstTimestamps[n - 1] - burstTimestamps[n - 5] <= 0.1
+    let hostBurstReady = n >= 2 && burstTimestamps[n - 1] - burstTimestamps[0] <= 0.15
+    if !globalBurst && !hostBurstReady { return }
     let wids = burstWids
+    let hitGlobal = globalBurst
     burstTimestamps.removeAll()
     burstWids.removeAll()
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
-      guard self.burstLooksLikeHostWindows(wids) else { return }
-      Logger.info("宿主窗突发（\(wids.count) 个/150ms）→ 订阅 + MC 立即探测", module: "MCDetect")
+      let hostHit = self.burstLooksLikeHostWindows(wids)
+      guard hitGlobal || hostHit else {
+        Logger.debug("Burst ignored (not host, n=\(wids.count))", module: "MCDetect")
+        return
+      }
+      Logger.info("宿主窗突发 global=\(hitGlobal) host=\(hostHit) n=\(wids.count) → MC 立即探测", module: "MCDetect")
       self.refreshWatchList()
       self.onMCOverlayBurstLikely?()
     }

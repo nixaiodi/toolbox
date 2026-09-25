@@ -424,21 +424,23 @@ class MissionControlDetector: NSObject, ObservableObject {
 
   @objc private func activeSpaceDidChange() {
     guard !isSleeping else { return }
+    Logger.info("Space changed (MC active=\(isMissionControlActive))", module: "MCDetect")
     if isMissionControlActive {
       // 开 MC 本身伴随 Space 通知。多代理：通知反序会误 endSession→锁死红点。
       // 仅当 expose 层已消失才失活。
-      Logger.debug("Space changed while MC active — verify layers before deactivate", module: "MCDetect")
       if !exposeSurfacePresent() {
-        deactivateMissionControl()
+        // 仍有缩略图则不灭（DOT-2b 余晖）
+        let hasContent = !dockInspector.cachedThumbnailsSnapshot().isEmpty
+        if !hasContent {
+          deactivateMissionControl()
+        }
       }
       return
     }
-    // 打开 MC / 切空间：arm 突发扫描窗（0.15s 密集 2s）+ 立即一次廉价 layer 探测——
-    // 若 layer 已出现则当场激活（pending 快路径）。
+    // 打开 MC / 切空间：一律当 MC 可能打开——信号优先，立刻探测（DOT-2c）
     if DockAXInspector.usesWindowManager {
-      Logger.debug("Space changed while idle — arming burst + immediate probe", module: "MCDetect")
-      armBurstScan()
-      windowManagerPollTick()
+      Logger.info("Space changed while idle — force MC probe", module: "MCDetect")
+      armBurstFromKey()
     }
   }
 
@@ -546,13 +548,16 @@ class MissionControlDetector: NSObject, ObservableObject {
     if isAXExposePending {
       pendingAXExposeActivation = false
     }
-    // 方案 E-① + DOT-2b：覆盖层在 **或刚收到 MC 信号** = 系统已确认 MC，
-    // 跳过 Launchpad/largeSizes 门闩（单屏少窗/两窗等大曾被整场误杀）
-    let expose = exposeSurfacePresent() || isAXExposePending
+    // DOT-2c：信号余晖（2.5s）内视为「MC 已打开」。
+    // 卡点根因：旧逻辑第一次探测把 pending 清掉，却因 0.2s 激活延迟不翻转；
+    // 0.3s 后第二次探测 pending 已没了，回落 layer/largeSizes → 单屏整场失败。
+    // 用户模型：检测到开了调度中心 → 立刻进红点逻辑，不再叠门闩。
+    let signalHot = CFAbsoluteTimeGetCurrent() - lastMCSignalAt < 2.5
+    let expose = exposeSurfacePresent() || isAXExposePending || signalHot
     let result = dockInspector.checkMissionControlActive(assumeExpose: expose)
     let hasThumbnails = result.isActive
-    if isAXExposePending || expose {
-      Logger.info("MC probe expose=\(expose) thumbs=\(result.thumbnails.count) pending=\(isAXExposePending)", module: "MCDetect")
+    if isAXExposePending || expose || signalHot {
+      Logger.info("MC probe expose=\(expose) thumbs=\(result.thumbnails.count) pending=\(isAXExposePending) signalHot=\(signalHot)", module: "MCDetect")
     }
 
     if hasThumbnails {
@@ -568,7 +573,7 @@ class MissionControlDetector: NSObject, ObservableObject {
 
     let isStable: Bool
     if hasThumbnails {
-      if isAXExposePending {
+      if isAXExposePending || signalHot {
         isStable = true
       } else {
         isStable = checkThumbnailStability(result.thumbnails)
@@ -576,11 +581,16 @@ class MissionControlDetector: NSObject, ObservableObject {
     } else {
       isStable = false
     }
-    let delayPassed = firstDetectedTime.map { Date().timeIntervalSince($0) >= minimumActivationDelay } ?? false
+    let delayPassed = signalHot
+      || isAXExposePending
+      || (firstDetectedTime.map { Date().timeIntervalSince($0) >= minimumActivationDelay } ?? false)
 
     let currentState: Bool
     if isMissionControlActive {
       currentState = consecutiveInactiveCount < deactivationRounds
+    } else if isAXExposePending || signalHot {
+      // 信号即激活：不要再等 delay/稳定双轮（用户：检测到开 MC 就开始跑）
+      currentState = true
     } else {
       currentState = hasThumbnails && isStable && delayPassed
     }
