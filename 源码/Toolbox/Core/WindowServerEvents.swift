@@ -71,38 +71,58 @@ final class WindowServerEvents {
 
   // MARK: - G2 薄处理：811 突发检测（回调线程，原子计数）
 
-  /// 突发判定：≥3 个创建 / 150ms = MC 覆盖窗特征（雷达实证 8 连发）；
-  /// 单个创建 = 点击的 tooltip/焦点框，零处理。
+  /// 突发判定：DOT-2b——只认 **宿主进程（WM/Dock）** 窗口创建。
+  /// 全局 5/100ms 在单屏 MC（覆盖窗少）打不中，在 IME（≈32 窗/秒）又易误触。
+  /// 策略：任意 2 个创建/150ms 先进门，主线程核对 wid 是否属于宿主再发信号。
   private var burstTimestamps: [TimeInterval] = []
+  private var burstWids: [UInt32] = []
   private let tsLock = NSLock()
   private let watchLock = NSLock()
 
   /// 回调线程：811 计数；突发成立才进主线程。
-  /// 突发确认 → **refreshWatchList 一次性订阅全部宿主窗口**（不是逐个累加——
-  /// 逐个累加会漏掉突发前几个覆盖窗的 815，2026-09-22 真机复现红点失效）。
-  /// 阈值 5 个/100ms（滑窗）——MC 实证 8 连发；IME 候选窗约 3 连发（2026-09-22 真机
-  /// 打字功耗归因：3 阈值被 IME 误触发 → 全量枚举+扫描）。突发时 refreshWatchList
-  /// 全量订阅宿主窗口，红点不依赖逐个累加。
   fileprivate func noteCreatedOnCallbackThread(wid: UInt32?) {
-    // 2026-09-22 红点基石 + 二轮审查修正（general-2 判定密度法不可分首波）：
-    // **滑动窗口 5 个/100ms** 是唯一可靠判据——
-    // - MC 覆盖窗实证 8 连发约 100ms（雷达）→ 任意 5 连跨度 ≤100ms，必触发（红点稳）；
-    // - IME 候选窗首波仅 3 连、持续流 ≈32 个/秒（需 50 个/秒才达 5/100ms）→ 必不触发（打字 0）。
-    // 触发 = refreshWatchList 全量订阅 + onMCOverlayBurstLikely（已接线 armBurstFromKey）。
-    // 时间戳锁内读写（审查中危#5 修正）。
     tsLock.lock()
     defer { tsLock.unlock() }
     burstTimestamps.append(ProcessInfo.processInfo.systemUptime)
-    if burstTimestamps.count > 5 { burstTimestamps.removeFirst(burstTimestamps.count - 5) }
-    guard burstTimestamps.count == 5,
-          burstTimestamps[4] - burstTimestamps[0] <= 0.1 else { return }
-    burstTimestamps.removeAll()   // 同一次突发只触发一次
+    if let wid { burstWids.append(wid) }
+    if burstTimestamps.count > 8 {
+      let drop = burstTimestamps.count - 8
+      burstTimestamps.removeFirst(drop)
+      if burstWids.count > drop { burstWids.removeFirst(drop) }
+    }
+    // 滑窗 2 个/150ms：单屏 MC 覆盖窗约 2–4 个也能进；IME 首波 3 连但非宿主，主线程过滤
+    guard burstTimestamps.count >= 2,
+          burstTimestamps[burstTimestamps.count - 1] - burstTimestamps[0] <= 0.15 else { return }
+    let wids = burstWids
+    burstTimestamps.removeAll()
+    burstWids.removeAll()
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
-      Logger.info("811 突发确认（滑窗 5 个/100ms）→ 订阅宿主窗口 + MC 立即探测", module: "MCDetect")
+      guard self.burstLooksLikeHostWindows(wids) else { return }
+      Logger.info("宿主窗突发（\(wids.count) 个/150ms）→ 订阅 + MC 立即探测", module: "MCDetect")
       self.refreshWatchList()
       self.onMCOverlayBurstLikely?()
     }
+  }
+
+  /// 突发 wid 是否属于 MC 宿主（WM/Dock）——IME/应用窗不算
+  private func burstLooksLikeHostWindows(_ wids: [UInt32]) -> Bool {
+    guard !wids.isEmpty else { return false }
+    let hosts = hostPids
+    guard !hosts.isEmpty, let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] else {
+      return false
+    }
+    let idSet = Set(wids)
+    var hostHits = 0
+    for w in list {
+      guard let num = w[kCGWindowNumber as String] as? Int,
+            idSet.contains(UInt32(num)),
+            let pid = w[kCGWindowOwnerPID as String] as? pid_t,
+            hosts.contains(pid) else { continue }
+      hostHits += 1
+      if hostHits >= 1 { return true }
+    }
+    return false
   }
 
   /// MC 覆盖窗突发创建（滑窗 5 个/100ms）——主队列回调

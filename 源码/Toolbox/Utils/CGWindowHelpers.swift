@@ -40,10 +40,19 @@ enum CGWindowHelpers {
   }
 
   /// 获取全局坐标空间中 CGWindow Y=0 对应的 AppKit Y 值
-  /// CGWindow Y=0 是主屏幕顶部，对应 AppKit 中主屏幕的 maxY
+  /// CGWindow Y=0 是主屏幕顶部，对应 AppKit 中主屏幕的 maxY。
+  /// DOT-2b（单/双/三屏）：`NSScreen.screens.first` **不一定是** origin==(0,0) 的主屏
+  /// （Apple 文档：primary ≠ necessarily the screen at (0,0)）。必须按 origin 定位，
+  /// 否则多屏时 y 轴整体偏移 → 命中/画点错位（体感「无红点」）。
   private static var cgWindowZeroYInAppKit: CGFloat {
-    let primaryHeight = NSScreen.screens.first?.frame.maxY ?? 0
-    return primaryHeight
+    if let primary = NSScreen.screens.first(where: { $0.frame.origin == .zero }) {
+      return primary.frame.maxY
+    }
+    // 兜底：取 AppKit 坐标里 maxY 最大者中 origin.y==0 的；再不然用 screens.first
+    if let y0 = NSScreen.screens.filter({ $0.frame.origin.y == 0 }).map({ $0.frame.maxY }).max() {
+      return y0
+    }
+    return NSScreen.screens.first?.frame.maxY ?? 0
   }
 
   /// 获取主屏幕的最大 Y 值（AppKit 坐标）

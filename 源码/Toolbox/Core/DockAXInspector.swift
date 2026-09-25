@@ -509,8 +509,8 @@ class DockAXInspector {
     let thumbs = cachedThumbnails
     lock.unlock()
     guard !thumbs.isEmpty else { return false }
-    // 统一用 maxY 作 CG zeroY（与 CGWindowHelpers.cgWindowZeroYInAppKit 一致）
-    let primaryHeight = NSScreen.screens.first?.frame.maxY ?? 1112
+    // DOT-2b：与 CGWindowHelpers 同一套 zeroY（origin==(0,0) 屏）
+    let primaryHeight = CGWindowHelpers.globalMaxScreenY()
     let cgMouse = CGPoint(x: appKitMouse.x, y: primaryHeight - appKitMouse.y)
     var union = thumbs[0].axFrame
     for t in thumbs.dropFirst() { union = union.union(t.axFrame) }
@@ -851,9 +851,9 @@ class DockAXInspector {
   /// （与 CG 全局一致，原点 = 主屏左上角）；NSScreen.frame = 左下原点 y 向上。
   /// 两个坐标系直接比较时，主屏（全局原点）恰好重合而外接屏永远不相交——
   /// 这正是「外屏缩略图随机缺失、主屏正常」的总根源。转换：cgY = 主屏高 - appkitMaxY。
+  /// DOT-2b：zeroY 必须取 origin==(0,0) 的屏（screens.first 不一定是它），单/双/三屏通用。
   private var multiScreenContext: (frames: [CGRect], totalArea: CGFloat) {
-    // 统一用 maxY 作 CG zeroY（与 CGWindowHelpers.cgWindowZeroYInAppKit 一致）
-    let primaryHeight = NSScreen.screens.first?.frame.maxY ?? 1112
+    let primaryHeight = CGWindowHelpers.globalMaxScreenY()
     let frames = NSScreen.screens.map { s -> CGRect in
       let f = s.frame
       return CGRect(x: f.minX, y: primaryHeight - f.maxY, width: f.width, height: f.height)
@@ -880,6 +880,13 @@ class DockAXInspector {
 
   /// 线程安全地取一份快照副本（BUG-1：后台遍历与主线程并发，必须持锁读）
   private func snapshotForTraversal() -> [MCThumbnail] {
+    lock.lock()
+    defer { lock.unlock() }
+    return cachedThumbnails
+  }
+
+  /// 会话内容探针：缓存里是否已有缩略图（失活确认用，不触发 AX 遍历）
+  func cachedThumbnailsSnapshot() -> [MCThumbnail] {
     lock.lock()
     defer { lock.unlock() }
     return cachedThumbnails

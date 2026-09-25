@@ -81,15 +81,18 @@ class MissionControlDetector: NSObject, ObservableObject {
 
   /// macOS 26+：轮询检测 MC 开关（无公开事件通知可用）
   private var previousMCLayersPresent = false
+  /// 最近一次 MC 开信号时间（F3/811/切空间）——失活确认的余晖，防信号激活后被 layer 漏检误杀
+  private var lastMCSignalAt: CFAbsoluteTime = 0
   /// MC 开/关的信号结构（2026-09-18 轮询完全移除，纯事件驱动）：
   /// SkyLight 窗口 create/destroy 事件（主信号，已实证调通）+ 三指手势 tap +
   /// F3/⌃↑/Esc/点击事件直判。无任何 Timer，空闲期零唤醒。
   /// 动态间隔：最近有活动（空间切换/状态跳变）1 分钟内 1s，闲置后放宽 3s（能耗红线：空闲期无常驻高频唤醒）
 
   /// 廉价检测：Dock / WindowManager 是否持有 exposé 覆盖窗。
-  /// 学 CloseUp MissionControlSurface：PID + 精确 layer（两代 OR，不写死版本号）：
-  /// - macOS ≤26：Dock layer 18
-  /// - macOS 26/27+：WindowManager 覆盖窗
+  /// DOT-2b：**不要写死 layer 窄区间**——单/双/三屏 MC 覆盖窗 layer 样本不同
+  /// （双屏 16–19，单屏另见 19/14/2）。改用「非 Wallpaper 的 WM 窗」：
+  /// 关闭态实测 WM 仅 Wallpaper（layer ≈ Int32.min）；MC 一开必多出覆盖窗。
+  /// Dock 旧路径仍认 layer 18。
   private func exposeSurfacePresent() -> Bool {
     guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
       return false
@@ -99,15 +102,17 @@ class MissionControlDetector: NSObject, ObservableObject {
     for w in list {
       guard let pid = w[kCGWindowOwnerPID as String] as? pid_t,
             let layer = w[kCGWindowLayer as String] as? Int else { continue }
-      // DOT-2（2026-09-25 无外接显示器无红点）：双屏实测屏幕窗在 layer 16–19，
-      // 但决策记录 2026-09-16 真机（macOS 27）MC 打开时 WM 另有 layer 19/14/2——
-      // 单屏可能只有 14/2 而没有 16–19，旧判据整场漏检 → 会话永不启动 → 无红点。
-      // Wallpaper 在 Int32.min 附近（实测 -2147483624），不会落入 2–19。
-      if let wmPID, pid == wmPID, layer >= 2, layer <= 19 { return true }
+      let name = w[kCGWindowOwnerName as String] as? String
+      let winName = w[kCGWindowName as String] as? String
+      if let wmPID, pid == wmPID {
+        // Wallpaper 永远在；其余 WM 覆盖窗 = MC/App Exposé 表面
+        if winName != "Wallpaper" { return true }
+        if layer >= 2, layer <= 19 { return true }
+        continue
+      }
       if let dockPID, pid == dockPID, layer == 18 { return true }
-      // 宽松兜底：26 早期实测 WM 曾出现 layer 1–19；owner 名仅作辅助，优先 PID
-      if wmPID == nil, let owner = w[kCGWindowOwnerName as String] as? String,
-         owner == "WindowManager", layer >= 1, layer <= 19 {
+      if wmPID == nil, name == "WindowManager",
+         winName != "Wallpaper", layer >= -100, layer <= 100 {
         return true
       }
     }
@@ -131,6 +136,16 @@ class MissionControlDetector: NSObject, ObservableObject {
       Logger.debug("Exposé surface appeared — activating", module: "MCDetect")
       performCheck()
     } else if !layersNow, wasPresent || isMissionControlActive {
+      // DOT-2b：信号激活后 layer 判据可能整场检不出（单屏样本不同）——
+      // 不能单靠 layer 灭活。有缩略图 / 刚收到信号则视为仍开着。
+      if isMissionControlActive {
+        let signalGrace = CFAbsoluteTimeGetCurrent() - lastMCSignalAt < 2.5
+        let hasContent = !dockInspector.cachedThumbnailsSnapshot().isEmpty
+        if signalGrace || hasContent {
+          consecutiveAbsentRounds = 0
+          return
+        }
+      }
       // MC 关闭：电平触发失活（2026-09-20 修复红点残留）——激活状态下见层消失即失活，
       // 不要求边沿：exposeSurfacePresent 短暂抖动会丢掉边沿，退出信号将永久丢失。
       // BUG-2j：改为连续 2 帧确认制——MC 退出动画逐层拆窗的单帧抖动不再立即失活
@@ -187,17 +202,21 @@ class MissionControlDetector: NSObject, ObservableObject {
     Logger.info("WM AXExpose observer installed — event-driven MC detection armed", module: "MCDetect")
   }
 
-  /// 三指上滑 / F3 / ⌃↑ 直连（事件回调）：打开 MC 的主路径——
-  /// 触发即 arm 突发扫描窗 + 立即探测一次；空闲期零唤醒零扫描。
+  /// 三指上滑 / F3 / ⌃↑ / 811 突发 / 切空间 直连：打开 MC 的主路径——
+  /// 触发即 arm 突发扫描窗 + **信号优先**立即检测（不等 layer 判据跟上）。
+  /// DOT-2b：单屏覆盖窗少、layer 样本与双屏不同，仅靠 layer 边沿会整场漏检。
   func armBurstFromKey() {
     guard !isSleeping else { return }
+    lastMCSignalAt = CFAbsoluteTimeGetCurrent()
     armBurstScan()
-    // 已激活时不再拦截：手势/Esc/点击可能关闭 MC——探测一次即事件驱动关闭检测
-    //（layer 消失 → deactivateMissionControl；layer 还在 → 零副作用）
+    // 信号 = MC 在开：置 pending → performCheck 走 assumeExpose，跳过 largeSizes 门闩
+    pendingAXExposeActivation = true
+    if firstDetectedTime == nil { firstDetectedTime = Date() }
     if DockAXInspector.usesWindowManager {
       windowManagerPollTick()
+      // layer 可能尚未升窗：再打一枪，由 pending 驱动 assumeExpose
+      performCheck()
     } else {
-      // 旧系统：Dock AXObserver 为主信号，手势/按键路径立即补一次 pending 检测
       schedulePendingActivation()
     }
   }
@@ -527,8 +546,9 @@ class MissionControlDetector: NSObject, ObservableObject {
     if isAXExposePending {
       pendingAXExposeActivation = false
     }
-    // 方案 E-①：覆盖层已在 = 系统已确认 MC，跳过 Launchpad/largeSizes 门闩
-    let expose = exposeSurfacePresent()
+    // 方案 E-① + DOT-2b：覆盖层在 **或刚收到 MC 信号** = 系统已确认 MC，
+    // 跳过 Launchpad/largeSizes 门闩（单屏少窗/两窗等大曾被整场误杀）
+    let expose = exposeSurfacePresent() || isAXExposePending
     let result = dockInspector.checkMissionControlActive(assumeExpose: expose)
     let hasThumbnails = result.isActive
     if isAXExposePending || expose {
