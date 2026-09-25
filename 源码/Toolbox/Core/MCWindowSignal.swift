@@ -4,8 +4,8 @@
 // MC 覆盖窗单窗口级信号（私有 SkyLight API，R7 四前提收敛单一文件）
 //
 // 2026-09-22 事件雷达实证（macOS 27.0）：MC 打开时 WM 创建 8 个覆盖窗，
-// 811 创建事件连接级到达（data 前 4 字节 = 窗口 ID）；覆盖窗升到 layer 16–19
-// 在创建之后。单窗口查询（微秒级）替代全量扫描（毫秒级）。
+// 811 创建事件连接级到达（data 前 4 字节 = 窗口 ID）；覆盖窗升层在创建之后
+// （双屏见 16–19，单屏另见 19/14/2）。单窗口查询（微秒级）替代全量扫描（毫秒级）。
 //
 // R7 私有 API 四前提：
 // ① 无公开等价物（CGWindowList 全量扫描是唯一公开路径）；
@@ -51,13 +51,15 @@ final class MCWindowSignal {
     Logger.info("MCWindowSignal: SLS/CGSGetWindowLevel 可用 → 单窗口级 MC 信号已启用", module: "MCDetect")
   }
 
-  /// 事件窗口是否 MC 覆盖窗（layer 16–19）。失败返回 nil → 调用方回退。
+  /// 事件窗口是否 MC 覆盖窗。失败返回 nil → 调用方回退。
+  /// DOT-2：单屏 MC 覆盖窗实证为 layer 19/14/2（决策记录 2026-09-16），
+  /// 只认 16–19 会漏掉单屏信号；Wallpaper 在 Int32.min 附近，不会误入。
   func mcLayerWindowLevel(cid: CGSConnectionID, wid: UInt32) -> Bool? {
     guard isAvailable, let fn = getWindowLevel else { return nil }
     var level: Int32 = 0
     let status = fn(cid, wid, &level)
     guard status == .success else { return nil }
-    return (16...19).contains(level)
+    return (2...19).contains(level)
   }
 
 }

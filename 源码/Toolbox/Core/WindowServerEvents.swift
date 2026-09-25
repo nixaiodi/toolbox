@@ -6,7 +6,8 @@
 // 为什么用它（2026-09-18 调研实证）：
 // - macOS 26/27 的 Mission Control 由 com.apple.WindowManager 进程渲染，打开时
 //   创建大量覆盖窗口、关闭时销毁——窗口 create/destroy 事件必然流动。
-// - 覆盖层判据（mac-mouse-fix PR#1875，macOS 27.0 实测）：WM 进程持有 layer 16–19
+// - 覆盖层判据（mac-mouse-fix PR#1875 + 决策记录 2026-09-16）：WM 进程持有
+//   layer 2–19 覆盖窗（双屏多见 16–19，单屏另见 19/14/2）
 //   的屏幕窗口 = MC 打开；关闭时全部落回 kCGMinimumWindowLevel。
 // - 实证来源：alt-tab-macos（macOS 26.5，2026-07 起全量改用此事件流，事件 ID
 //   811/804/815/816/1329/1401；**无需辅助功能权限**）。
@@ -62,7 +63,7 @@ final class WindowServerEvents {
   var onSurfacesChanged: (() -> Void)?
   /// 空间切换的前沿信号（1329/1401 首发即到，~3ms 延迟）——主队列回调
   var onSpaceTransitionLeadingEdge: (() -> Void)?
-  /// MC 覆盖窗命中（layer 16–19，811/815 单窗口级查询）——主队列回调
+  /// MC 覆盖窗命中（layer 2–19，811/815 单窗口级查询）——主队列回调
   var onMCOverlayWindowSignal: (() -> Void)?
 
   private var started = false
