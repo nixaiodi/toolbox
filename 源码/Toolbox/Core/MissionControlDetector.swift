@@ -89,7 +89,7 @@ class MissionControlDetector: NSObject, ObservableObject {
   /// 廉价检测：Dock / WindowManager 是否持有 exposé 覆盖窗。
   /// 学 CloseUp MissionControlSurface：PID + 精确 layer（两代 OR，不写死版本号）：
   /// - macOS ≤26：Dock layer 18
-  /// - macOS 27+：WindowManager layer 19
+  /// - macOS 26/27+：WindowManager 覆盖窗
   private func exposeSurfacePresent() -> Bool {
     guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
       return false
@@ -99,9 +99,11 @@ class MissionControlDetector: NSObject, ObservableObject {
     for w in list {
       guard let pid = w[kCGWindowOwnerPID as String] as? pid_t,
             let layer = w[kCGWindowLayer as String] as? Int else { continue }
-      // mac-mouse-fix PR#1875（macOS 27.0 实测）：MC/App Exposé 打开时 WM 进程持有
-      // layer 16–19 的屏幕窗口，关闭时全部落回 kCGMinimumWindowLevel——精确判据
-      if let wmPID, pid == wmPID, layer >= 16, layer <= 19 { return true }
+      // DOT-2（2026-09-25 无外接显示器无红点）：双屏实测屏幕窗在 layer 16–19，
+      // 但决策记录 2026-09-16 真机（macOS 27）MC 打开时 WM 另有 layer 19/14/2——
+      // 单屏可能只有 14/2 而没有 16–19，旧判据整场漏检 → 会话永不启动 → 无红点。
+      // Wallpaper 在 Int32.min 附近（实测 -2147483624），不会落入 2–19。
+      if let wmPID, pid == wmPID, layer >= 2, layer <= 19 { return true }
       if let dockPID, pid == dockPID, layer == 18 { return true }
       // 宽松兜底：26 早期实测 WM 曾出现 layer 1–19；owner 名仅作辅助，优先 PID
       if wmPID == nil, let owner = w[kCGWindowOwnerName as String] as? String,
@@ -496,7 +498,7 @@ class MissionControlDetector: NSObject, ObservableObject {
         self?.armBurstFromKey()
       }
       // MC 覆盖窗信号（811/815 单窗口级命中，事件雷达实证的完整闭环）：
-      // WM 覆盖窗创建/升层 → level 16–19 命中 → 立即完整检测（MC 秒开 + 红点）
+      // WM 覆盖窗创建/升层 → level 2–19 命中 → 立即完整检测（MC 秒开 + 红点）
       WindowServerEvents.shared.onMCOverlayWindowSignal = { [weak self] in
         self?.armBurstFromKey()
       }
@@ -526,8 +528,12 @@ class MissionControlDetector: NSObject, ObservableObject {
       pendingAXExposeActivation = false
     }
     // 方案 E-①：覆盖层已在 = 系统已确认 MC，跳过 Launchpad/largeSizes 门闩
-    let result = dockInspector.checkMissionControlActive(assumeExpose: exposeSurfacePresent())
+    let expose = exposeSurfacePresent()
+    let result = dockInspector.checkMissionControlActive(assumeExpose: expose)
     let hasThumbnails = result.isActive
+    if isAXExposePending || expose {
+      Logger.info("MC probe expose=\(expose) thumbs=\(result.thumbnails.count) pending=\(isAXExposePending)", module: "MCDetect")
+    }
 
     if hasThumbnails {
       consecutiveInactiveCount = 0
