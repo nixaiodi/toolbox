@@ -67,9 +67,11 @@ class HighlightOverlayManager: EventHandler {
   func showHighlight(on bounds: CGRect) {
     pendingHoverWork?.cancel() // 不取消 trailing 的 update，只清 hide
     if CFAbsoluteTimeGetCurrent() < clickSuppressUntil {
+      Logger.debug("show suppressed (click window)", module: "Badge")
       redDot.hide()
       return
     }
+    Logger.info("show red dot at \(bounds) mouse=\(NSEvent.mouseLocation)", module: "Badge")
     redDot.show(cgFrame: bounds, appKitMouse: NSEvent.mouseLocation)
   }
 
@@ -88,10 +90,16 @@ class HighlightOverlayManager: EventHandler {
 
   /// 点关窗钮：只关窗，**不**锁会话（仍可继续亮红点）
   private func handleCloseClick() {
-    guard let hover = hoverTracker?.getThreadSafeHoverWindow() else { return }
+    guard let hover = hoverTracker?.getThreadSafeHoverWindow() else {
+      Logger.info("CloseClick: hover 为空 → 无法关窗（诊断）", module: "Badge")
+      return
+    }
     redDot.hide()
-    guard let executor = actionExecutor else { return }
-    Logger.info("Close: '\(hover.windowName ?? "?")'", module: "Badge")
+    guard let executor = actionExecutor else {
+      Logger.info("CloseClick: executor 为空（诊断）", module: "Badge")
+      return
+    }
+    Logger.info("CloseClick: '\(hover.windowName ?? "?")' pid=\(hover.pid) wid=\(hover.windowID)", module: "Badge")
     executor.closeWindow(
       pid: hover.pid, windowID: hover.windowID,
       windowName: hover.windowName, bounds: hover.bounds,

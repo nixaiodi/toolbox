@@ -215,6 +215,11 @@ class WindowHoverTracker: NSObject, ObservableObject {
       lock.lock()
       currentHoverWindow = newWindow
       lock.unlock()
+      if let n = newWindow {
+        Logger.info("Hover changed → '\(n.ownerName)' wid=\(n.windowID) bounds=\(n.bounds)", module: "HoverTrack")
+      } else {
+        Logger.info("Hover cleared (miss)", module: "HoverTrack")
+      }
     } else if newWindow != nil {
       lock.lock()
       currentHoverWindow = newWindow
