@@ -134,26 +134,52 @@ final class WindowServerEvents {
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
       // 相邻通道（非全局突发）合并节流：打字时 IME 候选窗相邻对会频繁触发，
-      // 0.3s 内只进一次主线程 level/watch 核对（能耗红线：事件驱动但不过度唤醒）
+      // 0.3s 内只进一次主线程核对（能耗红线：事件驱动但不过度唤醒）
       if !hitGlobal {
         let t = ProcessInfo.processInfo.systemUptime
         guard t - self.lastAdjacentBurstHandledAt >= 0.3 else { return }
         self.lastAdjacentBurstHandledAt = t
       }
-      let hostHit = self.burstLooksLikeHostWindows(wids)
-      guard hitGlobal || hostHit else {
-        // 根因 1 可观测性：Burst ignored 升为 INFO 并带缓冲状态（Release 落盘，
-        // 下次静默可区分「判定吞」vs「事件流断」）；1s 节流防打字期刷屏
-        let t = Date().timeIntervalSince1970
-        guard t - self.lastBurstIgnoredLogAt >= 1.0 else { return }
-        lastBurstIgnoredLogAt = t
-        Logger.info("Burst ignored (not host, n=\(wids.count), channel=\(hitGlobal ? "global" : "adjacent"))", module: "MCDetect")
-        return
+      // MC-R2 待机 0 功耗：相邻通道不再全量 CGWindowList 枚举（毫秒级 ×172 次/天）
+      // ——811 data 已带 wid，对相邻窗口对的 wid（≤5 个）逐一单窗级查询（微秒级）。
+      // level 2–19 命中 = MC 覆盖窗 → 直接发 MC 信号；未命中 → 现有 ignored 处理
+      //（wid insert 进 watch list，不打扰）。单窗级查询不可用（SkyLight 符号缺失）
+      // 才回退节流全量扫描（MCWindowSignal 前提③，保 MC-R1 可靠性）。
+      MCWindowSignal.shared.probe()
+      var levelHit = false
+      if MCWindowSignal.shared.isAvailable {
+        for wid in wids.prefix(5) {
+          if MCWindowSignal.shared.mcLayerWindowLevel(cid: CGS_CONNECTION, wid: wid) == true {
+            levelHit = true
+            break
+          }
+        }
       }
-      Logger.info("宿主窗突发 global=\(hitGlobal) host=\(hostHit) n=\(wids.count) → MC 立即探测", module: "MCDetect")
+      if !levelHit {
+        let fallbackHostHit = !MCWindowSignal.shared.isAvailable && self.burstLooksLikeHostWindows(wids)
+        guard hitGlobal || fallbackHostHit else {
+          // 未命中：wid 单独 insert 进 watch list（不打扰，不枚举不 IPC）；
+          // 根因 1 可观测性：Burst ignored 升为 INFO 并带缓冲状态（1s 节流防刷屏）
+          self.insertWatchedWids(wids)
+          let t = Date().timeIntervalSince1970
+          guard t - self.lastBurstIgnoredLogAt >= 1.0 else { return }
+          lastBurstIgnoredLogAt = t
+          Logger.info("Burst ignored (not host, n=\(wids.count), channel=\(hitGlobal ? "global" : "adjacent"))", module: "MCDetect")
+          return
+        }
+      }
+      Logger.info("MC 突发信号 global=\(hitGlobal) levelHit=\(levelHit) n=\(wids.count) → MC 立即探测", module: "MCDetect")
       self.refreshWatchList()
       self.onMCOverlayBurstLikely?()
     }
+  }
+
+  /// 未命中突发 wid 单独 insert（不打扰语义：不枚举、不 IPC，≤5 个）
+  fileprivate func insertWatchedWids(_ wids: [UInt32]) {
+    guard !wids.isEmpty else { return }
+    watchLock.lock()
+    for w in wids.prefix(5) { watchedWids.insert(w) }
+    watchLock.unlock()
   }
 
   /// 相邻通道主线程核对的最小间隔（打字期 IME 候选窗防过度唤醒）
@@ -170,7 +196,9 @@ final class WindowServerEvents {
     return _lastEventAt
   }
 
-  /// 突发 wid 是否属于 MC 宿主（WM/Dock）——IME/应用窗不算
+  /// 突发 wid 是否属于 MC 宿主（WM/Dock）——IME/应用窗不算。
+  /// MC-R2：仅单窗级信号不可用（SkyLight 符号缺失）时的回退路径（MCWindowSignal
+  /// 前提③），正常路径不再调用（待机 0 全量枚举）。
   private func burstLooksLikeHostWindows(_ wids: [UInt32]) -> Bool {
     guard !wids.isEmpty else { return false }
     let hosts = hostPids
@@ -413,11 +441,15 @@ final class WindowServerEvents {
             watchLock.unlock()
           }
           let now = Date().timeIntervalSince1970
-          if now - lastWatchListRequestAt >= 0.5 {
-            lastWatchListRequestAt = now
-            requestWatchList()
-          } else {
-            scheduleWatchListRefresh()
+          // MC-R2 门闩：watch list 全量枚举+IPC 只在 MC 信号确认（MC 已激活）后
+          // 执行；idle 期 811 只 insert wid（现有语义保留），不触发全量枚举
+          if mcActiveProvider?() == true {
+            if now - lastWatchListRequestAt >= 0.5 {
+              lastWatchListRequestAt = now
+              requestWatchList()
+            } else {
+              scheduleWatchListRefresh()
+            }
           }
           surfaceRelevant = true
         } else if e == .windowOrderedIn {
@@ -427,7 +459,10 @@ final class WindowServerEvents {
             watchLock.lock()
             watchedWids.remove(wid)
             watchLock.unlock()
-            scheduleWatchListRefresh()
+            // MC-R2 门闩：idle 期不触发全量枚举+IPC（移出 watch list 本身已生效）
+            if mcActiveProvider?() == true {
+              scheduleWatchListRefresh()
+            }
             surfaceRelevant = true
           }
           // 未在 watch list 的普通窗 815（应用窗切换层级）→ 零处理，不触发扫描
@@ -453,12 +488,14 @@ final class WindowServerEvents {
   private var lastWatchListRequestAt: TimeInterval = 0
   private var watchListRefreshWork: DispatchWorkItem?
 
-  /// 合并节流的 watch list 刷新（0.5s 窗口内多次 811 只打一次 IPC）
+  /// 合并节流的 watch list 刷新（0.5s 窗口内多次 811 只打一次 IPC）。
+  /// MC-R2 门闩：触发时再验 MC 激活——idle 期排入的延迟刷新不执行全量枚举+IPC。
   private func scheduleWatchListRefresh() {
     guard watchListRefreshWork == nil else { return }
     let work = DispatchWorkItem { [weak self] in
       guard let self else { return }
       self.watchListRefreshWork = nil
+      guard self.mcActiveProvider?() == true else { return }
       self.lastWatchListRequestAt = Date().timeIntervalSince1970
       self.requestWatchList()
     }
@@ -479,6 +516,14 @@ final class WindowServerEvents {
       request(CGS_CONNECTION, ptr.baseAddress!, Int32(ptr.count))
     }
     Logger.info("watch list 已更新（\(wids.count) 个，status=\(status.rawValue)）", module: "MCDetect")
+  }
+
+  /// MC-R2 会话终止看门狗用：watched wids 只读快照（≤max 个，主线程调用）。
+  /// 只取叶子 wid 值，不暴露 live 数据。
+  func watchedWidsSnapshot(max: Int = 48) -> [UInt32] {
+    watchLock.lock()
+    defer { watchLock.unlock() }
+    return Array(watchedWids.prefix(max))
   }
 
   /// 合并节流：事件风暴只触发一次廉价检查；间隔由动态提供者决定

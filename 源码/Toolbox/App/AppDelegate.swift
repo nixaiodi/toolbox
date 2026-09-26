@@ -311,6 +311,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // --- 统一 CGEvent Tap 管理器 ---
     let tapManager = EventTapManager()
     self.eventTapManager = tapManager
+    // MC-R2 会话挂死看门狗：重建后只剩 MC 会话 tap（0x402）且 MC 未激活 → 不重建
+    tapManager.shouldKeepTapProvider = { [weak detector] in
+      detector?.getMCActive() ?? false
+    }
 
     // --- 窗口吸附功能 ---
     self.edgeDockCoordinator = EdgeDockCoordinator(settingsService: settings)

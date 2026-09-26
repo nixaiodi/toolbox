@@ -156,6 +156,23 @@ class MissionControlDetector: NSObject, ObservableObject {
         let signalGrace = CFAbsoluteTimeGetCurrent() - lastMCSignalAt < 2.5
         let hasContent = !dockInspector.cachedThumbnailsSnapshot().isEmpty
         if signalGrace || hasContent {
+          // MC-R2 会话终止看门狗（事件驱动，无常驻 Timer）：失活被余晖/陈旧缓存
+          // 抑制，但 MC 覆盖窗（watched level 2–19 单窗级查询）已连续 3 次全消失
+          // → 强制失活（挂死场景：MC 会话未正常终止、会话期 tap 长期残留）。
+          // 覆盖窗仍在场（level 命中/不可判）→ 复位计数，不误杀单屏 layer 漏检会话。
+          if !signalGrace {
+            if mcOverlayWindowsGone() == true {
+              watchdogSuppressedAbsent += 1
+              if watchdogSuppressedAbsent >= 3 {
+                watchdogSuppressedAbsent = 0
+                Logger.info("会话终止看门狗：MC 覆盖窗连续 3 次全消失而失活被抑制 → 强制失活（摘挂死 tap）", module: "MCDetect")
+                deactivateMissionControl()
+                return
+              }
+            } else {
+              watchdogSuppressedAbsent = 0
+            }
+          }
           consecutiveAbsentRounds = 0
           return
         }
@@ -215,6 +232,25 @@ class MissionControlDetector: NSObject, ObservableObject {
     CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
     Logger.info("WM AXExpose observer installed — event-driven MC detection armed", module: "MCDetect")
   }
+
+  /// MC-R2 看门狗判据：watched 宿主窗中是否已无任何 layer 2–19 覆盖窗
+  ///（单窗级查询，≤48 个，微秒级，复用 MCWindowSignal）。
+  /// 信号不可用 / watched 空 / 查询失败 → nil（不判，看门狗不计数）。
+  private func mcOverlayWindowsGone() -> Bool? {
+    guard MCWindowSignal.shared.isAvailable else { return nil }
+    MCWindowSignal.shared.probe()
+    let wids = WindowServerEvents.shared.watchedWidsSnapshot()
+    guard !wids.isEmpty else { return nil }
+    for wid in wids {
+      if MCWindowSignal.shared.mcLayerWindowLevel(cid: CGS_CONNECTION, wid: wid) == true {
+        return false
+      }
+    }
+    return true
+  }
+
+  /// MC-R2 看门狗计数：失活被抑制期间「覆盖窗全消失」的连续次数（事件驱动 tick）
+  private var watchdogSuppressedAbsent = 0
 
   /// 三指上滑 / F3 / ⌃↑ / 811 突发 / 切空间 直连：打开 MC 的主路径——
   /// 触发即 arm 突发扫描窗 + **信号优先**立即检测（不等 layer 判据跟上）。
@@ -379,6 +415,7 @@ class MissionControlDetector: NSObject, ObservableObject {
     pendingActivationTimer = nil
     pendingAXExposeActivation = false
     consecutiveAbsentRounds = 0   // BUG-2j：失活即清零确认计数（其他路径触发失活同样复位）
+    watchdogSuppressedAbsent = 0  // MC-R2：失活即清零看门狗计数
     dockInspector.cancelScheduledRefresh()   // 退出后取消在途延迟重遍历（防脏缓存复活）
 
     if isMissionControlActive {
@@ -455,10 +492,36 @@ class MissionControlDetector: NSObject, ObservableObject {
       refreshForSpaceSwitch()
       return
     }
-    // 打开 MC / 切空间：一律当 MC 可能打开——信号优先，立刻探测（DOT-2c）
+    // MC-R2 需求 7：空闲期切空间不再强制 MC 探测（exposeSurfacePresent 全扫 +
+    // AX 遍历 + 假激活风险——假会话正是挂死 tap 的入口）。延迟 0.4s 先轻查
+    //（屏上枚举）确认 MC 覆盖窗在场才 arm；普通切桌面无覆盖窗 → 零探测。
+    // MC 激活期的切桌面刷新（需求 6）不受影响（上方已 return）。
     if DockAXInspector.usesWindowManager {
-      Logger.info("Space changed while idle — force MC probe", module: "MCDetect")
+      spaceLeadingEdgeLightProbe()
+    }
+  }
+
+  /// MC-R2：空闲期空间切换前沿 → 延迟 0.4s 轻查确认 MC 覆盖窗已出现才全量探测。
+  /// 覆盖窗未在场（普通切桌面）→ 直接返回，零 AX 遍历零假激活。
+  func spaceLeadingEdgeLightProbe() {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+      guard let self, !self.isSleeping, !self.isMissionControlActive else { return }
+      guard self.exposeSurfacePresent() else { return }
+      Logger.info("Space leading edge + MC 覆盖窗在场 → MC 探测", module: "MCDetect")
+      self.armBurstFromKey()
+    }
+  }
+
+  /// SkyLight 空间切换前沿（1329/1401）——MC 激活期信号优先立即探测（需求 6/
+  /// 信号余晖不变）；空闲期走轻查门闩（需求 7：普通切桌面零探测）。
+  func spaceLeadingEdgeFromWindowServer() {
+    guard !isSleeping else { return }
+    if isMissionControlActive || getMCActive() {
       armBurstFromKey()
+      return
+    }
+    if DockAXInspector.usesWindowManager {
+      spaceLeadingEdgeLightProbe()
     }
   }
 
@@ -550,9 +613,10 @@ class MissionControlDetector: NSObject, ObservableObject {
       WindowServerEvents.shared.onSurfacesChanged = { [weak self] in
         self?.surfacesChangedFromWindowServer()
       }
-      // 空间切换前沿：arm 突发 + 立即探测
+      // 空间切换前沿：MC 激活期信号优先立即探测（需求 6 不变）；
+      // 空闲期走轻查门闩（MC-R2 需求 7：普通切桌面零探测、零假激活）
       WindowServerEvents.shared.onSpaceTransitionLeadingEdge = { [weak self] in
-        self?.armBurstFromKey()
+        self?.spaceLeadingEdgeFromWindowServer()
       }
       // MC 覆盖窗信号（811/815 单窗口级命中，事件雷达实证的完整闭环）：
       // WM 覆盖窗创建/升层 → level 2–19 命中 → 立即完整检测（MC 秒开 + 红点）
