@@ -20,9 +20,37 @@ class WindowActionExecutor {
       return
     }
     let appName = app.localizedName ?? "PID:\(pid)"
+    // 级别1：礼貌请求退出
     app.terminate()
     Logger.info("Sent quit signal to application: \(appName)", module: "ActionExec")
+
+    // 级别2：1.2s 后仍活着 → Apple Event 走应用自身退出流程
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+      guard let a = NSRunningApplication(processIdentifier: pid), !a.isTerminated else { return }
+      Logger.info("Quit level2 → Apple Event: \(appName)", module: "ActionExec")
+      self?.sendQuitAppleEvent(app: a)
+      // 级别3：再 1.2s 仍活着 → 强制结束（未保存内容会丢）
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+        guard let b = NSRunningApplication(processIdentifier: pid), !b.isTerminated else { return }
+        Logger.info("Quit level3 → force terminate: \(appName)", module: "ActionExec")
+        b.forceTerminate()
+      }
+    }
     notifyLayoutChanged()
+  }
+
+  /// 级别2：Apple Event 退出（等价「应用菜单 → 退出」）
+  private func sendQuitAppleEvent(app: NSRunningApplication) {
+    guard let bundleID = app.bundleIdentifier else {
+      app.terminate()
+      return
+    }
+    let script = NSAppleScript(source: "tell application id \"\(bundleID)\" to quit")
+    var error: NSDictionary?
+    script?.executeAndReturnError(&error)
+    if let e = error {
+      Logger.warning("Apple Event quit failed: \(e)", module: "ActionExec")
+    }
   }
 
   func closeWindow(pid: pid_t, windowID: CGWindowID, windowName: String?, bounds: CGRect, axElement: AXUIElement?) {
