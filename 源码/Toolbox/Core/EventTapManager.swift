@@ -66,7 +66,7 @@ class EventTapManager {
     guard !handlers.contains(where: { $0 === handler }) else { return }
     let insertIndex = handlers.firstIndex { $0.eventPriority < handler.eventPriority } ?? handlers.count
     handlers.insert(handler, at: insertIndex)
-    rebuildTap()
+    scheduleRebuild()
   }
 
   /// 注销一个事件 handler
@@ -77,7 +77,7 @@ class EventTapManager {
     if handlers.isEmpty {
       destroyTap()
     } else {
-      rebuildTap()
+      scheduleRebuild()
     }
   }
 
@@ -172,12 +172,35 @@ class EventTapManager {
   }
 
   /// 重建 tap（handler 列表变化时）
+  /// MC-R2 会话挂死看门狗：注入方提供「当前是否应保留 tap」（AppDelegate 传
+  /// MC 激活状态）。nil = 不启用该守卫。重建后只剩 MC 会话 tap（mask=0x402：
+  /// keyDown+leftMouseDown）且 MC 未激活 → 不重建（不留 listenOnly 空转 tap）。
+  var shouldKeepTapProvider: (() -> Bool)?
+
+  /// 重建合并（MC-R2 待机 0 功耗）：多个 handler 注销/注册合并到下一 runloop
+  /// tick 只重建一次（会话结束的 register+unregister 风暴不再多次拆建 tap）。
+  private var rebuildScheduled = false
+  private func scheduleRebuild() {
+    guard !rebuildScheduled else { return }
+    rebuildScheduled = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.rebuildScheduled = false
+      self.rebuildTap()
+    }
+  }
+
+  /// 重建 tap（handler 列表变化时）
   private func rebuildTap() {
     destroyTap()
     // 只要有 handler 注册就创建 tap（包括首次注册）
-    if !handlers.isEmpty {
-      createTap()
+    guard !handlers.isEmpty else { return }
+    // MC-R2：重建后只剩会话期 tap 且 MC 未激活 → 直接不建（消灭挂死 tap 空转）
+    if combinedMask() == 0x402, let keep = shouldKeepTapProvider, !keep() {
+      Logger.info("EventTapManager: rebuild 后仅剩 MC 会话 tap（0x402）且 MC 未激活 → 跳过重建", module: "EventTap")
+      return
     }
+    createTap()
   }
 
   // MARK: - C Callback
