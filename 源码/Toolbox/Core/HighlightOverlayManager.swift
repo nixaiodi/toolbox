@@ -37,6 +37,8 @@ class HighlightOverlayManager: EventHandler {
   private var pendingHoverWork: DispatchWorkItem?
   private var lastHoverUpdateTime: CFAbsoluteTime = 0
   private let hoverUpdateMinInterval: CFTimeInterval = 0.03
+  /// 点按短抑制（非锁死）：0.6s 内不画，避免退出残留
+  private var clickSuppressUntil: CFAbsoluteTime = 0
 
   // MARK: - Session（目标 1/5）
 
@@ -64,6 +66,10 @@ class HighlightOverlayManager: EventHandler {
   /// 目标3：认出窗就必须看见。bounds=命中框；内部会保证落在鼠标可见处。
   func showHighlight(on bounds: CGRect) {
     pendingHoverWork?.cancel() // 不取消 trailing 的 update，只清 hide
+    if CFAbsoluteTimeGetCurrent() < clickSuppressUntil {
+      redDot.hide()
+      return
+    }
     redDot.show(cgFrame: bounds, appKitMouse: NSEvent.mouseLocation)
   }
 
@@ -143,8 +149,8 @@ class HighlightOverlayManager: EventHandler {
 
     if type == .keyDown {
       if event.getIntegerValueField(.keyboardEventKeycode) == 53 {
-        // Esc 退出 MC → 目标5 锁死
-        DispatchQueue.main.async { self.lockRedDotsForRestOfSession() }
+        // Esc：只灭点，不锁死（锁由 MC 真正退出时 endSession 收口）
+        DispatchQueue.main.async { self.hideHighlightNow() }
       }
       return .passthrough
     }
@@ -162,13 +168,10 @@ class HighlightOverlayManager: EventHandler {
       return .consume
     }
 
-    // 目标5：点在**窗口上**（选中退出）→ 本会话锁死。
-    // 点空白只灭不锁（多代理：任意点击锁死会导致整场无点）。
-    if hoverTracker?.queryHoverWindowAtMouse() != nil {
-      lockRedDotsForRestOfSession()
-    } else {
-      redDot.hide()
-    }
+    // 目标5：仅「点窗**退出 MC**」才由 endSession 锁。
+    // 点按/Esc 只灭点短抑制，禁止锁死本场（否则红点+⌘W/⌘Q 一起失效）。
+    clickSuppressUntil = CFAbsoluteTimeGetCurrent() + 0.6
+    redDot.hide()
     return .passthrough
   }
 }
