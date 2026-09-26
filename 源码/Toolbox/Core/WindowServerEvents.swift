@@ -66,7 +66,18 @@ final class WindowServerEvents {
   /// MC 覆盖窗命中（layer 2–19，811/815 单窗口级查询）——主队列回调
   var onMCOverlayWindowSignal: (() -> Void)?
 
+  /// 事件流心跳（回调线程）：记录最近一次事件到达时间
+  fileprivate func noteEventOnCallbackThread() {
+    tsLock.lock()
+    _lastEventAt = ProcessInfo.processInfo.systemUptime
+    tsLock.unlock()
+  }
+
   private var started = false
+  /// 根因 2 修复：started 拆成「已尝试」与「已确认流动」——注册失败
+  /// （dlopen/dlsym 返回 nil）不再永久致盲，0.5s 后重试一次，仍失败才降级。
+  private var streamConfirmed = false
+  private var observeRetryWork: DispatchWorkItem?
   nonisolated(unsafe) static var sharedForCallback: WindowServerEvents?
 
   // MARK: - G2 薄处理：811 突发检测（回调线程，原子计数）
@@ -80,39 +91,83 @@ final class WindowServerEvents {
   private let watchLock = NSLock()
 
   /// 回调线程：811 计数；突发成立才进主线程。
+  /// 根因 1 修复（2026-09-24）：滑动窗口——**每次判定前先裁掉 >150ms 的陈旧条目**。
+  /// 旧实现只在突发成立时清空（burstTimestamps.removeAll），tooltip/点击/Popover 的
+  /// 离散 811 会填满 8 个槽位，下次 MC 打开的前 8 个创建事件全部与陈旧首元素
+  /// 比较（n-1 vs [0]），hostBurst 永远不成立 → 双通道全灭、整场静默。
   fileprivate func noteCreatedOnCallbackThread(wid: UInt32?) {
     tsLock.lock()
-    defer { tsLock.unlock() }
-    burstTimestamps.append(ProcessInfo.processInfo.systemUptime)
-    if let wid { burstWids.append(wid) }
-    if burstTimestamps.count > 8 {
-      let drop = burstTimestamps.count - 8
-      burstTimestamps.removeFirst(drop)
-      if burstWids.count > drop { burstWids.removeFirst(drop) }
+    let now = ProcessInfo.processInfo.systemUptime
+    // 滑动窗口：裁掉 >150ms 的陈旧条目（不再依赖「只在触发时清空」）
+    while let first = burstTimestamps.first, now - first > 0.15 {
+      burstTimestamps.removeFirst()
+      if burstWids.count > burstTimestamps.count {
+        burstWids.removeFirst(burstWids.count - burstTimestamps.count)
+      }
     }
-    // 双通道突发（DOT-2c）：
-    // A) 全局 5 个/100ms——单屏 MC 实证能打中（21:48 日志）
-    // B) 宿主窗 2 个/150ms——少窗形态兜底
-    // 任一条成立即发信号，不再因通道互斥漏检。
+    burstTimestamps.append(now)
+    if let wid { burstWids.append(wid) }
+    eventArrivalCount += 1
+    // 811 到达计数定期落盘（60s）：下次零记录时能区分「事件流断」vs「判定吞」
+    if now - lastArrivalLogAt >= 60 {
+      lastArrivalLogAt = now
+      let arrivals = eventArrivalCount
+      eventArrivalCount = 0
+      let buffered = burstTimestamps.count
+      DispatchQueue.main.async {
+        Logger.info("811 到达计数（60s n=\(arrivals)，缓冲=\(buffered)）", module: "MCDetect")
+      }
+    }
     let n = burstTimestamps.count
+    // 三通道突发（任一条成立即发信号）：
+    // A) 全局 5 个/100ms——单屏 MC 实证能打中（21:48 日志）
+    // B) 最近 2 个 811 相邻间隔 ≤150ms（相邻比较，不与陈旧 [0] 比；滑动窗口下
+    //    槽内条目都新鲜，相邻对 = MC 打开的批量创建特征）
     let globalBurst = n >= 5 && burstTimestamps[n - 1] - burstTimestamps[n - 5] <= 0.1
-    let hostBurstReady = n >= 2 && burstTimestamps[n - 1] - burstTimestamps[0] <= 0.15
-    if !globalBurst && !hostBurstReady { return }
+    let adjacentBurstReady = n >= 2 && burstTimestamps[n - 1] - burstTimestamps[n - 2] <= 0.15
+    if !globalBurst && !adjacentBurstReady { tsLock.unlock(); return }
     let wids = burstWids
     let hitGlobal = globalBurst
     burstTimestamps.removeAll()
     burstWids.removeAll()
+    tsLock.unlock()
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
+      // 相邻通道（非全局突发）合并节流：打字时 IME 候选窗相邻对会频繁触发，
+      // 0.3s 内只进一次主线程 level/watch 核对（能耗红线：事件驱动但不过度唤醒）
+      if !hitGlobal {
+        let t = ProcessInfo.processInfo.systemUptime
+        guard t - self.lastAdjacentBurstHandledAt >= 0.3 else { return }
+        self.lastAdjacentBurstHandledAt = t
+      }
       let hostHit = self.burstLooksLikeHostWindows(wids)
       guard hitGlobal || hostHit else {
-        Logger.debug("Burst ignored (not host, n=\(wids.count))", module: "MCDetect")
+        // 根因 1 可观测性：Burst ignored 升为 INFO 并带缓冲状态（Release 落盘，
+        // 下次静默可区分「判定吞」vs「事件流断」）；1s 节流防打字期刷屏
+        let t = Date().timeIntervalSince1970
+        guard t - self.lastBurstIgnoredLogAt >= 1.0 else { return }
+        lastBurstIgnoredLogAt = t
+        Logger.info("Burst ignored (not host, n=\(wids.count), channel=\(hitGlobal ? "global" : "adjacent"))", module: "MCDetect")
         return
       }
       Logger.info("宿主窗突发 global=\(hitGlobal) host=\(hostHit) n=\(wids.count) → MC 立即探测", module: "MCDetect")
       self.refreshWatchList()
       self.onMCOverlayBurstLikely?()
     }
+  }
+
+  /// 相邻通道主线程核对的最小间隔（打字期 IME 候选窗防过度唤醒）
+  private var lastAdjacentBurstHandledAt: TimeInterval = 0
+  /// Burst ignored INFO 的 1s 节流
+  private var lastBurstIgnoredLogAt: TimeInterval = 0
+  /// 811 到达计数（60s 落盘一次）
+  private var eventArrivalCount = 0
+  private var lastArrivalLogAt: TimeInterval = 0
+  /// 事件流心跳观测（回调线程更新；检测器侧 MC 激活期读取判静默）
+  nonisolated(unsafe) private var _lastEventAt: TimeInterval = 0
+  var lastEventAt: TimeInterval {
+    tsLock.lock(); defer { tsLock.unlock() }
+    return _lastEventAt
   }
 
   /// 突发 wid 是否属于 MC 宿主（WM/Dock）——IME/应用窗不算
@@ -210,13 +265,31 @@ final class WindowServerEvents {
     guard !started else { return }
     started = true
     Self.sharedForCallback = self
+    attemptRegistration()
+  }
 
+  /// 注册尝试（根因 2 自愈）：失败时 0.5s 后重试一次，仍失败才降级并打 WARNING。
+  private func attemptRegistration(isRetry: Bool = false) {
     guard let registerProc = loadSkyLightSymbols().register else {
-      Logger.info("WindowServerEvents: SkyLight symbols unavailable — event stream off, polling fallback", module: "MCDetect")
+      if isRetry {
+        Logger.warning("WindowServerEvents: SkyLight symbols unavailable after retry — event stream off", module: "MCDetect")
+      } else {
+        Logger.warning("WindowServerEvents: SkyLight symbols unavailable — retrying in 0.5s", module: "MCDetect")
+        let work = DispatchWorkItem { [weak self] in self?.attemptRegistration(isRetry: true) }
+        observeRetryWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+      }
       return
     }
     let notifyProc: CGSConnectionNotifyProc = { event, data, dataLength, _, _ in
       guard let e = WsEvent(rawValue: event), let shared = WindowServerEvents.sharedForCallback else { return }
+      shared.noteEventOnCallbackThread()
+      if !shared.streamConfirmed {
+        shared.streamConfirmed = true
+        DispatchQueue.main.async {
+          Logger.info("WindowServerEvents: event stream confirmed flowing (first event id=\(event))", module: "MCDetect")
+        }
+      }
       var wid: UInt32? = nil
       if let data, dataLength >= 4 {
         wid = data.load(as: UInt32.self)
@@ -230,7 +303,12 @@ final class WindowServerEvents {
       case .windowCreated:
         shared.noteCreatedOnCallbackThread(wid: wid)
         return
-      case .windowOrderedIn, .windowOrderedOut:
+      case .windowOrderedIn:
+        // 第三通道（815 直判）：**不再要求已在 watch list**——MC 覆盖窗升层
+        // 晚于创建、811 后才 opt-in 的窗，其 815 直接进主线程做 level 2–19 查询
+        // 命中即发 MC 信号（覆盖「升层晚于创建」的漏检形态）
+        break
+      case .windowOrderedOut:
         guard let wid, shared.isWatched(wid) else { return }
       default:
         break
@@ -298,18 +376,26 @@ final class WindowServerEvents {
     // 事件 data 前 4 字节 = 窗口 ID（雷达实证）
     switch e {
     case .spaceCurrentChanged, .activeSpaceChanged:
-      let wasIdle = ProcessInfo.processInfo.systemUptime >= spaceTransitionUntil
-      spaceTransitionUntil = ProcessInfo.processInfo.systemUptime + 0.5
-      if wasIdle {
+      // 需求 6（2026-09-24）：wasIdle 门闩只用于去抖抑制（合并 0.5s 内的切换风暴），
+      // **不得吞掉 MC 激活期内的桌面切换**——MC 激活时切桌面照发前沿信号 +
+      // surfacesChanged（检测器侧据此清旧快照并重建新桌面窗口列表）。
+      let now = ProcessInfo.processInfo.systemUptime
+      let wasIdle = now >= spaceTransitionUntil
+      let mcActive = mcActiveProvider?() ?? false
+      spaceTransitionUntil = now + 0.5
+      if wasIdle || mcActive {
         onSpaceTransitionLeadingEdge?()
         surfacesChanged()
       }
     case .windowCreated, .windowDestroyed, .windowOrderedIn, .windowOrderedOut:
+      var surfaceRelevant = (pendingWid == nil)
       if let wid = pendingWid {
         // level 查询用主连接（CGS_CONNECTION）——回调 cid 是窗口所属进程连接
         let levelResult = MCWindowSignal.shared.mcLayerWindowLevel(cid: CGS_CONNECTION, wid: wid)
         if levelResult == true {
-          Logger.debug("MC 覆盖窗命中（event=\(e.rawValue) wid=\(wid)）→ MC 信号", module: "MCDetect")
+          // 第三通道：815 ordered-in + level 2–19 命中 → 直接发 MC 信号
+          //（覆盖窗升层晚于创建的形态；811 命中同样走这里）
+          Logger.info("MC 覆盖窗命中（event=\(e.rawValue) wid=\(wid)）→ MC 信号", module: "MCDetect")
           onMCOverlayWindowSignal?()
           return
         }
@@ -333,20 +419,32 @@ final class WindowServerEvents {
           } else {
             scheduleWatchListRefresh()
           }
-        } else if levelResult == false {
-          // G2（点击零功耗）：非 MC 窗口验过一次 level 即移出 watch list
-          watchLock.lock()
-          let removed = watchedWids.remove(wid) != nil
-          watchLock.unlock()
-          if removed {
+          surfaceRelevant = true
+        } else if e == .windowOrderedIn {
+          // 非 MC 窗口验过一次 level 即移出 watch list（G2 点击零功耗）
+          let wasWatched: Bool = isWatched(wid)
+          if wasWatched {
+            watchLock.lock()
+            watchedWids.remove(wid)
+            watchLock.unlock()
             scheduleWatchListRefresh()
+            surfaceRelevant = true
           }
+          // 未在 watch list 的普通窗 815（应用窗切换层级）→ 零处理，不触发扫描
+        } else {
+          // 816 orderedOut 只投递 watched 窗（notifyProc 已过滤）
+          surfaceRelevant = true
         }
       }
+      guard surfaceRelevant else { return }
       if ProcessInfo.processInfo.systemUptime < spaceTransitionUntil { return }
       surfacesChanged()
     }
   }
+
+  /// MC 激活状态提供者（检测器注入）：需求 6——MC 激活期的空间切换不被
+  /// wasIdle 去抖门闩吞掉
+  var mcActiveProvider: (() -> Bool)?
 
   /// 当前事件的窗口 ID（notifyProc 解析后暂存，主队列消费）
   private var pendingWid: UInt32?

@@ -80,6 +80,19 @@ class MissionControlDetector: NSObject, ObservableObject {
   }
 
   /// macOS 26+：轮询检测 MC 开关（无公开事件通知可用）
+  /// 根因 2 可观测性：MC 激活期探测时若事件流超过 10 分钟无任何事件，
+  /// 打一条 INFO 提示事件流疑似静默（只观测不自愈重注册，避免过度工程）。
+  private var lastStreamSilenceLogAt: TimeInterval = 0
+  private func checkEventStreamHeartbeat() {
+    guard isMissionControlActive else { return }
+    let last = WindowServerEvents.shared.lastEventAt
+    guard last > 0 else { return }
+    let now = ProcessInfo.processInfo.systemUptime
+    guard now - last > 600, now - lastStreamSilenceLogAt > 600 else { return }
+    lastStreamSilenceLogAt = now
+    Logger.info("事件流疑似静默（\(Int(now - last))s 无任何窗口事件）", module: "MCDetect")
+  }
+
   private var previousMCLayersPresent = false
   /// 最近一次 MC 开信号时间（F3/811/切空间）——失活确认的余晖，防信号激活后被 layer 漏检误杀
   private var lastMCSignalAt: CFAbsoluteTime = 0
@@ -123,6 +136,7 @@ class MissionControlDetector: NSObject, ObservableObject {
 
 
   private func windowManagerPollTick() {
+    checkEventStreamHeartbeat()
     let layersNow = exposeSurfacePresent()
     let wasPresent = previousMCLayersPresent
     previousMCLayersPresent = layersNow
@@ -426,21 +440,43 @@ class MissionControlDetector: NSObject, ObservableObject {
     guard !isSleeping else { return }
     Logger.info("Space changed (MC active=\(isMissionControlActive))", module: "MCDetect")
     if isMissionControlActive {
-      // 开 MC 本身伴随 Space 通知。多代理：通知反序会误 endSession→锁死红点。
-      // 仅当 expose 层已消失才失活。
-      if !exposeSurfacePresent() {
-        // 仍有缩略图则不灭（DOT-2b 余晖）
+      // 需求 6（MC 内切桌面，2026-09-24）：立即清旧快照 + 重建新桌面窗口列表，
+      // 保持会话激活不误 endSession——旧桌面残留窗不得误画/误关。
+      let layersPresent = exposeSurfacePresent()
+      if !layersPresent {
+        // 可能是切换动画期层短暂消失；信号余晖内或仍有缩略图则不灭（不误 endSession）
+        let signalGrace = CFAbsoluteTimeGetCurrent() - lastMCSignalAt < 2.5
         let hasContent = !dockInspector.cachedThumbnailsSnapshot().isEmpty
-        if !hasContent {
+        if !signalGrace && !hasContent {
           deactivateMissionControl()
+          return
         }
       }
+      refreshForSpaceSwitch()
       return
     }
     // 打开 MC / 切空间：一律当 MC 可能打开——信号优先，立刻探测（DOT-2c）
     if DockAXInspector.usesWindowManager {
       Logger.info("Space changed while idle — force MC probe", module: "MCDetect")
       armBurstFromKey()
+    }
+  }
+
+  /// MC 激活期切桌面：清旧快照（hover 拿 nil，不画旧坐标）+ 立即重遍历新桌面，
+  /// 重建遵循需求 2：refreshSnapshotNow 播种后 startSnapshotSettle 补扫到稳定即停。
+  private func refreshForSpaceSwitch() {
+    Logger.info("MC 激活期切桌面 → 清旧快照并重建新桌面窗口列表", module: "MCDetect")
+    lastMCSignalAt = CFAbsoluteTimeGetCurrent()   // 重建期不被 layer 漏检误杀
+    dockInspector.clearMCSnapshot()               // fetchSuspended 置位：hover 返回 nil
+    dockInspector.invalidateCache()
+    dockInspector.refreshSnapshotNow { [weak self] in
+      guard let self else { return }
+      let thumbs = self.dockInspector.cachedThumbnailsSnapshot()
+      if !thumbs.isEmpty {
+        self.dockInspector.setMCSnapshot(thumbs)  // 复位 fetchSuspended（clearMCSnapshot 置位）
+      }
+      self.dockInspector.startSnapshotSettle()
+      self.onSnapshotRebuilt?()
     }
   }
 
@@ -530,6 +566,10 @@ class MissionControlDetector: NSObject, ObservableObject {
       }
       WindowServerEvents.shared.surfacesIntervalProvider = { [weak self] in
         self?.surfacesThrottleInterval ?? 3600
+      }
+      // 需求 6：MC 激活状态提供者——激活期的空间切换不被 wasIdle 门闩吞掉
+      WindowServerEvents.shared.mcActiveProvider = { [weak self] in
+        self?.getMCActive() ?? false
       }
       WindowServerEvents.shared.observe()
       WindowServerEvents.shared.optInAtLeastOneWindow()

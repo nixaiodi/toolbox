@@ -124,7 +124,8 @@ final class MCKeyboardHotkeys {
   }
 
   private func fire() {
-    Logger.debug("MC 键盘热键触发（Carbon）", module: "MCDetect")
+    // 根因 2 可观测性：DEBUG → INFO（Release 落盘，区分「没按」与「按了没触发」）
+    Logger.info("MC 键盘热键触发（Carbon）", module: "MCDetect")
     onOpenMissionControl?()
   }
 }
