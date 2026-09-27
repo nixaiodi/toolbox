@@ -272,6 +272,10 @@ class DockAXInspector {
     spaceGateActive = false
     spaceFilterActive = false   // MC 退出：空间过滤闸解除
     preSwitchEntries = []       // 冻结剔除指纹随会话清空（v7 F）
+    // v7.1：入口布防指纹 = 本会话最后见过的内容（用户退出 MC 时所在桌面）。
+    // lastAdmittedEntries / lastAdmittedTitles 不清（R3：它们继续做活水）。
+    // 下次会话以 SLS 空间 ID 判定切过桌面时，用它剔除"上个空间的旧节点"。
+    preEntryFingerprint = lastAdmittedEntries
     lock.unlock()
     Logger.debug("MC layout cache cleared", module: "DockAX")
   }
@@ -312,9 +316,10 @@ class DockAXInspector {
   private var lastAdmittedTitles: Set<String> = []
   /// 冻结剔除指纹（v7）：只在布防路径从指纹源快照；驻留期绝不更新；MC 退出清空。
   private var preSwitchEntries: [MCThumbnail] = []
-  /// 入口布防指纹（v7）：刚离开的桌面内容。会话内切桌面（beginSpaceRebuild）或
-  /// MC 关闭期切桌面（noteCrossSessionSpaceSwitch）时固化；armEntrySpaceFilter 的
-  /// 指纹源。**不清空**——下次进入 MC 要用来剔除「上个空间的旧节点」。
+  /// 入口布防指纹（v7→v7.1）：刚离开/最后见过的桌面内容。会话内切桌面
+  /// （beginSpaceRebuild 固化切换前内容）或 MC 退出（clearMCSnapshot 固化本会话
+  /// 最后活水）时更新；armEntrySpaceFilter 的指纹源。**不清空**——下次进入 MC
+  /// 若以 SLS 空间 ID 判定切过桌面，用它剔除「上个空间的旧节点」。
   private var preEntryFingerprint: [MCThumbnail] = []
 
   /// MC 激活期切桌面：冻结剔除指纹（与活动缓存解耦）→ 清缓存挂起（hover 立即 nil）
@@ -322,28 +327,26 @@ class DockAXInspector {
   func beginSpaceRebuild() {
     let fp = frozenEntryFingerprint()
     recordPreEntryFingerprint(fp)   // 下次进入 MC 的入口指纹 = 正要离开的这个桌面
-    armWithFingerprint(fp, reason: "Space gate armed")
+    armWithFingerprint(fp, reason: "Space gate armed (fingerprint \(fp.count) entries, window \(spaceGateWindow)s)")
   }
 
-  /// 进入 MC 时布防（v7 B.2）：距上次 MC 会话以来发生过空间切换时由 detector 调用。
-  /// 新会话首次播种的 AX 树仍会返回上个空间的旧节点（14:09 实证：MC 内切桌面后
-  /// 退出，3 秒后重开，首批 8 条 = uu远程 + 桌面 1 的 7 条旧节点）——无闸则旧桌面
-  /// 红点直接残留。指纹取 `preEntryFingerprint`（刚离开的桌面内容），盲窗 / 有界
-  /// 探测规则与 beginSpaceRebuild 完全一致。
-  func armEntrySpaceFilter() {
+  /// 进入 MC 时布防（v7.1 R3）：detector 以 SLS 空间 ID 跨会话比对判定"用户在
+  /// 会话外切过桌面"后调用。与 beginSpaceRebuild 同构——冻结指纹（源：
+  /// preEntryFingerprint = 上次会话最后见到的内容，为空回退滚动活水、再为空回退
+  /// 当前缓存）→ 清缓存挂起 → 3.5s 盲窗 + 0.5s 有界探测。
+  /// - Returns: 是否实际布防；指纹全空机遇智不布（只打日志），保持基线行为。
+  @discardableResult
+  func armEntrySpaceFilter(spaceFrom: Int64, spaceTo: Int64) -> Bool {
     let fp = entryArmFingerprint()
-    armWithFingerprint(fp, reason: "Entry filter armed (space switched since last session)")
+    guard !fp.isEmpty else {
+      Logger.info("Entry filter skipped — empty fingerprint (space \(spaceFrom)→\(spaceTo))", module: "DockAX")
+      return false
+    }
+    armWithFingerprint(fp, reason: "Entry filter armed (space \(spaceFrom)→\(spaceTo), fingerprint \(fp.count) entries)")
+    return true
   }
 
-  /// MC 关闭期用户切换桌面（detector 置跨会话标志位时同步调用）：把当前滚动活水
-  /// 固化为入口布防指纹——上次会话最后见到的内容 = 正要离开的那个桌面。
-  func noteCrossSessionSpaceSwitch() {
-    lock.lock()
-    defer { lock.unlock() }
-    preEntryFingerprint = lastAdmittedEntries.isEmpty ? cachedThumbnails : lastAdmittedEntries
-  }
-
-  /// 布防公共机械（v7）：冻结剔除指纹 → 开盲窗 + 过滤闸 → 清缓存挂起 →
+  /// 布防公共机械（v7→v7.1）：冻结剔除指纹 → 开盲窗 + 过滤闸 → 清缓存挂起 →
   /// 起有界探测。两条布防入口（会话内切桌面 / 进入 MC）共用，杜绝行为分叉。
   private func armWithFingerprint(_ fingerprint: [MCThumbnail], reason: String) {
     settleToken &+= 1
@@ -356,9 +359,18 @@ class DockAXInspector {
     fetchSuspended = true
     cachedThumbnails = []
     lastCacheTime = .distantPast
+    // R6：活水回滚为冻结指纹。唯一无法预布防的写入路径是 checkMissionControlActive
+    // 收尾的 seedIfNewer（激活判定依赖它的遍历结果，布防只能发生在它之后）——
+    // 这期间若播过混合批，活水已被污染成混合内容（v6 二合一污染的同一形态）；
+    // 该播种发生在闸存在之前、缓存条目也被下面的清空抹掉，不算数 → 同步回滚。
+    // 不布防的会话该播种就是本空间真内容，照常留在活水里（不清空分支）。
+    if !fingerprint.isEmpty {
+      lastAdmittedEntries = fingerprint
+      lastAdmittedTitles = Set(fingerprint.map { $0.displayTitle }.filter { !$0.isEmpty })
+    }
     lock.unlock()
     scheduleSpaceProbe(remaining: spaceGateWindow)
-    Logger.info("\(reason) (fingerprint \(fingerprint.count) entries, window \(spaceGateWindow)s)", module: "DockAX")
+    Logger.info(reason, module: "DockAX")
   }
 
   /// 切换前内容快照（锁内）：滚动活水优先；从未播种过（首会话）回落当前缓存
@@ -385,13 +397,6 @@ class DockAXInspector {
     return lastAdmittedEntries.isEmpty ? cachedThumbnails : lastAdmittedEntries
   }
 
-  /// 入口布防指纹快照（detector 激活验批用）。
-  func preEntryFingerprintSnapshot() -> [MCThumbnail] {
-    lock.lock()
-    defer { lock.unlock() }
-    return preEntryFingerprint
-  }
-
   /// 闸是否在位（探测循环自检）。
   var isSpaceGateActive: Bool {
     lock.lock()
@@ -410,34 +415,35 @@ class DockAXInspector {
   }
 
   /// 条目是否为切换前已存在的旧节点（锁内调用）：同 preSwitchEntries 任一条目
-  /// 同身份即判旧。主判据 CFEqual(axElement)（同一 AX 节点），兜底「标题+帧签名
-  /// 相同」（节点包装重建但底层窗同、帧未变）。**空标题条目**除 CFEqual 外增加
-  /// 帧签名兜底——混合返回时旧节点属性会退化（同帧的「默认 — 查看工具箱…」浏览器
-  /// 节点标题退化为空串、wid=0、clickable=false，14:09 settle 对比实证），仅靠
-  /// axElement 判会漏掉它 → 该槽位仍出红点。空标题 + 同帧基本就是跨空间旧节点
-  /// （当前空间真实窗口几乎不可能恰好占一个旧空间窗口的精确槽位），误杀风险可接受。
+  /// 同身份即判旧。判据（v7.1 R2 四支柱）：CFEqual(axElement)，或帧签名相同且
+  /// （标题相同 || 任一侧标题为空 || pid 相同）。帧签名单独相同**永不判旧**
+  /// （UU远程 正落在旧 chase 的槽位，纯帧匹配会误杀当前空间真窗——红线）。
   private func isPreSwitchEntryLocked(_ t: MCThumbnail) -> Bool {
     entryMatchesFingerprintLocked(t, preSwitchEntries)
   }
 
-  /// 条目是否命中给定指纹（detector 激活验批用；判据同 isPreSwitchEntryLocked）。
-  func entryMatchesFingerprint(_ entry: MCThumbnail, _ fingerprint: [MCThumbnail]) -> Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    return entryMatchesFingerprintLocked(entry, fingerprint)
-  }
-
   private func entryMatchesFingerprintLocked(_ t: MCThumbnail, _ fingerprint: [MCThumbnail]) -> Bool {
+    // 支柱1：同一 AX 节点（跨遍历身份不变）
     for old in fingerprint {
       if CFEqual(old.axElement, t.axElement) { return true }
     }
     let sig = frameSignature(t.axFrame)
-    if t.displayTitle.isEmpty {
-      return fingerprint.contains { frameSignature($0.axFrame) == sig }
+    for old in fingerprint {
+      // 支柱2-4：帧签名相同 &&（标题相同 || 任一侧标题为空 || pid 相同）。
+      // 标题是按 CGWindowList 猜的（ownerName/windowName 兜底），同一底层窗口
+      // 能解析出不同标题（实证：同槽位 'ixn - 搜索'→空标题→'Google Chrome'
+      // 摆动，wid 真实）——pid 兜住猜错（同 App 浮动 pid 不变的窗），任一
+      // 侧空标题兜住跨空间属性退化（标题变空、wid=0、clickable=false）。
+      // ⚠ 红线：帧签名单独相同**永不判旧**——UU远程 正落在旧 chase 的槽位
+      // (297,128,921,680)，纯帧匹配会误杀当前空间真窗（v7.1 评审红线）。
+      guard frameSignature(old.axFrame) == sig else { continue }
+      let titleMatch = old.displayTitle == t.displayTitle
+      let eitherTitleEmpty = old.displayTitle.isEmpty || t.displayTitle.isEmpty
+      var pidMatch = false
+      if let p1 = old.pid, let p2 = t.pid { pidMatch = (p1 == p2) }
+      if titleMatch || eitherTitleEmpty || pidMatch { return true }
     }
-    return fingerprint.contains { old in
-      old.displayTitle == t.displayTitle && frameSignature(old.axFrame) == sig
-    }
+    return false
   }
 
   /// 帧签名（Int 化 minX,minY,width,height）：跨遍历 / 跨会话比对槽位用。
@@ -445,11 +451,26 @@ class DockAXInspector {
     "\(Int(f.minX)),\(Int(f.minY)),\(Int(f.width)),\(Int(f.height))"
   }
 
-  /// 唯一播种咽喉（v6）：全部写入路径收敛于此。
+  /// R7（v7.1）：跨空间误杀兜底判定。本会话布防过空间闸且未释放
+  /// （spaceFilterActive 在场）&& 条目命中冻结指纹（= 上个空间的旧节点）→ true，
+  /// 调用方（⌘W/⌘Q/关窗点击）据此吞掉动作。实证依据：14:09 旧空间条目带真实
+  /// wid（'微信' wid=80632、'Google Chrome' wid=80584），不拦则 ⌘W 真的关掉
+  /// 桌面 1 的窗。未布防会话 / 无指纹 → false：普通会话行为零影响。
+  func isActionSuppressed(_ thumbnail: MCThumbnail) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    guard spaceFilterActive, !preSwitchEntries.isEmpty else { return false }
+    return entryMatchesFingerprintLocked(thumbnail, preSwitchEntries)
+  }
+
+  /// 唯一播种咽喉（v6→v7.1）：全部写入路径收敛于此。
   /// - Returns: 是否入库。
   /// 空间过滤：spaceFilterActive 期间逐条剔除「切换前已存在条目」（AX 树持续返回
-  /// 混合内容）。盲窗三规则：剔除后为空 → 丢弃；有非旧条目 → 收下并解除盲窗；
-  /// 到期 → 信任剔除后剩余（可能为空 = 空桌面真数据）。
+  /// 混合内容）。盲窗四规则（v7.1 R1 重写）：① 剔除后为空 → 丢弃；② 有非旧条目
+  /// → 收下并解除盲窗+挂起；③ 到期且余量非空 → 收余量、过滤闸保持布防、
+  /// 无条件解挂起；④ 到期且余量空而原批非空（100% 命中指纹 = 切回原空间 /
+  /// 指纹污染）→ 整闸释放：原批全量收、活水改写、过滤闸关闭。到期不再有
+  /// 「空余量不解除挂起」的死局（v6 整场零红点 bug，14:09 实证 8s 全黑）。
   private func admitSeed(_ results: [MCThumbnail], stamp: TimeInterval, replace: Bool) -> Bool {
     lock.lock()
     defer { lock.unlock() }
@@ -460,14 +481,15 @@ class DockAXInspector {
       var dropped: [String] = []
       for t in incoming {
         if isPreSwitchEntryLocked(t) {
-          // 剔除日志带标题（DEBUG）：真机核对「谁被当成旧节点剔掉了」
+          // 剔除日志带标题（v7.1 R5 提到 INFO）：Release 只见 INFO，真机测试
+          // 要能直接核对「谁被当成旧节点剔掉了」
           dropped.append(t.displayTitle.isEmpty ? "<空标题>\(frameSignature(t.axFrame))" : t.displayTitle)
         } else {
           kept.append(t)
         }
       }
       if !dropped.isEmpty {
-        Logger.debug("Space filter: dropped \(dropped.count)/\(results.count) pre-switch entries: \(dropped.joined(separator: " | "))", module: "DockAX")
+        Logger.info("Space filter: dropped \(dropped.count)/\(results.count) pre-switch entries: \(dropped.joined(separator: " | "))", module: "DockAX")
       }
       incoming = kept
     }
@@ -475,7 +497,24 @@ class DockAXInspector {
       wasGate = true
       if Date().timeIntervalSince1970 >= spaceGateUntil {
         spaceGateActive = false
-        Logger.info("Space gate expired (3.5s) — trusting filtered remainder", module: "DockAX")
+        if incoming.isEmpty && !results.isEmpty {
+          // R1 到期自愈：过滤后余量为空而原批非空 = 内容 100% 命中冻结指纹
+          // （用户切回了原空间，或指纹被 pre-arm 播种污染）→ **整闸释放**：
+          // 原批全量收、活水改写、过滤闸关闭。这把 v6「空余量到期不解除挂起 →
+          // hover 兜底被挡 → 整场零红点且 ⌘W 失灵」（14:09:26–34 实证 8 秒全黑）
+          // 从永久压成 ≤3.5s，也是「切回原空间」场景的自愈路径。
+          incoming = results
+          spaceFilterActive = false
+          preSwitchEntries = []
+          Logger.info("Space gate expired with empty remainder — releasing filter, trusting raw batch (\(results.count))", module: "DockAX")
+        } else {
+          // R1：到期**无条件**解除挂起（v6 bug：空余量到期不解除 → hover 兜底
+          // 被 fetchSuspended 挡死 → 整场零红点）。余量非空照常收、过滤闸保持
+          // 布防（冻结指纹仍代表"刚离开的空间"，驻留期不动）；原批也为空（空桌面
+          // 真数据）则什么都不收，闸保持，靠后续 hover 兜底/重扫自愈——不卡死。
+          fetchSuspended = false
+          Logger.info("Space gate expired — trusting remainder (\(incoming.count))", module: "DockAX")
+        }
       } else if incoming.isEmpty {
         Logger.debug("Space gate: no fresh entries (all pre-switch/empty) discarded", module: "DockAX")
         return false
@@ -486,8 +525,13 @@ class DockAXInspector {
     }
     guard stamp >= Self.lastSeedStamp else { return false }
     if !incoming.isEmpty {
-      // 滚动活水（v7）：每次非空播种更新为过滤后的 incoming——与活动缓存解耦
-      // （MC 退出清空不丢）；仅作下次布防的指纹源，不作剔除判据。
+      // 滚动活水（v7→v7.1 R6）：每次非空播种更新为**过滤后**的 incoming——
+      // 与活动缓存解耦（MC 退出清空不丢）；仅作布防指纹源，不作剔除判据。
+      // 唯一无法预布防的写入路径 = checkMissionControlActive 收尾的
+      // seedIfNewer（激活判定依赖它的遍历结果，布防只能发生在它之后）；若本次
+      // 要布防，armWithFingerprint 会把活水回滚成冻结指纹（该播种发生在闸存在
+      // 之前，其缓存条目也一并被清空抹掉，不算数）。不布防时该播种就是本空间
+      // 真内容，照常入活水。R1 释放路径的活水改写 = 下面的 incoming（=原批）。
       lastAdmittedEntries = incoming
       lastAdmittedTitles = Set(incoming.map { $0.displayTitle }.filter { !$0.isEmpty })
     }

@@ -260,18 +260,17 @@ class MissionControlDetector: NSObject, ObservableObject {
   private var lastSpaceRebuildAt: TimeInterval = 0
   private var isSpaceRebuildWindow: Bool { CFAbsoluteTimeGetCurrent() - lastSpaceRebuildAt < 4.0 }
 
-  // MARK: - v7 入口布防标志位（进入 MC 时按需布防，普通打开绝不误布防）
+  // MARK: - v7.1 入口布防（SLS 空间 ID 跨会话比对，取代通知标志位方案）
 
-  /// 跨会话标志：MC 未激活期发生过真实桌面切换（覆盖窗不在场 + 退出会话 2s 外）
-  /// → 下次 MC 激活时**验批**布防。退出 MC 会触发一次 activeSpaceDidChange
-  /// （2026-09-27 实证），不设抑制窗则最常见的「退出 MC」就会误置位。
-  private var spaceSwitchSinceLastSession = false
-  /// 会话内事实标志：上个 MC 会话内真切过桌面（refreshForSpaceSwitch 已跑过）
-  /// → 下次激活**直接**布防（激活批为空也布）。覆盖「MC 内切桌面 → 退出 → 重开」：
-  /// 新会话首批播种仍是混合内容，且激活探测常逢 AX 滞后空批无从验批。
-  private var spaceSwitchedInLastSession = false
-  /// 上次 MC 会话结束时刻：退出 MC 触发的空间通知抑制窗（>2s 的通知才算真实切换）
-  private var lastMCSessionEndAt: CFAbsoluteTime = 0
+  /// 上次 MC 会话结束时所在 SLS 空间 ID（nil = 未取到 / SLS 不可用）。
+  /// 下次 MC 激活时与当前空间比：**都有效且不同** = 用户在会话外真实切过桌面 →
+  /// 新会话首批播种必然混入上个空间的旧节点（14:09 实证 8 条 = uu远程 + 旧 7 条）
+  /// → 入口布防（armEntrySpaceFilter）先于 setMCSnapshot。相同（同桌面重开）或
+  /// 任一侧无效应答 → 不布防，保持 v2.1.2 基线零延迟。
+  /// 为什么采「退出时所在空间」而非任务书原定的「进入时所在空间」：上个会话内切过
+  /// 桌面时（进入在 d1、退出在 d2），进入采样会让下次在同一桌面重开被误判"切过"
+  /// → 误布防 → 3.5s 无红点（用户明令不可接受的回归类）。退出采样天然正确。
+  private var lastSessionSpace: Int64?
 
   /// 三指上滑 / F3 / ⌃↑ / 811 突发 / 切空间 直连：打开 MC 的主路径——
   /// 触发即 arm 突发扫描窗 + **信号优先**立即检测（不等 layer 判据跟上）。
@@ -485,10 +484,9 @@ class MissionControlDetector: NSObject, ObservableObject {
   /// 进出 MC 历史上都会触发 activeSpaceDidChangeNotification。2026-09-27 真机实证
   /// （macOS 27.0 beta）：**MC 打开不触发**（激活前后无本通知）；**MC 退出会触发
   /// 一次**（实测 0.1~1.2s 后到达，此时我们的失活检测已完成、isMCActive=false）。
-  /// 退出通知若直接当"切换桌面"处理，最常见的「退出 MC」动作就会误置位 → 下次
-  /// 打开 MC 误布防 → 同桌面内容被全剔除（红点延迟乃至整场无红点），不可接受。
-  /// v7 双保险见 activeSpaceDidChange 内的置位条件（覆盖窗不在场 + 退出会话 2s 外）
-  /// 与激活时验批（consumeEntrySpaceFilter）。
+  /// 该通知无法区分「退出 MC」与「真实切桌面」——评审已证（开/关 MC 自身就发通知，
+  /// 历史伪影累累），故 v7.1 起入口布防**不再用通知标志位**，改用 SLS 活动空间 ID
+  /// 跨会话比对（见 lastSessionSpace）；本通知只保留失活/重建等原有语义。
   private func installSpaceChangeObserver() {
     NSWorkspace.shared.notificationCenter.addObserver(
       self, selector: #selector(activeSpaceDidChange),
@@ -513,22 +511,7 @@ class MissionControlDetector: NSObject, ObservableObject {
         }
       }
       refreshForSpaceSwitch()
-      // v7 入口布防·会话内事实标志：本会话真切过桌面（beginSpaceRebuild 已冻结
-      // 切换前指纹 + 固化入口指纹）。退出 MC 后重开时 AX 树仍返回混合内容
-      // （14:09 实证 8 条 = uu远程 + 桌面 1 的 7 条旧节点），且激活探测常逢
-      // AX 滞后空批无从验批——事实标志让下次进入直接布防，不依赖验批。
-      spaceSwitchedInLastSession = true
       return
-    }
-    // v7 入口布防·跨会话标志位：MC 未激活 + 覆盖窗不在场 + 距上次 MC 会话结束
-    // 超过 2s = 用户真实切换桌面。（MC 打开不触发本通知——实证；MC 退出会触发
-    // 一次，由「2s 抑制窗」拦截；覆盖窗判据兜底历史行为。两道都漏了也不怕：
-    // 激活时验批的全命中分支会拦下同桌面重开。）
-    // 放在 MC-R2 轻查之前，不影响 spaceLeadingEdgeLightProbe() 的原有行为。
-    if !exposeSurfacePresent(), CFAbsoluteTimeGetCurrent() - lastMCSessionEndAt > 2.0 {
-      spaceSwitchSinceLastSession = true
-      dockInspector.noteCrossSessionSpaceSwitch()
-      Logger.info("Space switched outside MC → entry filter flagged for next session", module: "MCDetect")
     }
     // MC-R2 需求 7：空闲期切空间不再强制 MC 探测（exposeSurfacePresent 全扫 +
     // AX 遍历 + 假激活风险——假会话正是挂死 tap 的入口）。延迟 0.4s 先轻查
@@ -577,34 +560,26 @@ class MissionControlDetector: NSObject, ObservableObject {
     }
   }
 
-  /// v7 入口布防消费（MC 激活瞬间，**必须在 setMCSnapshot 之前**——首批混合内容
-  /// 要过剔除闸）。两道防线保「普通打开 MC 绝不误布防」：
-  /// ① 置位难：跨会话标志要求覆盖窗不在场 + 退出会话 2s 外；会话内事实标志
-  ///   只在 MC 激活期真切过桌面时才置位；
-  /// ② 验批：激活批 vs 入口指纹（preEntryFingerprint = 刚离开的桌面内容）。
-  /// - 会话内事实标志 + 激活批为空（AX 树滞后，14:08:56 实证 thumbs=0）→ 直接
-  ///   布防：紧随其后到达的混合批必须过闸，否则旧桌面红点直接残留；
-  /// - 其余（含跨会话标志）需验批：至少一条命中指纹且至少一条不命中（= 混合批）
-  ///   才布防；全命中（同桌面重开，基线零延迟）/ 全不命中（布局漂移，无信息可滤）
-  ///   / 空批 / 空指纹都不布防，直接 setMCSnapshot 保持基线行为。
-  private func consumeEntrySpaceFilter(_ thumbnails: [DockAXInspector.MCThumbnail]) {
-    let insideSwitch = spaceSwitchedInLastSession
-    spaceSwitchedInLastSession = false
-    let outsideSwitch = spaceSwitchSinceLastSession
-    spaceSwitchSinceLastSession = false
-    guard insideSwitch || outsideSwitch else { return }
-
-    if insideSwitch && thumbnails.isEmpty {
-      dockInspector.armEntrySpaceFilter()
+  /// v7.1 入口布防消费（MC 激活瞬间，**必须在 setMCSnapshot 之前**——首批
+  /// 混合内容要过剔除闸）。判据 = SLS 活动空间 ID 跨会话比对：上次会话退出时
+  /// 所在空间与当前空间都有效且不同 = 用户在会话外真实切过桌面 → armEntrySpaceFilter。
+  /// 相同（同桌面重开）/ 任一侧无效应答（SLS 不可用、取值 0）→ 不布防，直接
+  /// setMCSnapshot，行为与 v2.1.2 逐字节一致（零延迟零回归）。
+  /// 不采用 activeSpaceDidChange 通知标志位的原因：开/关 MC 自身就发该通知
+  /// （评审实证：11:31 打开伪影 + 16 条退出伪影），通知无法区分真假切换。
+  private func consumeEntrySpaceFilter() {
+    let currentSpace = MCWindowSignal.shared.activeSpaceID(cid: CGS_CONNECTION)
+    guard let oldSpace = lastSessionSpace, let newSpace = currentSpace else {
+      if currentSpace == nil {
+        Logger.info("Entry filter skipped — SLS active space unavailable (fallback: no entry arming)", module: "MCDetect")
+      }
       return
     }
-    guard !thumbnails.isEmpty else { return }
-    let fingerprint = dockInspector.preEntryFingerprintSnapshot()
-    guard !fingerprint.isEmpty else { return }
-    let hit = thumbnails.contains { dockInspector.entryMatchesFingerprint($0, fingerprint) }
-    let miss = thumbnails.contains { !dockInspector.entryMatchesFingerprint($0, fingerprint) }
-    guard hit && miss else { return }
-    dockInspector.armEntrySpaceFilter()
+    if oldSpace == newSpace {
+      Logger.debug("Entry filter skipped — same space as last session (space \(newSpace))", module: "MCDetect")
+      return
+    }
+    _ = dockInspector.armEntrySpaceFilter(spaceFrom: oldSpace, spaceTo: newSpace)
   }
 
   // MARK: - MC 状态管理
@@ -614,9 +589,12 @@ class MissionControlDetector: NSObject, ObservableObject {
     _mcActiveValue = active
     _mcLock.unlock()
     if !active {
-      // v7：MC 会话结束时刻——退出 MC 触发的空间通知抑制窗起点
-      // （实证通知在结束后 0.1~1.2s 到达，2s 内一律视为退出噪声不置位）
-      lastMCSessionEndAt = CFAbsoluteTimeGetCurrent()
+      // v7.1：会话结束 = 采样「退出时所在空间」为下次入口布防的比对基准。
+      // 采退出时刻而非进入时刻的原因见 lastSessionSpace 注释（会话内切过桌面
+      // 时，进入采样会让同桌面重开被误判切换）。SLS 取不到则保留旧值不动。
+      if let space = MCWindowSignal.shared.activeSpaceID(cid: CGS_CONNECTION) {
+        lastSessionSpace = space
+      }
     }
   }
 
@@ -776,9 +754,10 @@ class MissionControlDetector: NSObject, ObservableObject {
         self.isMissionControlActive = currentState
         if currentState {
           Logger.info("Mission Control activated", module: "MCDetect")
-          // v7 入口布防：必须在 setMCSnapshot 之前消费——首批（可能是混合的）
-          // 内容要过剔除闸，否则上个空间的旧节点直接入库残留红点
-          self.consumeEntrySpaceFilter(result.thumbnails)
+          // v7.1 入口布防：必须在 setMCSnapshot 之前消费——首批（可能是混合的）
+          // 内容要过剔除闸，否则上个空间的旧节点直接入库残留红点。
+          // 判据用 SLS 空间 ID 而非通知标志位（通知无法区分退出 MC/真实切换）。
+          self.consumeEntrySpaceFilter()
           self.dockInspector.setMCSnapshot(result.thumbnails)
           // DOT-1-补2（2026-09-22 用户裁定）：开场死板双遍历（0.5/1.5s）扫不全——
           // 改为「补扫到列表不再变化」（约 3s 内，稳定即停）。用户实测：布局一变

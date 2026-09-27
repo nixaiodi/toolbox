@@ -94,6 +94,14 @@ class HighlightOverlayManager: EventHandler {
       Logger.info("CloseClick: hover 为空 → 无法关窗（诊断）", module: "Badge")
       return
     }
+    // v7.1 R7：跨空间误杀兜底（同 KeyboardInterceptor 的 ⌘W 校验）——悬停命中
+    // 冻结指纹（= 上个空间的旧节点，带真实 wid）→ 不执行关窗。点到的红点本就
+    // 是旧节点的画点位置，灭点即可；未布防会话恒 false，零影响。
+    if hoverTracker?.isHoverActionSuppressed() == true {
+      Logger.info("CloseClick suppressed — hover hit a frozen pre-switch entry (space filter armed), pid=\(hover.pid) name=\(hover.ownerName)", module: "Badge")
+      redDot.hide()
+      return
+    }
     redDot.hide()
     guard let executor = actionExecutor else {
       Logger.info("CloseClick: executor 为空（诊断）", module: "Badge")
