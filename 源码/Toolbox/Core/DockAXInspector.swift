@@ -415,16 +415,22 @@ class DockAXInspector {
   }
 
   /// 条目是否为切换前已存在的旧节点（锁内调用）：同 preSwitchEntries 任一条目
-  /// 同身份即判旧。判据（v7.2 R2 最终形态）：
-  /// `CFEqual(axElement) || (帧匹配 && (标题相同 || pid 相同))`。
-  /// ⛔ v7.2 修订一：**撤回**「任一侧标题为空时按帧签名兜底判旧」（v7.1 曾加）。
-  /// 量化误杀面：MC 缩略图槽位是确定性网格且**跨空间共享**（UU远程 占旧 chase
-  /// 的 (297,128,921,680) 实证），WM 在 MC 期保留旧布局不重排 →「帧相等 + 标题
-  /// 空」的命中条件 ≈「当前空间有一个空标题窗落在指纹已占槽位上」，而空标题窗
-  /// 正是产品目标点名要收的群体——误杀接近 100%，等于拿验收要求换一个退化节点。
-  /// 空标题退化节点改由 W1（wid=0 一律不收，v7.2）兜——它解析不出 wid。
-  /// ⚠ 红线保留：帧签名单独相同**永不判旧**。pid 兜底保留（标题会摆动：同槽
-  /// 14:09:03 'ixn - 搜索' → 14:09:22 'Google Chrome'，纯标题匹配不可靠）。
+  /// 同身份即判旧。判据（v7.2 订正·最终形态，双支柱）：
+  /// `CFEqual(axElement) || (帧匹配 && 标题相同)`；帧匹配 = 宽高比相对差 < 0.05
+  /// 且中心距 < 8pt（v7.2 修订三：Int 截断太脆，实测帧 131ms 内能跳槽）。
+  /// ⛔ v7.2 订正：**pid 条款作废**。MCThumbnail.pid 恒为 nil——三个构造点全传
+  /// nil（:1178 resolveEmptyTitles、:1266 collectThumbnails，:145 applyLiveFrame
+  /// 也只是把旧的 nil 拷回来；matchThumbnailToCGWindow 返回的 pid/wid 是现算的、
+  /// 不回写结构体）。照字面写 `$0.pid == t.pid` 就是 `nil == nil` 恒真 = 纯帧
+  /// 判旧，正是红线（UU远程 占旧 chase 槽位 (297,128,921,680) 会被误杀）；写成
+  /// 「双侧非 nil 才比」也永不触发 = 死代码 + 骗人的注释。旧节点识别此后只剩
+  /// 「CFEqual + 标题帧」双支柱，其余全靠 W1（wid=0 剔除）与 R7 动作兜底。
+  /// ⛔ 修订一仍有效：空标题不作匹配理由（MC 槽位跨空间共享，误杀≈100%，空
+  /// 标题窗是产品目标点名要收的群体）；空标题退化节点由 W1 兜（它 wid=0）。
+  /// resolveEmptyTitles 宽高比回填会洗白退化旧节点（同槽 'ixn - 搜索' →
+  /// 'Google Chrome' 实证）——按用户订正**不改**（P1 降级：不为它动
+  /// collectThumbnails 返回结构，W1 的 wid=0 判定不受标题影响）。
+  /// ⚠ 红线：帧匹配单独成立**永不判旧**。
   private func isPreSwitchEntryLocked(_ t: MCThumbnail) -> Bool {
     entryMatchesFingerprintLocked(t, preSwitchEntries)
   }
@@ -435,19 +441,17 @@ class DockAXInspector {
       if CFEqual(old.axElement, t.axElement) { return true }
     }
     for old in fingerprint {
-      // 支柱2-3：帧匹配 &&（标题相同 || pid 相同）。
-      // 标题是按 CGWindowList 猜的（ownerName/windowName 兜底），同一底层窗口
-      // 能解析出不同标题（实证：同槽位 'ixn - 搜索'→空标题→'Google Chrome'
-      // 摆动，wid 真实）——pid 兜住猜错（同 App 浮动 pid 不变的窗）。
-      // 空标题**不**再参与匹配（v7.2 修订一，误杀≈100%）：空标题既非「标题
-      // 相同」的理由（两边都空 = 无标题，不是同一个标题），退化节点交给 W1。
+      // 支柱2：帧匹配 && 标题相同（双侧非空才是「同一个标题」，两边都空 =
+      // 无标题，不构成匹配理由——见修订一）。标题是按 CGWindowList 猜的
+      // （ownerName/windowName 兜底），同一底层窗口能解析出不同标题，会摆动；
+      // 对 resolveEmptyTitles 洗白过的退化节点仍可能失效，但它是最后一根
+      // 稻草：wid=0 的由 W1 剔、误杀动作由 R7 兜。（v7.2 订正删 pid 支柱：
+      // MCThumbnail.pid 恒 nil，`nil == nil` 恒真会塌成纯帧判旧——理由见
+      // isPreSwitchEntryLocked 注释。）
       // ⚠ 红线：帧匹配单独成立**永不判旧**——UU远程 正落在旧 chase 的槽位
       // (297,128,921,680)，纯帧匹配会误杀当前空间真窗（v7.2 评审红线）。
       guard framesMatch(old.axFrame, t.axFrame) else { continue }
-      let titlesMatch = !t.displayTitle.isEmpty && old.displayTitle == t.displayTitle
-      var pidMatch = false
-      if let p1 = old.pid, let p2 = t.pid { pidMatch = (p1 == p2) }
-      if titlesMatch || pidMatch { return true }
+      if !t.displayTitle.isEmpty, old.displayTitle == t.displayTitle { return true }
     }
     return false
   }
