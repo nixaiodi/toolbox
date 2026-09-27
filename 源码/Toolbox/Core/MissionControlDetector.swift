@@ -161,7 +161,10 @@ class MissionControlDetector: NSObject, ObservableObject {
           // → 强制失活（挂死场景：MC 会话未正常终止、会话期 tap 长期残留）。
           // 覆盖窗仍在场（level 命中/不可判）→ 复位计数，不误杀单屏 layer 漏检会话。
           if !signalGrace {
-            if mcOverlayWindowsGone() == true {
+            if isSpaceRebuildWindow {
+              // 切桌面重建期免死：切换动画期层样本抖动，只复位不计数
+              watchdogSuppressedAbsent = 0
+            } else if mcOverlayWindowsGone() == true {
               watchdogSuppressedAbsent += 1
               if watchdogSuppressedAbsent >= 3 {
                 watchdogSuppressedAbsent = 0
@@ -251,6 +254,11 @@ class MissionControlDetector: NSObject, ObservableObject {
 
   /// MC-R2 看门狗计数：失活被抑制期间「覆盖窗全消失」的连续次数（事件驱动 tick）
   private var watchdogSuppressedAbsent = 0
+
+  /// 切桌面重建窗口（需求 8，v5）：切桌面后 4s 内看门狗免死——切换动画期
+  /// 覆盖窗层样本抖动，看门狗误杀会话=旧桌面红点残留的另一入口。
+  private var lastSpaceRebuildAt: TimeInterval = 0
+  private var isSpaceRebuildWindow: Bool { CFAbsoluteTimeGetCurrent() - lastSpaceRebuildAt < 4.0 }
 
   /// 三指上滑 / F3 / ⌃↑ / 811 突发 / 切空间 直连：打开 MC 的主路径——
   /// 触发即 arm 突发扫描窗 + **信号优先**立即检测（不等 layer 判据跟上）。
@@ -481,8 +489,8 @@ class MissionControlDetector: NSObject, ObservableObject {
       // 保持会话激活不误 endSession——旧桌面残留窗不得误画/误关。
       let layersPresent = exposeSurfacePresent()
       if !layersPresent {
-        // 可能是切换动画期层短暂消失；信号余晖内或仍有缩略图则不灭（不误 endSession）
-        let signalGrace = CFAbsoluteTimeGetCurrent() - lastMCSignalAt < 2.5
+        // 可能是切换动画期层短暂消失；信号余晖内或重建窗口内则不灭（不误 endSession）
+        let signalGrace = CFAbsoluteTimeGetCurrent() - lastMCSignalAt < 2.5 || isSpaceRebuildWindow
         let hasContent = !dockInspector.cachedThumbnailsSnapshot().isEmpty
         if !signalGrace && !hasContent {
           deactivateMissionControl()
@@ -525,21 +533,17 @@ class MissionControlDetector: NSObject, ObservableObject {
     }
   }
 
-  /// MC 激活期切桌面：清旧快照（hover 拿 nil，不画旧坐标）+ 立即重遍历新桌面，
-  /// 重建遵循需求 2：refreshSnapshotNow 播种后 startSnapshotSettle 补扫到稳定即停。
+  /// MC 激活期切桌面（需求 8，李工模型）：beginSpaceRebuild 冻结指纹 + 清缓存挂起
+  /// + 起盲窗与有界探测（0.5s 间隔 ≤7 次）；闸三规则在 admitSeed 单咽喉执行——
+  /// 空结果/与切换前指纹相同（= 旧桌面滞后数据）丢弃，内容不同（= 新桌面真数据）
+  /// 立即收下并解除盲窗，3.5s 上限信任一次。恢复常规鼠标监控（需求 2/3 语义）。
   private func refreshForSpaceSwitch() {
-    Logger.info("MC 激活期切桌面 → 清旧快照并重建新桌面窗口列表", module: "MCDetect")
+    Logger.info("MC 激活期切桌面 → 废弃快照并重建当前桌面窗口列表", module: "MCDetect")
     lastMCSignalAt = CFAbsoluteTimeGetCurrent()   // 重建期不被 layer 漏检误杀
-    dockInspector.clearMCSnapshot()               // fetchSuspended 置位：hover 返回 nil
-    dockInspector.invalidateCache()
+    lastSpaceRebuildAt = CFAbsoluteTimeGetCurrent()   // 看门狗免死窗口开启
+    dockInspector.beginSpaceRebuild()
     dockInspector.refreshSnapshotNow { [weak self] in
-      guard let self else { return }
-      let thumbs = self.dockInspector.cachedThumbnailsSnapshot()
-      if !thumbs.isEmpty {
-        self.dockInspector.setMCSnapshot(thumbs)  // 复位 fetchSuspended（clearMCSnapshot 置位）
-      }
-      self.dockInspector.startSnapshotSettle()
-      self.onSnapshotRebuilt?()
+      self?.onSnapshotRebuilt?()
     }
   }
 

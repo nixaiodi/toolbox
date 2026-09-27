@@ -200,11 +200,13 @@ class DockAXInspector {
 
     if cached.isEmpty {
       guard !suspended else { return nil }
-      cached = fetchThumbnails()
+      let fetched = fetchThumbnails()
+      // 兜底取数也过唯一播种咽喉（v5）：直写会绕过切桌面闸
+      _ = admitSeed(fetched, stamp: Date().timeIntervalSince1970, replace: false)
       lock.lock()
-      cachedThumbnails = cached
-      lastCacheTime = Date()
+      cached = cachedThumbnails
       lock.unlock()
+      if cached.isEmpty { return nil }
     }
 
     if let thumb = hitTest(thumbnails: cached, mouseLocation: mouseLocation) {
@@ -251,12 +253,8 @@ class DockAXInspector {
   /// MC 激活确认时播种短缓存（不再永久冻结）。
   /// 27 上缩略图会持续微动/重排，冻结快照会导致 hit-test 框过期、快速移动红点丢失。
   func setMCSnapshot(_ thumbnails: [MCThumbnail]) {
-    lock.lock()
-    fetchSuspended = false
-    cachedThumbnails = thumbnails
-    lastCacheTime = Date()
-    lock.unlock()
-    Logger.debug("MC layout cache seeded (\(thumbnails.count) thumbnails, ttl=\(cacheDuration))", module: "DockAX")
+    // 唯一播种咽喉（v5）：直播种子也过闸（闸期内旧桌面内容被拒收）
+    _ = admitSeed(thumbnails, stamp: Date().timeIntervalSince1970, replace: true)
   }
 
   /// 清空缩略图缓存（MC 退出时调用）。
@@ -269,8 +267,98 @@ class DockAXInspector {
     fetchSuspended = true
     cachedThumbnails = []
     lastCacheTime = .distantPast
+    spaceGateActive = false
     lock.unlock()
     Logger.debug("MC layout cache cleared", module: "DockAX")
+  }
+
+  // MARK: - 切桌面闸（需求 8，v5：双评审合流方案，2026-09-27）
+
+  /// 李工模型：检测到切桌面 → 废弃当前快照 → 重新获取当前桌面窗口 → 恢复常规监控。
+  /// 根因（真机日志实证）：切桌面后 WM 的 AX 树滞后 1~3s，期间所有遍历返回旧桌面
+  /// 数据；且三指滑动的事件流会在切换事件到达前掏空缓存（surfacesChanged 每次
+  /// invalidateCache）——v4 用切换瞬间缓存做指纹恒失效。
+  /// v5 三要素：
+  /// ① 指纹活水 `lastNonEmptyTitles`：每次非空播种时更新，与活动缓存解耦（清空不丢）；
+  /// ② 唯一播种咽喉 `admitSeed`：全部写入路径收敛于此（闸三规则）；
+  /// ③ 闸上限 3.5s：到期信任一次（防误杀死锁，自愈由 settle 补扫兜底）。
+  private var spaceGateActive = false
+  private var spaceGateUntil: TimeInterval = 0
+  private let spaceGateWindow: TimeInterval = 3.5
+  private var lastNonEmptyTitles: Set<String> = []
+
+  /// MC 激活期切桌面：先冻结指纹（与活动缓存解耦）→ 清缓存挂起（hover 立即 nil）
+  /// → 起盲窗 → 起有界探测（0.5s 间隔，闸满足或到期即停）。
+  func beginSpaceRebuild() {
+    settleToken &+= 1
+    cancelScheduledRefresh()
+    lock.lock()
+    let frozen = lastNonEmptyTitles
+    spaceGateActive = true
+    spaceGateUntil = Date().timeIntervalSince1970 + spaceGateWindow
+    fetchSuspended = true
+    cachedThumbnails = []
+    lastCacheTime = .distantPast
+    lock.unlock()
+    scheduleSpaceProbe(remaining: spaceGateWindow)
+    Logger.info("Space gate armed (fingerprint \(frozen.count) titles, window \(spaceGateWindow)s)", module: "DockAX")
+  }
+
+  /// 闸是否在位（探测循环自检）。
+  var isSpaceGateActive: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return spaceGateActive
+  }
+
+  /// 有界探测循环：闸期内每 0.5s 重遍历一次（结果经 admitSeed 比对入库），
+  /// 闸满足/到期即停。总计 ≤7 次，事件触发（切桌面），符合需求 7。
+  private func scheduleSpaceProbe(remaining: TimeInterval) {
+    guard remaining > 0 else { return }
+    scheduleSnapshotRefresh(delay: 0.5, force: true) { [weak self] in
+      guard let self, self.isSpaceGateActive else { return }
+      self.scheduleSpaceProbe(remaining: remaining - 0.5)
+    }
+  }
+
+  /// 唯一播种咽喉（v5）：全部写入路径收敛于此。
+  /// - Returns: 是否入库。
+  /// 闸三规则：闸内空结果丢弃；与旧指纹相同（= 旧桌面滞后数据）丢弃；
+  /// 内容不同（= 新桌面真数据到达）→ 收下并解除闸；到期 → 无条件信任一次。
+  private func admitSeed(_ results: [MCThumbnail], stamp: TimeInterval, replace: Bool) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    var wasGate = false
+    if spaceGateActive {
+      wasGate = true
+      if Date().timeIntervalSince1970 >= spaceGateUntil {
+        spaceGateActive = false
+        Logger.info("Space gate expired (3.5s) — trust this seed once", module: "DockAX")
+      } else if results.isEmpty {
+        Logger.debug("Space gate: empty result discarded", module: "DockAX")
+        return false
+      } else {
+        let titles = Set(results.map { $0.displayTitle }.filter { !$0.isEmpty })
+        if titles == lastNonEmptyTitles {
+          Logger.debug("Space gate: content identical to pre-switch fingerprint (\(titles.count) titles) discarded", module: "DockAX")
+          return false
+        }
+        spaceGateActive = false
+        Logger.info("Space gate satisfied: fresh content (\(results.count)) accepted", module: "DockAX")
+      }
+    }
+    guard stamp >= Self.lastSeedStamp else { return false }
+    if !results.isEmpty {
+      lastNonEmptyTitles = Set(results.map { $0.displayTitle }.filter { !$0.isEmpty })
+    }
+    cachedThumbnails = replace ? results : mergeSnapshots(existing: cachedThumbnails, incoming: results)
+    lastCacheTime = Date()
+    Self.lastSeedStamp = stamp
+    // 闸期内收下真实内容（或到期信任）：解除挂起（空桌面真数据保持挂起，hover nil）
+    if wasGate && !results.isEmpty {
+      fetchSuspended = false
+    }
+    return true
   }
 
   // MARK: - 打开后补扫到稳定（DOT-1-补2，2026-09-22 用户裁定）
@@ -396,11 +484,13 @@ class DockAXInspector {
       // 重新播种并撑住内容区域守卫，导致红点残留——2026-09-20 实证）
       guard !suspended else { return nil }
       let thumbs = fetchThumbnails()
+      // 兜底取数也过唯一播种咽喉（v5）：直写会绕过切桌面闸
+      _ = admitSeed(thumbs, stamp: Date().timeIntervalSince1970, replace: false)
       lock.lock()
-      cachedThumbnails = thumbs
-      lastCacheTime = Date()
+      let seeded = cachedThumbnails
       lock.unlock()
-      return hitTest(thumbnails: thumbs, mouseLocation: mouseLocation)
+      if seeded.isEmpty { return nil }
+      return hitTest(thumbnails: seeded, mouseLocation: mouseLocation)
     }
     return hitTest(thumbnails: cached, mouseLocation: mouseLocation)
   }
@@ -465,13 +555,8 @@ class DockAXInspector {
   /// 清空，不会靠本合并变成幽灵窗。
   nonisolated(unsafe) private static var lastSeedStamp: TimeInterval = 0
   private func seedIfNewer(_ results: [MCThumbnail], stamp: TimeInterval) {
-    lock.lock()
-    if stamp >= Self.lastSeedStamp {
-      cachedThumbnails = mergeSnapshots(existing: cachedThumbnails, incoming: results)
-      lastCacheTime = Date()
-      Self.lastSeedStamp = stamp
-    }
-    lock.unlock()
+    // 唯一播种咽喉（v5）：闸三规则 + stamp 序 + 合并全在 admitSeed
+    _ = admitSeed(results, stamp: stamp, replace: false)
   }
 
   /// 快照合并：健康遍历（条目不减）直接替换；出现缺洞时把旧条目补回，避免随机丢窗。
@@ -775,12 +860,12 @@ class DockAXInspector {
 
     let thumbs = fetchThumbnails()
 
+    // TTL 过期取数也过唯一播种咽喉（v5）：直写会绕过切桌面闸
+    _ = admitSeed(thumbs, stamp: Date().timeIntervalSince1970, replace: false)
     lock.lock()
-    cachedThumbnails = thumbs
-    lastCacheTime = Date()
+    let seeded = cachedThumbnails
     lock.unlock()
-
-    return thumbs
+    return seeded
   }
 
   private func fetchThumbnails() -> [MCThumbnail] {
