@@ -301,9 +301,21 @@ class DockAXInspector {
   ///   MC 退出清空——剔除判据的唯一来源；
   /// - `preEntryFingerprint`（入口指纹）：刚离开的桌面内容，供「进入 MC 时布防」
   ///   （MC 内切桌面 → 退出 → 重开时，激活探测常逢 AX 滞后空批无从验批）。
-  /// 剔除判据（isPreSwitchEntryLocked）：CFEqual(axElement) 或 标题+帧签名相同；
-  /// **空标题条目**（混合返回时旧节点属性退化：标题变空、wid=0、clickable=false
-  /// ——14:09 settle 对比实证）除 CFEqual 外加帧签名兜底。
+  /// 剔除判据（isPreSwitchEntryLocked，v7.2 订正·最终双支柱）：
+  /// `CFEqual(axElement) || (帧匹配 && 标题相同)`；帧匹配 = 宽高比相对差 < 0.05
+  /// 且中心距 < 8pt（修订三，Int 截断太脆）。**已撤回**「任一侧标题为空时按帧
+  /// 签名兜底」（修订一：MC 槽位跨空间共享，该条件误杀≈100%，而空标题窗是产品
+  /// 目标点名要收的群体）；**已删除 pid 支柱**（pid 恒 nil，`nil == nil` 恒真会
+  /// 塌成纯帧判旧=红线）。空标题退化节点与跨空间旧节点主要由 W1（wid=0）兜。
+  /// W1 常开开关（v7.2 收尾）：true = 任何播种都先过 W1（布防期内外都生效）；
+  /// false = 降级为「仅布防期启用」（spaceFilterActive 在场时才剔 wid=0）。
+  /// **降级的一行改动入口**——wid=0 有一个未闭合误报面：当前空间里**最小化/隐藏
+  /// 的窗口**不在在屏列表，同样 wid=0（本机日志零样本，因为测试时没有最小化窗）。
+  /// 若真机发现「最小化窗口的缩略图没红点」，把这个置 false 即可，别让这个决定
+  /// 散落在代码里。常开的必要性：旧节点 wid=0 **不自愈**（实测持续 6.4s /
+  /// 23.4s / 最长 42.7s，远长于 3.5s 闸窗），「重开 MC 无闸会话」那段只有 W1
+  /// 能兜——入口布防万一 SLS 不可用（可弃炮弹），它就是最后一道防线。
+  private let widFilterAlwaysOn = true
   private var spaceGateActive = false
   private var spaceGateUntil: TimeInterval = 0
   private let spaceGateWindow: TimeInterval = 3.5
@@ -478,11 +490,16 @@ class DockAXInspector {
   /// 旧节点）**或** wid 解析为 0（W1 同款判据，与 resolvedWindowID 共用）。
   /// 调用方（⌘W/⌘Q/关窗点击）据此吞掉动作。实证依据：14:09 旧空间条目带真实
   /// wid（'微信' wid=80632、'Google Chrome' wid=80584），不拦则 ⌘W 真的关掉
-  /// 桌面 1 的窗。未布防会话 / 无指纹 → 指纹分支 false；wid 分支与布防无关
-  /// （W1 常开同款）：无切换会话 434 次悬停统计零 wid=0 误触发，反例跨三代
-  /// 为零。AX 往返在锁外做（resolvedWindowID 自身 lock-free）。
+  /// 桌面 1 的窗。未布防会话 / 无指纹 → 指纹分支 false。
+  /// wid 分支与入库 W1 **共用同一个开关** widFilterAlwaysOn：置 false 降级
+  /// 「仅布防期启用」时，未布防会话不再因 wid=0 吞键——否则降级后「最小化窗口
+  /// 缩略图能显示（已修）但 ⌘W 点不动（新伤）」，一行降级就不成立了。无切换
+  /// 会话 434 次悬停统计零 wid=0 误触发，反例跨三代为零。
+  /// AX 往返在锁外做（resolvedWindowID 自身 lock-free）。
   func isActionSuppressed(_ thumbnail: MCThumbnail) -> Bool {
-    if resolvedWindowID(thumbnail) == nil { return true }
+    if widFilterAlwaysOn || spaceFilterActive {
+      if resolvedWindowID(thumbnail) == nil { return true }
+    }
     lock.lock()
     defer { lock.unlock() }
     guard spaceFilterActive, !preSwitchEntries.isEmpty else { return false }
@@ -490,26 +507,31 @@ class DockAXInspector {
   }
 
   /// 唯一播种咽喉（v6→v7.2）：全部写入路径收敛于此。两道闸并联：
-  /// **W1（wid=0 一律不收，常开）**：切桌面后旧空间窗退出在屏列表，
-  /// matchThumbnailToCGWindow 三条匹配路全断返回 nil → wid=0（434 次悬停统计：
-  /// 154 个 wid=0 样本全部发生在切桌面之后，无切换会话零反例）。反向不成立
-  /// （wid≠0 有错配实证：便笺 wid=81233 同刻出现在 ≥6 个槽位），故指纹闸保留。
+  /// **W1（wid=0 一律不收，widFilterAlwaysOn 常开）**：切桌面后旧空间窗退出
+  /// 在屏列表，matchThumbnailToCGWindow 三条匹配路全断返回 nil → wid=0（434 次
+  /// 悬停统计：154 个 wid=0 样本全部发生在切桌面之后，无切换会话零反例）。
+  /// 反向不成立（wid≠0 有错配实证：便笺 wid=81233 同刻出现在 ≥6 个槽位），
+  /// 故指纹闸保留。未闭合误报面：当前空间最小化/隐藏的窗口也不在在屏列表、
+  /// 同样 wid=0（本机日志零样本）——开关就是为它留的降级路。旧节点 wid=0
+  /// **不自愈**（实测持续 6.4s/23.4s/最长 42.7s ≫ 3.5s 闸窗），印证指纹闸在
+  /// 桌面驻留期全程在线是对的。
   /// 空间过滤指纹闸：spaceFilterActive 期间逐条剔除「切换前已存在条目」（AX 树
-  /// 持续返回混合内容）。
+  /// 持续返回混合内容），驻留期全程生效。
   /// 盲窗四规则（v7.1 R1 + v7.2 W1）：① 剔除后为空 → 丢弃；② 有非旧条目
   /// → 收下并解除盲窗+挂起；③ 到期且余量非空 → 收余量、过滤闸保持布防、
   /// 无条件解挂起；④ 到期且余量空而**可解析原批**非空（100% 命中指纹 = 切回
   /// 原空间 / 指纹污染）→ 整闸释放：可解析原批全量收、活水改写、过滤闸关闭。
-  /// W1 不随释放关闭（revised：任何一次播种都先过 W1）；释放路径信任的原批 =
+  /// W1 不随释放关闭（任何一次播种都先过 W1）；释放路径信任的原批 =
   /// 剔除 wid=0 后的原批（旧空间条目本来就解析不出 wid）。到期不再有
   /// 「空余量不解除挂起」的死局（v6 整场零红点 bug，14:09 实证 8s 全黑）。
   private func admitSeed(_ results: [MCThumbnail], stamp: TimeInterval, replace: Bool) -> Bool {
-    // W1（v7.2 修订二）：wid=0 一律不收，整个 MC 会话期常开——在进锁之前做
-    // （resolvedWindowID 内部走 AX 往返，别抱着 inspector 锁做 IPC；它自身
-    // lock-free，读的是 CGWindowHelpers 的缓存窗口列表）。与 hover 解析同款
-    // 调用、同款判据。无切换会话统计零剔除（154/154 全在切换后），常开零代价。
+    // W1（v7.2 修订二）：wid=0 一律不收；widFilterAlwaysOn = 整个 MC 会话期
+    // 常开，置 false 即降级为「仅布防期启用」（= 下面的 spaceFilterActive）。
+    // 在进锁之前做（resolvedWindowID 内部走 AX 往返，别抱着 inspector 锁做
+    // IPC；它自身 lock-free，读的是 CGWindowHelpers 的缓存窗口列表）。与 hover
+    // 解析同款调用、同款判据。被剔条目**不写任何黑名单**——下次播种重新判。
     var rawResolvable = results
-    if !results.isEmpty {
+    if widFilterAlwaysOn || spaceFilterActive, !results.isEmpty {
       var droppedUnresolvable = 0
       var resolvable: [MCThumbnail] = []
       for t in results {
@@ -521,7 +543,7 @@ class DockAXInspector {
       }
       if droppedUnresolvable > 0 {
         // 与指纹剔除分行计数，别混（v7.2 R5）：真机测试要能分开两类剔除
-        Logger.info("Space filter: dropped \(droppedUnresolvable) unresolvable (wid=0) entries", module: "DockAX")
+        Logger.info("Space filter: dropped \(droppedUnresolvable) unresolvable (wid=0) entries (always=\(widFilterAlwaysOn))", module: "DockAX")
       }
       rawResolvable = resolvable
     }
