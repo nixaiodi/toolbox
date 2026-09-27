@@ -137,7 +137,13 @@ final class WindowServerEvents {
       // 0.3s 内只进一次主线程核对（能耗红线：事件驱动但不过度唤醒）
       if !hitGlobal {
         let t = ProcessInfo.processInfo.systemUptime
-        guard t - self.lastAdjacentBurstHandledAt >= 0.3 else { return }
+        guard t - self.lastAdjacentBurstHandledAt >= 0.3 else {
+          // MC-R3：0.3s 节流丢弃的相邻对也不丢 wid——insert 进 watch list 并
+          // 触发合并 opt-in（纯 IPC，不打扰、不枚举），MC 自己打开的窗口对
+          // 即使被节流丢弃也能进 watch list，815 兜底环才不会断
+          self.insertWatchedWids(wids)
+          return
+        }
         self.lastAdjacentBurstHandledAt = t
       }
       // MC-R2 待机 0 功耗：相邻通道不再全量 CGWindowList 枚举（毫秒级 ×172 次/天）
@@ -174,12 +180,16 @@ final class WindowServerEvents {
     }
   }
 
-  /// 未命中突发 wid 单独 insert（不打扰语义：不枚举、不 IPC，≤5 个）
+  /// 未命中突发 wid 单独 insert（≤5 个）+ 合并 opt-in。
+  /// MC-R3：insert 后触发 scheduleWatchListOptIn()——requestWatchList 是纯 IPC
+  ///（watchedWids 全集 REPLACE，不做 CGWindowList 枚举），不是功耗源；不受
+  /// mcActive 门闩拦截。恢复兜底环：811 未命中 → opt-in → 815 到达 → level 命中。
   fileprivate func insertWatchedWids(_ wids: [UInt32]) {
     guard !wids.isEmpty else { return }
     watchLock.lock()
     for w in wids.prefix(5) { watchedWids.insert(w) }
     watchLock.unlock()
+    scheduleWatchListOptIn()
   }
 
   /// 相邻通道主线程核对的最小间隔（打字期 IME 候选窗防过度唤醒）
@@ -441,8 +451,10 @@ final class WindowServerEvents {
             watchLock.unlock()
           }
           let now = Date().timeIntervalSince1970
-          // MC-R2 门闩：watch list 全量枚举+IPC 只在 MC 信号确认（MC 已激活）后
-          // 执行；idle 期 811 只 insert wid（现有语义保留），不触发全量枚举
+          // MC-R2 门闩保留在「全量枚举」路径：refreshWatchList 语义的合并刷新
+          // 仍需 MC 激活。MC-R3 修复：idle 期 811 insert 后必须补增量 opt-in
+          //（纯 IPC，见 scheduleWatchListOptIn）——否则覆盖窗永不 opt-in，
+          // 815 永不投递，兜底环断（operit2 高 churn 应用下 MC 无法激活实证）。
           if mcActiveProvider?() == true {
             if now - lastWatchListRequestAt >= 0.5 {
               lastWatchListRequestAt = now
@@ -450,6 +462,8 @@ final class WindowServerEvents {
             } else {
               scheduleWatchListRefresh()
             }
+          } else {
+            scheduleWatchListOptIn()
           }
           surfaceRelevant = true
         } else if e == .windowOrderedIn {
@@ -459,7 +473,9 @@ final class WindowServerEvents {
             watchLock.lock()
             watchedWids.remove(wid)
             watchLock.unlock()
-            // MC-R2 门闩：idle 期不触发全量枚举+IPC（移出 watch list 本身已生效）
+            // MC-R2 门闩保留：idle 期不触发全量枚举（移出 watch list 本身已在
+            // 内存生效；WindowServer 侧多余 opt-in 由 notifyProc 按 watch list
+            // 过滤，无害）。下次 requestWatchList REPLACE 全集会自然剔除该 wid。
             if mcActiveProvider?() == true {
               scheduleWatchListRefresh()
             }
@@ -487,6 +503,32 @@ final class WindowServerEvents {
   private var watchedWids: Set<UInt32> = []
   private var lastWatchListRequestAt: TimeInterval = 0
   private var watchListRefreshWork: DispatchWorkItem?
+  /// MC-R3 增量 opt-in 的合并节流工作项（与全量枚举刷新的 work item 分离）
+  private var optInWork: DispatchWorkItem?
+
+  /// MC-R3：增量 opt-in 的合并节流（0.5s）。**纯 IPC**（requestWatchList 只把
+  /// watchedWids 全集 REPLACE 给 WindowServer，不做 CGWindowList 枚举），因此
+  /// 不受 mcActive 门闩拦截——idle 期 811 未命中（覆盖窗尚未升层）时必须立即
+  /// opt-in，后续 815 才会投递，兜底环才能闭合。功耗仍为 0：只在真实 811/815
+  /// 事件触发时发生（有界），空闲期无任何周期性枚举。
+  private func scheduleWatchListOptIn() {
+    let now = Date().timeIntervalSince1970
+    if now - lastWatchListRequestAt >= 0.5 {
+      // 未在节流窗内：立即 opt-in（兜底环要求 815 前完成 opt-in，不延迟）
+      lastWatchListRequestAt = now
+      requestWatchList()
+    } else if optInWork == nil {
+      // 节流窗内：合并为一次延迟 opt-in（不丢 wid，只推迟 IPC）
+      let work = DispatchWorkItem { [weak self] in
+        guard let self else { return }
+        self.optInWork = nil
+        self.lastWatchListRequestAt = Date().timeIntervalSince1970
+        self.requestWatchList()
+      }
+      optInWork = work
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+    }
+  }
 
   /// 合并节流的 watch list 刷新（0.5s 窗口内多次 811 只打一次 IPC）。
   /// MC-R2 门闩：触发时再验 MC 激活——idle 期排入的延迟刷新不执行全量枚举+IPC。
