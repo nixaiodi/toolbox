@@ -542,8 +542,9 @@ class DockAXInspector {
         }
       }
       if droppedUnresolvable > 0 {
-        // 与指纹剔除分行计数，别混（v7.2 R5）：真机测试要能分开两类剔除
-        Logger.info("Space filter: dropped \(droppedUnresolvable) unresolvable (wid=0) entries (always=\(widFilterAlwaysOn))", module: "DockAX")
+        // 与指纹剔除分行计数，别混（v7.2 R5）：真机测试要能分开两类剔除；
+        // of <原批条数> 一并打——剔几条/原批几条/为什么剔要能直接读出来
+        Logger.info("Space filter: dropped \(droppedUnresolvable) unresolvable (wid=0) entries of \(results.count) (always=\(widFilterAlwaysOn))", module: "DockAX")
       }
       rawResolvable = resolvable
     }
@@ -594,7 +595,7 @@ class DockAXInspector {
           Logger.info("Space gate expired — trusting remainder (\(incoming.count))", module: "DockAX")
         }
       } else if incoming.isEmpty {
-        Logger.debug("Space gate: no fresh entries (all pre-switch/empty) discarded", module: "DockAX")
+        Logger.info("Space gate: no fresh entries (all pre-switch/empty) discarded", module: "DockAX")
         return false
       } else {
         spaceGateActive = false
