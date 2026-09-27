@@ -764,9 +764,14 @@ class MissionControlDetector: NSObject, ObservableObject {
         self.isMissionControlActive = currentState
         if currentState {
           Logger.info("Mission Control activated", module: "MCDetect")
-          // v7.1 入口布防：必须在 setMCSnapshot 之前消费——首批（可能是混合的）
-          // 内容要过剔除闸，否则上个空间的旧节点直接入库残留红点。
-          // 判据用 SLS 空间 ID 而非通知标志位（通知无法区分退出 MC/真实切换）。
+          // v7.1→三轮评审：入口布防，必须在 setMCSnapshot 之前——首批（可能是
+          // 混合的）内容要过剔除闸，否则上个空间的旧节点直接入库残留红点。判据
+          // 用 SLS 空间 ID 而非通知标志位（通知无法区分退出 MC/真实切换）。
+          // 三轮评审补：**空批也照样 arm**——consumeEntrySpaceFilter 不看批次，
+          // 只看 SLS 两 ID。日志实证最近 6 次激活有 5 次首批就是 0（真实内容
+          // 0.3–7s 后才到），闸的语义天然 hold 到首个非空/到期（空批播种走
+          // admitSeed 的「剔除后为空→丢弃」早退，不清指纹、不解闸、不解除挂起，
+          // 有界探测循环继续补种）。别给这里加 guard !thumbnails.isEmpty「优化」。
           self.consumeEntrySpaceFilter()
           self.dockInspector.setMCSnapshot(result.thumbnails)
           // DOT-1-补2（2026-09-22 用户裁定）：开场死板双遍历（0.5/1.5s）扫不全——
