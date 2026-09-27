@@ -262,7 +262,7 @@ class MissionControlDetector: NSObject, ObservableObject {
 
   // MARK: - v7.1 入口布防（SLS 空间 ID 跨会话比对，取代通知标志位方案）
 
-  /// 上次 MC 会话结束时所在 SLS 空间 ID（nil = 未取到 / SLS 不可用）。
+  /// 上次 MC 会话结束时所在 SLS 空间 ID（nil = 未取到 / SLS 不可用 / 取到 0）。
   /// 下次 MC 激活时与当前空间比：**都有效且不同** = 用户在会话外真实切过桌面 →
   /// 新会话首批播种必然混入上个空间的旧节点（14:09 实证 8 条 = uu远程 + 旧 7 条）
   /// → 入口布防（armEntrySpaceFilter）先于 setMCSnapshot。相同（同桌面重开）或
@@ -270,6 +270,11 @@ class MissionControlDetector: NSObject, ObservableObject {
   /// 为什么采「退出时所在空间」而非任务书原定的「进入时所在空间」：上个会话内切过
   /// 桌面时（进入在 d1、退出在 d2），进入采样会让下次在同一桌面重开被误判"切过"
   /// → 误布防 → 3.5s 无红点（用户明令不可接受的回归类）。退出采样天然正确。
+  /// v7.2：研究代理警告 SLSGetActiveSpace 在 MC 期可能返回系统空间（iso2 错杀
+  /// 疑似根因）——本会话无法真机验证（CLI 无辅助功能权限打不开 MC）。故：
+  /// 符号解析不到 / 返回 0 → 直接放弃入口布防（降级为 v2.1.2 基线，漏 path 由
+  /// W1 常开兜）；每次激活把 prev/cur 两个 ID 打 INFO，真机测试靠这行判定这路
+  /// 走不走得通，走不通就改纯内容比对方案。
   private var lastSessionSpace: Int64?
 
   /// 三指上滑 / F3 / ⌃↑ / 811 突发 / 切空间 直连：打开 MC 的主路径——
@@ -569,6 +574,11 @@ class MissionControlDetector: NSObject, ObservableObject {
   /// （评审实证：11:31 打开伪影 + 16 条退出伪影），通知无法区分真假切换。
   private func consumeEntrySpaceFilter() {
     let currentSpace = MCWindowSignal.shared.activeSpaceID(cid: CGS_CONNECTION)
+    // v7.2 R3：两个 ID 都打 INFO——真机测试就靠这行判断 SLS 这路走不走得通
+    // （研究代理警告：外部一致做法是不信任 SLSGetActiveSpace，iso2 错杀疑似
+    // 根因就是它 MC 期返回系统空间。若这行显示 MC 期取值异常，下次改走纯内容
+    // 比对方案；prev=nil / cur=nil = 符号解析不到或返回 0，直接放弃布防）。
+    Logger.info("Entry filter check: prev=\(lastSessionSpace.map(String.init) ?? "nil") cur=\(currentSpace.map(String.init) ?? "nil")", module: "MCDetect")
     guard let oldSpace = lastSessionSpace, let newSpace = currentSpace else {
       if currentSpace == nil {
         Logger.info("Entry filter skipped — SLS active space unavailable (fallback: no entry arming)", module: "MCDetect")

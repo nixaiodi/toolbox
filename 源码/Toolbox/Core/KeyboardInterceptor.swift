@@ -140,13 +140,13 @@ class KeyboardInterceptor: EventHandler {
       return .passthrough
     }
 
-    // v7.1 R7：跨空间误杀兜底。本会话布防过空间闸且悬停条目命中冻结指纹
-    // （= 上个空间的旧节点）→ 吞键不执行——14:09 实证旧条目带真实 wid
+    // v7.1→v7.2 R7：跨空间误杀兜底。悬停条目命中冻结指纹（= 上个空间的旧
+    // 节点）**或** wid 解析为 0 → 吞键不执行——14:09 实证旧条目带真实 wid
     // （'微信' wid=80632、'Google Chrome' wid=80584），不拦则 ⌘W/⌘Q 真的
-    // 关掉/退出上个桌面的窗。未布防会话恒 false，对普通会话零影响。
-    // 只加在动作路径，不影响红点显示路径。
+    // 关掉/退出上个桌面的窗。普通会话统计零误触发。只加在动作路径，不影响
+    // 红点显示路径。
     if windowHoverTracker.isHoverActionSuppressed() {
-      Logger.info("Cmd+\(isQ ? "Q" : "W") suppressed — hover hit a frozen pre-switch entry (space filter armed), pid=\(hoverWindow.pid) name=\(hoverWindow.ownerName)", module: "KeyIntercept")
+      Logger.info("Cmd+\(isQ ? "Q" : "W") suppressed — hover hit a frozen pre-switch entry or unresolvable wid (space filter/W1), pid=\(hoverWindow.pid) name=\(hoverWindow.ownerName)", module: "KeyIntercept")
       return .consume
     }
 

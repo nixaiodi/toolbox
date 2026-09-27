@@ -94,11 +94,11 @@ class HighlightOverlayManager: EventHandler {
       Logger.info("CloseClick: hover 为空 → 无法关窗（诊断）", module: "Badge")
       return
     }
-    // v7.1 R7：跨空间误杀兜底（同 KeyboardInterceptor 的 ⌘W 校验）——悬停命中
-    // 冻结指纹（= 上个空间的旧节点，带真实 wid）→ 不执行关窗。点到的红点本就
-    // 是旧节点的画点位置，灭点即可；未布防会话恒 false，零影响。
+    // v7.1→v7.2 R7：跨空间误杀兜底（同 KeyboardInterceptor 的 ⌘W 校验）——悬停
+    // 命中冻结指纹（= 上个空间的旧节点，带真实 wid）或 wid 解析为 0 → 不执行
+    // 关窗。点到的红点本就是旧节点的画点位置，灭点即可；普通会话统计零误触发。
     if hoverTracker?.isHoverActionSuppressed() == true {
-      Logger.info("CloseClick suppressed — hover hit a frozen pre-switch entry (space filter armed), pid=\(hover.pid) name=\(hover.ownerName)", module: "Badge")
+      Logger.info("CloseClick suppressed — hover hit a frozen pre-switch entry or unresolvable wid (space filter/W1), pid=\(hover.pid) name=\(hover.ownerName)", module: "Badge")
       redDot.hide()
       return
     }
