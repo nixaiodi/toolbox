@@ -268,6 +268,7 @@ class DockAXInspector {
     cachedThumbnails = []
     lastCacheTime = .distantPast
     spaceGateActive = false
+    spaceFilterActive = false   // MC 退出：空间过滤闸解除
     lock.unlock()
     Logger.debug("MC layout cache cleared", module: "DockAX")
   }
@@ -275,33 +276,44 @@ class DockAXInspector {
   // MARK: - 切桌面闸（需求 8，v5：双评审合流方案，2026-09-27）
 
   /// 李工模型：检测到切桌面 → 废弃当前快照 → 重新获取当前桌面窗口 → 恢复常规监控。
-  /// 根因（真机日志实证）：切桌面后 WM 的 AX 树滞后 1~3s，期间所有遍历返回旧桌面
-  /// 数据；且三指滑动的事件流会在切换事件到达前掏空缓存（surfacesChanged 每次
-  /// invalidateCache）——v4 用切换瞬间缓存做指纹恒失效。
-  /// v5 三要素：
-  /// ① 指纹活水 `lastNonEmptyTitles`：每次非空播种时更新，与活动缓存解耦（清空不丢）；
-  /// ② 唯一播种咽喉 `admitSeed`：全部写入路径收敛于此（闸三规则）；
-  /// ③ 闸上限 3.5s：到期信任一次（防误杀死锁，自愈由 settle 补扫兜底）。
+  /// 根因（真机日志实证）：
+  /// ① 切桌面后 WM 的 AX 树滞后 1~3s，期间所有遍历返回旧桌面数据；
+  /// ② 三指滑动的事件流在切换事件到达前掏空缓存（surfacesChanged 每次 invalidateCache）
+  ///   ——v4 用切换瞬间缓存做指纹恒失效；
+  /// ③ **MC 的 AX 树持续返回「所有空间的窗口」**（真机 14:00:24 实证：桌面 2 上
+  ///   遍历返回 8 条 = uu远程 + 桌面 1 的 7 条旧节点）——整批比对被混合内容骗过。
+  /// v6 三要素：
+  /// ① 指纹活水 `lastNonEmptyEntries`：最近一次非空播种的完整条目（axElement +
+  ///   标题+帧签名），与活动缓存解耦（清空不丢）；
+  /// ② **逐条剔除**：切换后本桌面驻留期内，播种里「与切换前已存在条目同身份」
+  ///  （CFEqual axElement 或 标题+帧签名相同）的一律剔除——旧桌面旧节点进不了快照；
+  /// ③ 盲窗上限 3.5s：剔除后无非旧条目则丢弃，到期信任一次（防误杀死锁）。
   private var spaceGateActive = false
   private var spaceGateUntil: TimeInterval = 0
   private let spaceGateWindow: TimeInterval = 3.5
+  /// 空间过滤闸：切桌面置位，本桌面驻留期全程生效（MC 退出 / 下次切换复位）。
+  /// AX 树持续返回混合内容，逐条剔除必须全程在线。
+  private var spaceFilterActive = false
+  /// 最近一次非空播种的完整条目（axElement + 标题 + 帧），切换时冻结为剔除指纹。
+  private var lastNonEmptyEntries: [MCThumbnail] = []
   private var lastNonEmptyTitles: Set<String> = []
 
-  /// MC 激活期切桌面：先冻结指纹（与活动缓存解耦）→ 清缓存挂起（hover 立即 nil）
+  /// MC 激活期切桌面：先冻结剔除指纹（与活动缓存解耦）→ 清缓存挂起（hover 立即 nil）
   /// → 起盲窗 → 起有界探测（0.5s 间隔，闸满足或到期即停）。
   func beginSpaceRebuild() {
     settleToken &+= 1
     cancelScheduledRefresh()
     lock.lock()
-    let frozen = lastNonEmptyTitles
+    let frozenCount = lastNonEmptyEntries.isEmpty ? -1 : lastNonEmptyEntries.count
     spaceGateActive = true
     spaceGateUntil = Date().timeIntervalSince1970 + spaceGateWindow
+    spaceFilterActive = true
     fetchSuspended = true
     cachedThumbnails = []
     lastCacheTime = .distantPast
     lock.unlock()
     scheduleSpaceProbe(remaining: spaceGateWindow)
-    Logger.info("Space gate armed (fingerprint \(frozen.count) titles, window \(spaceGateWindow)s)", module: "DockAX")
+    Logger.info("Space gate armed (fingerprint \(frozenCount) entries, window \(spaceGateWindow)s)", module: "DockAX")
   }
 
   /// 闸是否在位（探测循环自检）。
@@ -321,41 +333,63 @@ class DockAXInspector {
     }
   }
 
-  /// 唯一播种咽喉（v5）：全部写入路径收敛于此。
+  /// 条目是否为切换前已存在的旧节点（锁内调用）。
+  /// 主判据：CFEqual axElement（同一 AX 节点）；兜底：标题+帧签名相同（节点包装
+  /// 重建但底层窗同、帧未变）。空标题条目仅靠 axElement 判。
+  private func isPreSwitchEntryLocked(_ t: MCThumbnail) -> Bool {
+    for old in lastNonEmptyEntries {
+      if CFEqual(old.axElement, t.axElement) { return true }
+    }
+    guard !t.displayTitle.isEmpty else { return false }
+    func frameSig(_ f: CGRect) -> String {
+      "\(Int(f.minX)),\(Int(f.minY)),\(Int(f.width)),\(Int(f.height))"
+    }
+    let sig = frameSig(t.axFrame)
+    return lastNonEmptyEntries.contains { old in
+      old.displayTitle == t.displayTitle && frameSig(old.axFrame) == sig
+    }
+  }
+
+  /// 唯一播种咽喉（v6）：全部写入路径收敛于此。
   /// - Returns: 是否入库。
-  /// 闸三规则：闸内空结果丢弃；与旧指纹相同（= 旧桌面滞后数据）丢弃；
-  /// 内容不同（= 新桌面真数据到达）→ 收下并解除闸；到期 → 无条件信任一次。
+  /// 空间过滤：spaceFilterActive 期间逐条剔除「切换前已存在条目」（AX 树持续返回
+  /// 混合内容）。盲窗三规则：剔除后为空 → 丢弃；有非旧条目 → 收下并解除盲窗；
+  /// 到期 → 信任剔除后剩余（可能为空 = 空桌面真数据）。
   private func admitSeed(_ results: [MCThumbnail], stamp: TimeInterval, replace: Bool) -> Bool {
     lock.lock()
     defer { lock.unlock() }
+    var incoming = results
     var wasGate = false
+    if spaceFilterActive && !incoming.isEmpty {
+      let staleCount = incoming.filter { isPreSwitchEntryLocked($0) }.count
+      incoming = incoming.filter { !isPreSwitchEntryLocked($0) }
+      if staleCount > 0 {
+        Logger.debug("Space filter: \(staleCount)/\(results.count) pre-switch entries dropped", module: "DockAX")
+      }
+    }
     if spaceGateActive {
       wasGate = true
       if Date().timeIntervalSince1970 >= spaceGateUntil {
         spaceGateActive = false
-        Logger.info("Space gate expired (3.5s) — trust this seed once", module: "DockAX")
-      } else if results.isEmpty {
-        Logger.debug("Space gate: empty result discarded", module: "DockAX")
+        Logger.info("Space gate expired (3.5s) — trusting filtered remainder", module: "DockAX")
+      } else if incoming.isEmpty {
+        Logger.debug("Space gate: no fresh entries (all pre-switch/empty) discarded", module: "DockAX")
         return false
       } else {
-        let titles = Set(results.map { $0.displayTitle }.filter { !$0.isEmpty })
-        if titles == lastNonEmptyTitles {
-          Logger.debug("Space gate: content identical to pre-switch fingerprint (\(titles.count) titles) discarded", module: "DockAX")
-          return false
-        }
         spaceGateActive = false
-        Logger.info("Space gate satisfied: fresh content (\(results.count)) accepted", module: "DockAX")
+        Logger.info("Space gate satisfied: fresh content (\(incoming.count)/\(results.count)) accepted", module: "DockAX")
       }
     }
     guard stamp >= Self.lastSeedStamp else { return false }
-    if !results.isEmpty {
-      lastNonEmptyTitles = Set(results.map { $0.displayTitle }.filter { !$0.isEmpty })
+    if !incoming.isEmpty {
+      lastNonEmptyEntries = incoming
+      lastNonEmptyTitles = Set(incoming.map { $0.displayTitle }.filter { !$0.isEmpty })
     }
-    cachedThumbnails = replace ? results : mergeSnapshots(existing: cachedThumbnails, incoming: results)
+    cachedThumbnails = replace ? incoming : mergeSnapshots(existing: cachedThumbnails, incoming: incoming)
     lastCacheTime = Date()
     Self.lastSeedStamp = stamp
     // 闸期内收下真实内容（或到期信任）：解除挂起（空桌面真数据保持挂起，hover nil）
-    if wasGate && !results.isEmpty {
+    if wasGate && !incoming.isEmpty {
       fetchSuspended = false
     }
     return true
