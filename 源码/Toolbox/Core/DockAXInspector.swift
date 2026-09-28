@@ -748,20 +748,28 @@ class DockAXInspector {
 
   private func scheduleSettleStep(token: UInt64, remaining: TimeInterval, interval: TimeInterval, lastSig: String?, stableCount: Int) {
     guard remaining > 0 else {
-      Logger.info("MC snapshot settle window ended", module: "DockAX")
+      Logger.info("MC snapshot settle window ended (lastSig=\(lastSig ?? "nil"))", module: "DockAX")
       return
     }
     // 走 force 多槽：不与 miss-heal/布局变化的重扫互相取消
     scheduleSnapshotRefresh(delay: interval, force: true) { [weak self] in
       guard let self, token == self.settleToken else { return }
       let sig = self.snapshotSignature()
+      // === MDI-1 根因二补：空快照不算「已稳定」===
+      // 实证：68 次 settle 里 42 次签名是 `0:`（空缓存），被判定为 settled 后
+      // **补扫立即收工**，而真实缩略图在 0.3–7s 后才陆续到达 → 无缝重扫行为。
+      // 只有非空且连续 2 次一致才算收敛；空则继续按 interval 重扫，直到窗口到期。
+      let isEmpty = sig.hasPrefix("0:")
       var stable = stableCount
-      if let lastSig, sig == lastSig {
+      if let lastSig, sig == lastSig, !isEmpty {
         stable += 1
       } else {
         stable = 0
       }
-      // 连续 2 次签名一致 = 列表不再变化
+      if isEmpty {
+        Logger.info("MC snapshot still empty at settle step (\(String(format: "%.1f", remaining))s left) — keep rescanning", module: "DockAX")
+      }
+      // 连续 2 次签名一致（且非空）= 列表不再变化
       if stable >= 2 {
         Logger.info("MC snapshot settled (\(sig))", module: "DockAX")
         return

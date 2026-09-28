@@ -63,6 +63,21 @@ class WindowActionExecutor {
       return
     }
 
+    // === 策略 -1（最高优先，MDI-1/S2）：悬停识别直接给出的 AX 元素 ===
+    // 悬停那条链路（WindowHoverTracker.makeHoverWindow → HoverWindow.axElement →
+    // KeyboardInterceptor）携带的元素**就是红点当次识别用的那个元素**，与红点
+    // 同源。目标 4「同一次识别不得分叉」：先按它关，不做任何重新枚举/反查。
+    // 注意它排在策略 0 之前——同源元素优先于一切重新解析。
+    // 失败（元素无 close 按钮 / 已是陈旧节点）时不在此处 return，继续走下面
+    // 有唯一性判据的策略；但**绝不**落到歧义的宽高比猜测（见策略 2/3 收窄）。
+    if let axElement {
+      if pressCloseButton(for: axElement) {
+        Logger.info("✅ Closed by hover axElement (same recognition as red dot): PID=\(pid), WID=\(windowID), name=\(windowName ?? "nil")", module: "ActionExec")
+        return
+      }
+      Logger.info("Hover axElement unusable (no close button) — falling back to unambiguous strategies only. PID=\(pid), WID=\(windowID)", module: "ActionExec")
+    }
+
     let axApp = AXUIElementCreateApplication(pid)
     var windowsRef: AnyObject?
     let result = AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &windowsRef)
@@ -104,13 +119,6 @@ class WindowActionExecutor {
     }
 
     let thumbAspect = bounds.width / max(bounds.height, 1)
-
-    // MARK: Helper - 宽高比相似判断（容差 0.3）
-
-    func hasSimilarAspectRatio(_ info: AXWindowInfo) -> Bool {
-      let winAspect = info.size.width / max(info.size.height, 1)
-      return abs(winAspect - thumbAspect) < 0.3
-    }
 
     // === 策略 0（最优）：CGWindowID 精确定位 ===
     // 通过 windowID 从 CGWindowList 获取目标窗口的真实坐标和尺寸，
@@ -203,63 +211,32 @@ class WindowActionExecutor {
       }
     }
 
-    // === 策略 2：过滤超大背景窗口后，用宽高比匹配 ===
-    // 过滤掉 Finder 桌面背景层等超大窗口（>3000px），避免误关
-
+    // === 策略 2（收窄，MDI-1/S2）：仅当「该 PID 只剩唯一一个合理尺寸窗口」才关 ===
+    // 旧实现（v2.1.2 起）在这里做宽高比近似反查（容差 0.3）+ 多命中优先空标题，
+    // 是 S2-b「拦截日志写 A、执行日志按宽高比反查出 B」的兜底来源。
+    // test-mdi1 反证：4/4 兜底命中的宽高比与缩略图逐一相符，故不能断言历史已关错窗
+    //（缩略图保持宽高比，相等是「同一窗」的强信号，只是弱证据）。但真歧义确实存在：
+    // 测试快照 48% 含两个同宽高比窗口，此时按宽高比挑一个 = 掷骰子。
+    // 故不再做「近似猜测」：只有唯一候选（无歧义）才动手；有歧义则放弃执行并记
+    // 可判读日志。**不改成「永远不执行」**——那会让 ⌘W 无反应，比关错窗体验更差；
+    // 且有了前面的策略 -1，MC 正常路径不会走到这里，走到这里即已属异常需留证。
     let reasonableWindows = windowInfos.filter {
       $0.size.width < 3000 && $0.size.height < 2000
     }
 
-    // 在合理尺寸窗口中，按宽高比匹配最接近的窗口
-    let aspectMatches = reasonableWindows.filter(hasSimilarAspectRatio)
-
-    if aspectMatches.count == 1 {
-      pressCloseButton(for: aspectMatches[0].element)
-      Logger.info("✅ Closed by aspect ratio: '\(aspectMatches[0].title)' size=(\(Int(aspectMatches[0].size.width)),\(Int(aspectMatches[0].size.height)))", module: "ActionExec")
+    if reasonableWindows.count == 1 {
+      let only = reasonableWindows[0]
+      pressCloseButton(for: only.element)
+      Logger.info("✅ Closed by unique reasonable-size candidate (1 of \(windowInfos.count) AX windows, aspect=\(String(format: "%.3f", only.size.width / max(only.size.height, 1))) vs thumb=\(String(format: "%.3f", thumbAspect))): '\(only.title)' size=(\(Int(only.size.width)),\(Int(only.size.height)))", module: "ActionExec")
       return
     }
 
-    if aspectMatches.count > 1 {
-      // 多个宽高比相似的窗口 → 优先选空标题窗口（通常是子窗口/预览窗口）
-      let emptyTitleMatches = aspectMatches.filter { $0.title.isEmpty }
-      if emptyTitleMatches.count == 1 {
-        pressCloseButton(for: emptyTitleMatches[0].element)
-        Logger.info("✅ Closed empty-title window by aspect: size=(\(Int(emptyTitleMatches[0].size.width)),\(Int(emptyTitleMatches[0].size.height)))", module: "ActionExec")
-        return
-      }
-
-      // 多个空标题窗口都有相似宽高比 → 选宽高比最接近的
-      if let best = emptyTitleMatches.min(by: {
-        let aspectA = $0.size.width / max($0.size.height, 1)
-        let aspectB = $1.size.width / max($1.size.height, 1)
-        return abs(aspectA - thumbAspect) < abs(aspectB - thumbAspect)
-      }), !emptyTitleMatches.isEmpty {
-        pressCloseButton(for: best.element)
-        Logger.info("✅ Closed best-aspect empty-title window: size=(\(Int(best.size.width)),\(Int(best.size.height)))", module: "ActionExec")
-        return
-      }
-
-      // 没有空标题窗口 → 选宽高比最接近的
-      if let best = aspectMatches.min(by: {
-        let aspectA = $0.size.width / max($0.size.height, 1)
-        let aspectB = $1.size.width / max($1.size.height, 1)
-        return abs(aspectA - thumbAspect) < abs(aspectB - thumbAspect)
-      }) {
-        pressCloseButton(for: best.element)
-        Logger.info("✅ Closed best-aspect window: '\(best.title)' size=(\(Int(best.size.width)),\(Int(best.size.height)))", module: "ActionExec")
-        return
-      }
-    }
-
-    // === 策略 3：最终回退 — 从所有合理窗口中选宽高比最接近的 ===
-
-    if let best = reasonableWindows.min(by: {
-      let aspectA = $0.size.width / max($0.size.height, 1)
-      let aspectB = $1.size.width / max($1.size.height, 1)
-      return abs(aspectA - thumbAspect) < abs(aspectB - thumbAspect)
-    }) {
-      pressCloseButton(for: best.element)
-      Logger.info("✅ Closed by fallback aspect match: '\(best.title)' size=(\(Int(best.size.width)),\(Int(best.size.height)))", module: "ActionExec")
+    if reasonableWindows.count > 1 {
+      // 如实记录候选数与决策依据（Lead 要求）：将来真出关错窗，取证可直接判读
+      let candidateAspects = reasonableWindows
+        .map { String(format: "%.3f", $0.size.width / max($0.size.height, 1)) }
+        .joined(separator: ",")
+      Logger.warning("❌ close aborted — ambiguous aspect candidates (\(reasonableWindows.count) of \(windowInfos.count) AX windows, aspects=[\(candidateAspects)] vs thumb=\(String(format: "%.3f", thumbAspect))) for PID \(pid), hover axElement unusable. Refusing aspect-ratio guessing (S2-b).", module: "ActionExec")
       return
     }
 
