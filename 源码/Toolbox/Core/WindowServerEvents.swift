@@ -187,7 +187,9 @@ final class WindowServerEvents {
   fileprivate func insertWatchedWids(_ wids: [UInt32]) {
     guard !wids.isEmpty else { return }
     watchLock.lock()
-    for w in wids.prefix(5) { watchedWids.insert(w) }
+    let now = Date().timeIntervalSince1970
+    for w in wids.prefix(5) { watchedWids[w] = now }
+    purgeWatchListLocked(now: now)
     watchLock.unlock()
     scheduleWatchListOptIn()
   }
@@ -234,7 +236,7 @@ final class WindowServerEvents {
   fileprivate func isWatched(_ wid: UInt32) -> Bool {
     watchLock.lock()
     defer { watchLock.unlock() }
-    return watchedWids.contains(wid)
+    return watchedWids[wid] != nil
   }
 
   /// MC 信号宿主进程（macOS ≤26 Dock layer18；26/27+ WM layer16–19）
@@ -267,7 +269,10 @@ final class WindowServerEvents {
     }
     guard !wids.isEmpty else { return }
     watchLock.lock()
-    watchedWids = Set(wids)
+    let refreshedAt = Date().timeIntervalSince1970
+    var replaced: [UInt32: TimeInterval] = [:]
+    for w in wids { replaced[w] = refreshedAt }
+    watchedWids = replaced
     watchLock.unlock()
     let status = wids.withUnsafeMutableBufferPointer { ptr -> CGError in
       request(CGS_CONNECTION, ptr.baseAddress!, Int32(ptr.count))
@@ -439,18 +444,14 @@ final class WindowServerEvents {
         }
         if e == .windowCreated {
           watchLock.lock()
-          watchedWids.insert(wid)
-          var pruneList = false
-          if watchedWids.count > 128 { pruneList = true }
+          let insertAt = Date().timeIntervalSince1970
+          watchedWids[wid] = insertAt
+          // v7.5 ENERGY-E：TTL+上限清扫。原 >128 prune 只剔「level 查询失败」的
+          // wid——SLSGetWindowLevel 对死 wid 同样 success → 形同虚设，列表只增不
+          // 减（9/28 实测 360 个、811 35 次/分钟 → 打字/触控板功耗回归）。
+          purgeWatchListLocked(now: insertAt)
           watchLock.unlock()
-          if pruneList {
-            watchLock.lock()
-            watchedWids = watchedWids.filter {
-              MCWindowSignal.shared.mcLayerWindowLevel(cid: CGS_CONNECTION, wid: $0) != nil
-            }
-            watchLock.unlock()
-          }
-          let now = Date().timeIntervalSince1970
+          let now = insertAt
           // MC-R2 门闩保留在「全量枚举」路径：refreshWatchList 语义的合并刷新
           // 仍需 MC 激活。MC-R3 修复：idle 期 811 insert 后必须补增量 opt-in
           //（纯 IPC，见 scheduleWatchListOptIn）——否则覆盖窗永不 opt-in，
@@ -471,7 +472,7 @@ final class WindowServerEvents {
           let wasWatched: Bool = isWatched(wid)
           if wasWatched {
             watchLock.lock()
-            watchedWids.remove(wid)
+            watchedWids.removeValue(forKey: wid)
             watchLock.unlock()
             // MC-R2 门闩保留：idle 期不触发全量枚举（移出 watch list 本身已在
             // 内存生效；WindowServer 侧多余 opt-in 由 notifyProc 按 watch list
@@ -499,8 +500,33 @@ final class WindowServerEvents {
 
   /// 当前事件的窗口 ID（notifyProc 解析后暂存，主队列消费）
   private var pendingWid: UInt32?
-  /// watch list（锚点 + 宿主进程窗口）；REPLACE 语义必须传全集
-  private var watchedWids: Set<UInt32> = []
+  /// watch list（锚点 + 宿主进程窗口）；REPLACE 语义必须传全集。
+  /// v7.5（ENERGY-E，2026-09-28 用户报修：打字/触控板功耗回归，9/23 版本没有）：
+  /// wid → 插入时刻。MC-R3 的 idle 期 insert **没有出局机制**——0.5s 节流窗内
+  /// 「创建+升层」都完成的窗口，其 815 先于 opt-in 到达 → 永远走不到 :471 的
+  /// 815 移除路径；>128 prune 只剔「level 查询失败」的 wid，而 SLSGetWindowLevel
+  /// 对死 wid 同样返回 success → 形同虚设。真机 9/28 实测：列表 328→360 个且
+  /// 持续 +2/几秒、811 到达 35 次/分钟（G2「理论下限」被打破），REPLACE IPC 与
+  /// 事件投递随列表线性膨胀 → IME 候选窗 churn（打字）与系统窗 churn 直接变成
+  /// 本应用功耗。MC 覆盖窗只在创建后数秒内升层（MC-R3 兜底环场景），过期 wid
+  /// 永远不可能成为覆盖窗 → 按年龄出局 + 绝对上限逐最老。
+  private var watchedWids: [UInt32: TimeInterval] = [:]
+  /// watch 条目年龄上限（秒）：覆盖窗升层发生在创建后数秒内，45s 远超兜底环需要
+  private let watchEntryTTL: TimeInterval = 45
+  /// watch list 绝对上限：TTL 清扫后仍超限（极端 churn）按插入时刻逐最老
+  private let watchListCap = 64
+
+  /// TTL 清扫 + 超限逐最老。锁内调用。
+  private func purgeWatchListLocked(now: TimeInterval) {
+    if watchedWids.count > watchListCap / 2 {
+      watchedWids = watchedWids.filter { now - $0.value < watchEntryTTL }
+    }
+    if watchedWids.count > watchListCap {
+      let overflow = watchedWids.count - watchListCap
+      let oldest = watchedWids.sorted { $0.value < $1.value }.prefix(overflow)
+      for (wid, _) in oldest { watchedWids.removeValue(forKey: wid) }
+    }
+  }
   private var lastWatchListRequestAt: TimeInterval = 0
   private var watchListRefreshWork: DispatchWorkItem?
   /// MC-R3 增量 opt-in 的合并节流工作项（与全量枚举刷新的 work item 分离）
@@ -548,7 +574,7 @@ final class WindowServerEvents {
   /// 按 watch list 全集 opt-in（REPLACE 语义：只传增量会静默其余窗口，alt-tab 实测）
   private func requestWatchList() {
     guard let request = loadSkyLightSymbols().request else { return }
-    var wids = Array(watchedWids)
+    var wids = Array(watchedWids.keys)
     if let anchor = anchorWindow, anchor.windowNumber > 0 {
       let a = CGWindowID(UInt32(anchor.windowNumber))
       if !wids.contains(a) { wids.insert(a, at: 0) }
@@ -565,7 +591,7 @@ final class WindowServerEvents {
   func watchedWidsSnapshot(max: Int = 48) -> [UInt32] {
     watchLock.lock()
     defer { watchLock.unlock() }
-    return Array(watchedWids.prefix(max))
+    return Array(watchedWids.keys.prefix(max))
   }
 
   /// 合并节流：事件风暴只触发一次廉价检查；间隔由动态提供者决定
