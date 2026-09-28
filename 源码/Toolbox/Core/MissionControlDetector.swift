@@ -193,8 +193,10 @@ class MissionControlDetector: NSObject, ObservableObject {
       // 病根：旧实现要求「连续 2 次 tick 见层消失」才失活。tick 由 WindowServer 事件
       // 驱动、间隔不定（MC 退出动画会连发一串 surfacesChanged），两次 tick 可能只隔
       // 几十毫秒，**门限形同虚设**；且该路径直接调 deactivateMissionControl() 而
-      // **不打任何日志**——实证：74 次 `RedDot session end` 中 49 次前 0.5s 内无任何
-      // MC probe 日志，即由这条静默路径结束（`Mission Control deactivated` 计数 = 0）。
+      // **不打任何日志**——实证（测试角色独立复算，2026-09-28）：72 次 `RedDot
+      // session end` 中 **65 次**前 0.5s 内无任何 MC probe、其中 **61 次**会话
+      // 中途还有过 probe（= 会话被中途打断，根因二规模比初版估计更大），即由这条
+      // 静默路径结束（`Mission Control deactivated` 计数 = 0）。
       // 会话 2–4s 被拆建一次 → 红点闪灭 + ⌘W 查询撞上不同会话（S2/S3 的抖动来源）。
       // 改为：首次见层消失 → 起一次 +0.6s 单发复检（**非常驻 Timer**，R1 不变），
       // 复检时独立重采 exposeSurfacePresent() + mcOverlayWindowsGone()，仍确认消失
@@ -302,19 +304,81 @@ class MissionControlDetector: NSObject, ObservableObject {
   /// 真实切桌面（1↔2）仍会布防 → DOT-3 行为不回退。
   private var lastClosedSpace: Int64?
 
+  /// MDI-1 F-B：**MC 打开期见过的空间 ID 黑名单**（= Expose 空间 ID 等不可信读数）。
+  /// 这是「拒绝把不可信值落库」的最后一道闸——比时间隔离更稳，因为不依赖时序。
+  /// 来源：MC 激活期间每次采样（此时读数必为 Expose 空间，实测 334）都记入；
+  /// 落值前查黑名单，命中即拒绝。这样即便退出通知与 1.2s 延迟采样发生任何竞态、
+  /// 即便隔离窗被绕过，也不可能把 334 写进 lastClosedSpace/lastSessionSpace。
+  private var spaceIDsSeenDuringMC: Set<Int64> = []
+  /// 关闭期采样被 MC 信号余晖挡下时的单发补采标记（防重复排程；非常驻 Timer）
+  private var closedSpaceRetryPending = false
+  /// 补采深度上限：严格有界（R1：不产生无界工作链）。2 次即 5.2s 覆盖余晖。
+  private var closedSpaceRetryDepth = 0
+
   /// 仅在 MC **未激活**时调用：采到的就是真实桌面 ID（MC 期的 Expose ID 被排除）。
-  /// 双重守卫：(a) 状态不为激活；(b) 屏上无 MC 覆盖窗。第二层是必需的——
-  /// activeSpaceDidChange 在 **MC 打开瞬间**也会发（F9），那一刻 isMissionControlActive
-  /// 尚未翻转，只靠 (a) 会把 Expose 空间 ID 采进来，重新引入同一个 bug。
+  /// 三重守卫（全部非时序判据，「宁可少布防、不可误布防」）：
+  /// (a) 状态不为激活；(b) 屏上无 MC 覆盖窗；(c) 值不在 MC 期 ID 黑名单里。
+  /// (b) 必须存在——activeSpaceDidChange 在 **MC 打开瞬间**也会发（F9），那一刻
+  /// isMissionControlActive 尚未翻转，只靠 (a) 会把 Expose 空间 ID 采进来。
+  /// (c) 是不依赖时序的最后一道闸（F-B）：只在 MC 期出现过的 ID 永不可信。
   /// exposeSurfacePresent 是纯屏上枚举（非 AX 遍历、非轮询），只在空间切换事件里调用。
   private func sampleClosedSpaceIfIdle(reason: String) {
     guard !isMissionControlActive, !getMCActive() else { return }
+    // 「MC 正在打开」的间接标志也要挡：MC 打开瞬间会同时发 activeSpaceDidChange，
+    // 而那一刻 isMissionControlActive 尚未翻转、exposeSurfacePresent 可能因动画
+    // 瞬时为 false → 会读到 Expose 空间 ID 而黑名单此时还没收进它（录入发生在
+    // 激活确认之后）→ 原 bug 复现。用「最近 MC 信号」+「pending 激活」两道挡板。
+    let signalRecent = CFAbsoluteTimeGetCurrent() - lastMCSignalAt < 2.5
+    if signalRecent || pendingAXExposeActivation {
+      // DOT-3 保护：真实切桌面可能恰好落在这个余晖窗内，不能简单丢弃——
+      // 补一次单发复采样（+2.6s，越过余晖），保证 lastClosedSpace 仍能跟上
+      // 真实桌面切换（否则 prev 过期 → 切桌面判不出 → DOT-3 退化）。
+      // 深度严格有界（最多 2 次 = 5.2s），绝不形成无界工作链（R1）。
+      guard !closedSpaceRetryPending, closedSpaceRetryDepth < 2 else { return }
+      closedSpaceRetryPending = true
+      closedSpaceRetryDepth += 1
+      let depth = closedSpaceRetryDepth
+      Logger.info("Closed-space sample deferred (MC signal grace, \(reason)) — one-shot retry \(depth)/2 in 2.6s", module: "MCDetect")
+      DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { [weak self] in
+        guard let self, !self.isSleeping else { return }
+        self.closedSpaceRetryPending = false
+        self.sampleClosedSpaceIfIdle(reason: "deferred retry: \(reason)")
+        // 余晖已过且采样成功 → 复位深度，供下一次真实切桌面使用
+        if !self.isMissionControlActive, !self.getMCActive() {
+          self.closedSpaceRetryDepth = 0
+        }
+      }
+      return
+    }
+    closedSpaceRetryDepth = 0
     guard !exposeSurfacePresent() else { return }
     guard let space = MCWindowSignal.shared.activeSpaceID(cid: CGS_CONNECTION) else { return }
+    guard !spaceIDsSeenDuringMC.contains(space) else {
+      Logger.info("Closed-space sample REJECTED — space \(space) is on the MC-period (Expose) ID blacklist (\(reason))", module: "MCDetect")
+      return
+    }
     if lastClosedSpace != space {
       Logger.info("Closed-space sample updated: \(lastClosedSpace.map(String.init) ?? "nil")→\(space) (\(reason))", module: "MCDetect")
     }
     lastClosedSpace = space
+  }
+
+  /// MC 激活期间记录当前 SLS 空间读数进黑名单（此时读数 = Expose 空间 ID）。
+  /// **安全阀**：若该 ID 已经是我们从**关闭期**信任采样得到的真实桌面 ID
+  /// （lastClosedSpace），则绝不拉黑——否则一旦 MC 期某次读到的是真实桌面 ID，
+  /// 就会把该桌面永久拉黑，导致以后切到它时 `lastClosedSpace` 永不更新 →
+  /// 真实切桌面判不出 → DOT-3 退化。加了这道阀门后，黑名单实际只会收进
+  /// 「从未在关闭期见过」的 ID，即 Expose 空间本身，判据精确。
+  private func recordMCSpaceReadingForBlacklist() {
+    guard let space = MCWindowSignal.shared.activeSpaceID(cid: CGS_CONNECTION) else { return }
+    guard space != lastClosedSpace else {
+      Logger.info("MC-period reading \(space) matches trusted closed-state sample — NOT blacklisted", module: "MCDetect")
+      return
+    }
+    if !spaceIDsSeenDuringMC.contains(space) {
+      spaceIDsSeenDuringMC.insert(space)
+      Logger.info("Recorded MC-period space ID \(space) into blacklist (Expose reading — never trusted as closed-state sample)", module: "MCDetect")
+    }
   }
 
   /// 三指上滑 / F3 / ⌃↑ / 811 突发 / 切空间 直连：打开 MC 的主路径——
@@ -322,6 +386,7 @@ class MissionControlDetector: NSObject, ObservableObject {
   /// DOT-2b：单屏覆盖窗少、layer 样本与双屏不同，仅靠 layer 边沿会整场漏检。
   func armBurstFromKey() {
     guard !isSleeping else { return }
+    cancelAbsentConfirmationForActivation()   // F-A：开 MC 信号即作废在途失活复检
     lastMCSignalAt = CFAbsoluteTimeGetCurrent()
     armBurstScan()
     // 信号 = MC 在开：置 pending → performCheck 走 assumeExpose，跳过 largeSizes 门闩
@@ -467,6 +532,7 @@ class MissionControlDetector: NSObject, ObservableObject {
 
   private func schedulePendingActivation() {
     pendingActivationTimer?.invalidate()
+    cancelAbsentConfirmationForActivation()   // F-A：排程激活即作废在途失活复检
     pendingAXExposeActivation = true
     firstDetectedTime = Date()
     pendingActivationTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
@@ -646,20 +712,19 @@ class MissionControlDetector: NSObject, ObservableObject {
     _mcActiveValue = active
     _mcLock.unlock()
     if !active {
-      // v7.1：会话结束 = 采样「退出时所在空间」为下次入口布防的比对基准。
-      // 采退出时刻而非进入时刻的原因见 lastSessionSpace 注释（会话内切过桌面
-      // 时，进入采样会让同桌面重开被误判切换）。SLS 取不到则保留旧值不动。
-      // === MDI-1 根因一修正：**不能在此同步采样** ===
-      // 本调用发生在失活判定瞬间，MC 退出动画尚未走完，此刻 activeSpaceID 仍可能
-      // 返回 Expose 空间 ID（334）。故延后 ~1.2s 再采，由 sampleClosedSpaceIfIdle
-      // 的状态 + 覆盖窗双守卫确认「MC 真退干净」后才落值。
-      DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-        guard let self, !self.isSleeping else { return }
-        self.sampleClosedSpaceIfIdle(reason: "MC session ended")
-        if let space = self.lastClosedSpace {
-          self.lastSessionSpace = space
-        }
-      }
+      // === MDI-1 根因一修正：会话结束**不读 SLS**，只取最近一次关闭期可信样本 ===
+      // 旧实现在此同步读 SLS，而本调用发生在失活判定瞬间、MC 退出动画尚未走完，
+      // 此刻 activeSpaceID 仍可能返回 Expose 空间 ID（334）→ 原 bug。
+      // 现在改为「取最近一次关闭期采样值」（与 lastClosedSpace 共用同一来源，
+      // 完全不读 SLS → 时序竞态在结构上不可能发生；这是 Lead 提的隔离窗/两次一致
+      // 采样之外的更强形式）。
+      //
+      // 为什么基准必须在这里（会话结束）固化，不能推迟到下次激活时再取：
+      // 若推到激活时取 lastClosedSpace，则「用户空闲期切到桌面 2 再开 MC」时
+      // lastClosedSpace 早已是 2，prev==cur → 永不布防 → DOT-3 回退（旧空间
+      // AX 节点滞留 6.4~42.7s 会真的残留红点）。在会话结束固化 prev=1，之后
+      // 空闲切桌面把 cur 更新为 2，下次激活才判得出 1≠2。
+      lastSessionSpace = lastClosedSpace
     }
   }
 
@@ -689,6 +754,17 @@ class MissionControlDetector: NSObject, ObservableObject {
   /// 在途复检的标记：true 时不再重复排程（同一次「层消失」只排一次）
   private var absentConfirmPending = false
 
+  /// F-A 修正：激活路径必须作废在途的失活复检。
+  /// 缺了它会出现：tick 见层消失 → 排程 gen=5 复检 → 0.6s 内用户重开 MC
+  /// → 复检照常触发 → 若此刻 exposeSurfacePresent 瞬时 false（正是根因二的
+  /// 抖动本身）→ 秒杀刚开的新会话 → 该会话无红点 = S1 复现。
+  /// 三个激活入口（armBurstFromKey / schedulePendingActivation / performCheck
+  /// 判定激活）与 startDetection 均须调用。
+  private func cancelAbsentConfirmationForActivation() {
+    absentConfirmPending = false
+    absentConfirmGeneration &+= 1
+  }
+
   /// 起一次 +0.6s 的失活复检（单发 DispatchQueue，非常驻 Timer → R1 能耗不变）。
   /// 同一次层消失只排一次；层重新出现 / 会话被重新激活 → 由 generation 作废。
   private func scheduleAbsentConfirmationIfNeeded() {
@@ -703,9 +779,13 @@ class MissionControlDetector: NSObject, ObservableObject {
       // 独立复采样：不信任触发那次 tick 的读数
       let stillAbsent = !self.exposeSurfacePresent()
       let overlayGone = self.mcOverlayWindowsGone()
-      // overlayGone == false（覆盖窗仍在场）= 单屏 layer 漏检，绝不失活
-      guard stillAbsent, overlayGone != false else {
-        Logger.info("MC absent re-check: surface back or overlay present (surfaceAbsent=\(stillAbsent), overlayGone=\(overlayGone.map(String.init) ?? "nil")) — deactivation cancelled", module: "MCDetect")
+      // F-A 修正：判据收紧为**仅 overlayGone == true 才失活**。
+      // 旧写法 `overlayGone != false` 在 nil（不可判：MCWindowSignal 不可用 /
+      // watchedWids 为空 / 查询失败——均不罕见）时放行 → 与「层瞬时消失」叠加
+      // 会秒杀刚开的新会话 = S1 换路径复现。宁可少失活（残留由 Esc/点击/真实
+      // 层消失收口），绝不可误杀新会话。
+      guard stillAbsent, overlayGone == true else {
+        Logger.info("MC absent re-check: not confirmed (surfaceAbsent=\(stillAbsent), overlayGone=\(overlayGone.map(String.init) ?? "nil")) — deactivation cancelled", module: "MCDetect")
         return
       }
       Logger.info("MC absent confirmed after \(String(format: "%.2f", self.deactivationConfirmInterval))s (surface absent + overlay windows gone) → deactivate (this path used to be silent)", module: "MCDetect")
@@ -745,6 +825,13 @@ class MissionControlDetector: NSObject, ObservableObject {
     pendingActivationTimer?.invalidate()
     pendingActivationTimer = nil
     consecutiveAbsentRounds = 0   // BUG-2j：复位确认计数
+    // MDI-1：引擎启动时播一次关闭期空间样本（此刻必然无 MC 覆盖窗），
+    // 否则首会话 lastClosedSpace 为 nil → 入口布防退化为不布防。
+    // 延迟 1.5s 避开启用瞬间（引擎可能在 MC 正开着时被启用/权限恢复后重启）。
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+      guard let self, !self.isSleeping else { return }
+      self.sampleClosedSpaceIfIdle(reason: "engine start")
+    }
     installAXObserver()
     installDockRelaunchObserver()
     // SkyLight 事件源（纯事件驱动）：窗口 create/destroy/进出层 → MC 开/关探测。
@@ -791,6 +878,8 @@ class MissionControlDetector: NSObject, ObservableObject {
     let isAXExposePending = pendingAXExposeActivation
     if isAXExposePending {
       pendingAXExposeActivation = false
+      // F-A：pending 驱动的激活（无信号路径）同样作废在途失活复检
+      cancelAbsentConfirmationForActivation()
     }
     // DOT-2c：信号余晖（2.5s）内视为「MC 已打开」。
     // 卡点根因：旧逻辑第一次探测把 pending 清掉，却因 0.2s 激活延迟不翻转；
@@ -847,6 +936,10 @@ class MissionControlDetector: NSObject, ObservableObject {
         self.isMissionControlActive = currentState
         if currentState {
           Logger.info("Mission Control activated", module: "MCDetect")
+          // F-A：激活即作废在途的失活复检（否则 0.6s 前旧会话排下的复检会秒杀本会话）
+          self.cancelAbsentConfirmationForActivation()
+          // F-B：此刻的 SLS 读数是 Expose 空间 ID → 记入黑名单，永不作为关闭期样本
+          self.recordMCSpaceReadingForBlacklist()
           // v7.1→三轮评审：入口布防，必须在 setMCSnapshot 之前——首批（可能是
           // 混合的）内容要过剔除闸，否则上个空间的旧节点直接入库残留红点。判据
           // 用 SLS 空间 ID 而非通知标志位（通知无法区分退出 MC/真实切换）。
