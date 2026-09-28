@@ -15,6 +15,11 @@ class WindowHoverTracker: NSObject, ObservableObject {
   private var refreshTimer: Timer?
   private var isTracking: Bool = false
   private var isSleeping = false
+  /// v7.1 R7：最近一次 resolveHoverTarget 命中的缩略图（与 currentHoverWindow
+  /// 同源同步）。动作路径据此向 DockAXInspector 查「是否命中冻结指纹」——
+  /// 旧空间旧节点带真实 wid（14:09 实证：'微信' wid=80632、'Google Chrome'
+  /// wid=80584），不拦则 ⌘W/⌘Q 真的关掉上个桌面的窗。
+  private var currentHoverThumbnail: DockAXInspector.MCThumbnail?
   /// 最近一次鼠标移动时间（驱动「鼠标移动期间每秒重遍历快照」，2026-09-18 用户方案）
   private var lastMouseMoveAt: Date = .distantPast
 
@@ -47,17 +52,30 @@ class WindowHoverTracker: NSObject, ObservableObject {
     return currentHoverWindow
   }
 
+  /// v7.1 R7：当前悬停条目是否命中冻结指纹（= 上个空间的旧节点）→ 动作路径
+  /// （⌘W/⌘Q/关窗点击）据此吞键。未布防会话 / 无悬停条目恒 false——
+  /// 对普通会话与 v2.1.2 行为零影响（不碰红点显示路径）。
+  func isHoverActionSuppressed() -> Bool {
+    lock.lock()
+    let thumbnail = currentHoverThumbnail
+    lock.unlock()
+    guard let thumbnail else { return false }
+    return dockInspector.isActionSuppressed(thumbnail)
+  }
+
   /// ⌘Q/⌘W 入口：与 pollUpdate **同一条** resolveHoverTarget + makeHoverWindow——
   /// 身份与画点矩形必须同源（DOT-1-补7）。
   func queryHoverWindowAtMouse() -> HoverWindow? {
     guard isMCActive else { return nil }
     let mouseLocation = NSEvent.mouseLocation
     guard let hit = dockInspector.resolveHoverTarget(mouseLocation: mouseLocation) else {
+      clearHoverThumbnail()
       return nil
     }
     let hoverWindow = makeHoverWindow(thumbnail: hit.thumbnail, displayFrame: hit.displayFrame)
     lock.lock()
     currentHoverWindow = hoverWindow
+    currentHoverThumbnail = hit.thumbnail
     lock.unlock()
     Logger.debug("Hover(query): \(hoverWindow.ownerName) wid=\(hoverWindow.windowID)", module: "HoverTrack")
     return hoverWindow
@@ -100,6 +118,7 @@ class WindowHoverTracker: NSObject, ObservableObject {
   func clearHoverWindow() {
     lock.lock()
     currentHoverWindow = nil
+    currentHoverThumbnail = nil
     lock.unlock()
   }
 
@@ -177,6 +196,7 @@ class WindowHoverTracker: NSObject, ObservableObject {
   private func pollUpdate() {
     guard isMCActive else {
       setCurrentHoverWindowIfChanged(nil)
+      clearHoverThumbnail()
       return
     }
 
@@ -186,10 +206,24 @@ class WindowHoverTracker: NSObject, ObservableObject {
       // 未命中自愈：快照可能缺窗/框过期，强制重扫后回 hover
       scheduleMissHeal()
       setCurrentHoverWindowIfChanged(nil)
+      clearHoverThumbnail()
       return
     }
     Logger.debug("POLL: mouse=\(mouseLocation) -> \(hit.thumbnail.displayTitle) frame=\(hit.displayFrame)", module: "HoverTrack")
+    stashHoverThumbnail(hit.thumbnail)
     setCurrentHoverWindowIfChanged(makeHoverWindow(thumbnail: hit.thumbnail, displayFrame: hit.displayFrame))
+  }
+
+  private func stashHoverThumbnail(_ thumbnail: DockAXInspector.MCThumbnail) {
+    lock.lock()
+    currentHoverThumbnail = thumbnail
+    lock.unlock()
+  }
+
+  private func clearHoverThumbnail() {
+    lock.lock()
+    currentHoverThumbnail = nil
+    lock.unlock()
   }
 
   /// 写入悬停窗；有值时总是重发（@Published），保证显示层有机会补画。
