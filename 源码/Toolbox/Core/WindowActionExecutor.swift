@@ -63,19 +63,19 @@ class WindowActionExecutor {
       return
     }
 
-    // === 策略 -1（最高优先，MDI-1/S2）：悬停识别直接给出的 AX 元素 ===
-    // 悬停那条链路（WindowHoverTracker.makeHoverWindow → HoverWindow.axElement →
-    // KeyboardInterceptor）携带的元素**就是红点当次识别用的那个元素**，与红点
-    // 同源。目标 4「同一次识别不得分叉」：先按它关，不做任何重新枚举/反查。
-    // 注意它排在策略 0 之前——同源元素优先于一切重新解析。
-    // 失败（元素无 close 按钮 / 已是陈旧节点）时不在此处 return，继续走下面
-    // 有唯一性判据的策略；但**绝不**落到歧义的宽高比猜测（见策略 2/3 收窄）。
+    // === 策略 -1：悬停携带的 AX 元素（直接尝试）===
+    // ⚠ 2026-09-29 更正（MDI-1b）：此处原先宣称「等同源元素直接关」，实测证伪。
+    // 悬停链路（WindowHoverTracker.makeHoverWindow → HoverWindow.axElement）里的
+    // axElement 是 **Dock 的 MC 缩略图节点**（DockAXInspector 只收
+    // AXButton/AXImage/AXGroup，见 DockAXInspector:1394），它**结构上没有也不会有**
+    // kAXCloseButtonAttribute → 27/27 次都走「unusable」分支，此策略从未成功过一次。
+    // 保留它（成本一次 AX 读，且若将来元素换成真窗口即可生效），但**不再把它当作
+    // 主路径**；真正可靠的身份是 windowID（见策略 0-前 / 策略 0）。
     if let axElement {
       if pressCloseButton(for: axElement) {
         Logger.info("✅ Closed by hover axElement (same recognition as red dot): PID=\(pid), WID=\(windowID), name=\(windowName ?? "nil")", module: "ActionExec")
         return
       }
-      Logger.info("Hover axElement unusable (no close button) — falling back to unambiguous strategies only. PID=\(pid), WID=\(windowID)", module: "ActionExec")
     }
 
     let axApp = AXUIElementCreateApplication(pid)
@@ -87,8 +87,11 @@ class WindowActionExecutor {
     }
 
     if windowList.count == 1 {
-      pressCloseButton(for: windowList[0])
-      Logger.info("✅ Closed single window for PID: \(pid)", module: "ActionExec")
+      if pressCloseButton(for: windowList[0]) {
+        Logger.info("✅ Closed single window for PID: \(pid)", module: "ActionExec")
+      } else {
+        Logger.warning("❌ Single window for PID \(pid) has no pressable close button — window not closed", module: "ActionExec")
+      }
       return
     }
 
@@ -120,6 +123,29 @@ class WindowActionExecutor {
 
     let thumbAspect = bounds.width / max(bounds.height, 1)
 
+    // === 策略 -0.5（MDI-1b/B）：用 windowID 反查 AX 窗口元素，精确对号 ===
+    // 身份最硬的判据：windowID（CGWindowID）由悬停链路给出，把它反查回 AX 窗口即可，
+    // **不依赖标题、不依赖宽高比**。
+    // ⚠ 诚实边界（2026-09-29）：文档 F14 记载 `_AXUIElementGetWindow` 在 macOS 27 的
+    // **整个 MC 期间对所有节点一律失败**（v7.3 实测 8/8 dead）。因此本策略在 MC 期
+    // **多半不命中**，它只在「非 MC 期 / 未来系统修复该桥」时生效——是加固而**不是**
+    // 治本。MC 期的治本判据见策略 2（缩略图等比缩放 ⇒ 宽高比即窗口身份）。
+    // 保留理由：一次 AX 读成本极低，且失败会落 INFO 日志供判读。
+    if windowID > 0 {
+      for w in windowList {
+        var wid: CGWindowID = 0
+        if _AXUIElementGetWindow(w, &wid) == .success, wid == windowID {
+          if pressCloseButton(for: w) {
+            Logger.info("✅ Closed by AX-windowID exact match (_AXUIElementGetWindow): WID=\(windowID), PID=\(pid), name='\(windowName ?? "nil")'", module: "ActionExec")
+          } else {
+            Logger.warning("❌ AX-windowID matched WID=\(windowID) but close button press FAILED — window not closed", module: "ActionExec")
+          }
+          return
+        }
+      }
+      Logger.info("AX-windowID exact match missed for WID=\(windowID) (\(windowList.count) AX windows) — falling back to coordinate/title/aspect", module: "ActionExec")
+    }
+
     // === 策略 0（最优）：CGWindowID 精确定位 ===
     // 通过 windowID 从 CGWindowList 获取目标窗口的真实坐标和尺寸，
     // 然后精确匹配 AXWindow。不依赖 title 或宽高比，精度最高。
@@ -138,19 +164,53 @@ class WindowActionExecutor {
       }
 
       if let tb = targetBounds {
-        // 将 CGWindow 坐标转换为 AppKit 坐标以便与 AX 窗口位置比较
-        let flippedOrigin = CGWindowHelpers.cgToFlipped(tb.origin)
-        Logger.debug("  CGWin target: CG pos=(\(Int(tb.origin.x)),\(Int(tb.origin.y))) size=(\(Int(tb.width)),\(Int(tb.height))) -> AppKit pos=(\(Int(flippedOrigin.x)),\(Int(flippedOrigin.y)))", module: "ActionExec")
-
+        // ⚠ 2026-09-29 实证更正（MDI-1b，本机 probe 6/6 窗口验证）：
+        // **AX position 与 CGWindow bounds.origin 是同一坐标系（左上角原点 Y 向下），
+        // 无需任何翻转。** probe 输出逐窗完全相等，例如
+        //   AX pos=(58,38)  CG pos=(58,38)   size 也完全相等
+        // 而旧实现做了翻转（y' = zeroY - y），得到 1074 而非 38 → **永远对不上**，
+        // 这正是策略 0 从未成功过一次的真正原因（旧代码该分支还只记 debug，
+        // Release 下无痕，故长期未被发现）。此处改为直接比较，不做翻转。
+        // 保留「矩形翻转/点翻转」作为**最后**的兼容试探，但仅在直接比较无命中时，
+        // 且要求该约定下**唯一**命中才采用，避免两种约定各命中不同窗口造成歧义。
         let tolerance: CGFloat = 10
-        if let match = windowInfos.first(where: { axw in
-          abs(axw.position.x - flippedOrigin.x) < tolerance &&
-          abs(axw.position.y - flippedOrigin.y) < tolerance &&
+        let directMatch = windowInfos.first { axw in
           abs(axw.size.width - tb.width) < tolerance &&
-          abs(axw.size.height - tb.height) < tolerance
-        }) {
-          pressCloseButton(for: match.element)
-          Logger.info("✅ Closed by CGWindowID position match: WID=\(windowID), title='\(match.title)'", module: "ActionExec")
+          abs(axw.size.height - tb.height) < tolerance &&
+          abs(axw.position.x - tb.origin.x) < tolerance &&
+          abs(axw.position.y - tb.origin.y) < tolerance
+        }
+        var match = directMatch
+        var matchedBy = "direct"
+
+        if match == nil {
+          // 兼容试探：某些系统版本/窗口可能返回翻转坐标。逐约定取候选，只认唯一命中。
+          let rectFlippedY = CGWindowHelpers.globalMaxScreenY() - tb.origin.y - tb.height
+          let pointFlippedY = CGWindowHelpers.cgToFlipped(tb.origin).y
+          for (label, y) in [("rect-flip", rectFlippedY), ("point-flip", pointFlippedY)] {
+            let hits = windowInfos.filter { axw in
+              abs(axw.size.width - tb.width) < tolerance &&
+              abs(axw.size.height - tb.height) < tolerance &&
+              abs(axw.position.x - tb.origin.x) < tolerance &&
+              abs(axw.position.y - y) < tolerance
+            }
+            if hits.count == 1 {
+              match = hits[0]
+              matchedBy = label
+              break
+            }
+            if hits.count > 1 {
+              Logger.info("CGWindowID \(label) convention ambiguous for WID=\(windowID): \(hits.count) candidates — not using it", module: "ActionExec")
+            }
+          }
+        }
+
+        if let match {
+          if pressCloseButton(for: match.element) {
+            Logger.info("✅ Closed by CGWindowID position match (\(matchedBy)): WID=\(windowID), title='\(match.title)'", module: "ActionExec")
+          } else {
+            Logger.warning("❌ CGWindowID position matched WID=\(windowID) ('\(match.title)') via \(matchedBy) but close button press FAILED — window not closed", module: "ActionExec")
+          }
           return
         }
 
@@ -160,12 +220,44 @@ class WindowActionExecutor {
           abs(axw.size.height - tb.height) < tolerance
         }
         if sizeMatches.count == 1 {
-          pressCloseButton(for: sizeMatches[0].element)
-          Logger.info("✅ Closed by CGWindowID size-only match: WID=\(windowID), title='\(sizeMatches[0].title)'", module: "ActionExec")
+          if pressCloseButton(for: sizeMatches[0].element) {
+            Logger.info("✅ Closed by CGWindowID size-only match: WID=\(windowID), title='\(sizeMatches[0].title)'", module: "ActionExec")
+          } else {
+            Logger.warning("❌ CGWindowID size-only matched WID=\(windowID) ('\(sizeMatches[0].title)') but close button press FAILED — window not closed", module: "ActionExec")
+          }
           return
         }
 
-        Logger.debug("  CGWindowID position match failed for WID=\(windowID) (size matches: \(sizeMatches.count))", module: "ActionExec")
+        Logger.info("CGWindowID strategy missed for WID=\(windowID): pos/size not matched (size matches: \(sizeMatches.count), AX windows: \(windowInfos.count), CG pos=(\(Int(tb.origin.x)),\(Int(tb.origin.y))) size=(\(Int(tb.width)),\(Int(tb.height)))) — falling back to title/aspect", module: "ActionExec")
+      } else {
+        // 关键：CGWindowHelpers 的缓存是 .optionOnScreenOnly。MC 期间真窗可能被判为
+        // 「不在屏」→ 这里 targetBounds 为 nil → 策略0 整段跳过且**旧代码无任何日志**。
+        // 故补一次含屏外窗口的查询（仅在本模块内，不动共享工具）。
+        Logger.info("CGWindowID strategy: WID=\(windowID) not in on-screen list — retrying with all windows", module: "ActionExec")
+        if let all = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+          for w in all {
+            if let wid = CGWindowHelpers.parseWindowID(from: w), wid == windowID,
+               let b = CGWindowHelpers.parseBounds(from: w) {
+              // 同策略 0：AX position 与 CG bounds.origin 同系，直接比较（实证见上）。
+              let tolerance: CGFloat = 10
+              let match = windowInfos.first { axw in
+                abs(axw.size.width - b.width) < tolerance &&
+                abs(axw.size.height - b.height) < tolerance &&
+                abs(axw.position.x - b.origin.x) < tolerance &&
+                abs(axw.position.y - b.origin.y) < tolerance
+              }
+              if let match {
+                if pressCloseButton(for: match.element) {
+                  Logger.info("✅ Closed by CGWindowID off-screen-list position match: WID=\(windowID), title='\(match.title)'", module: "ActionExec")
+                } else {
+                  Logger.warning("❌ CGWindowID off-screen-list matched WID=\(windowID) ('\(match.title)') but close button press FAILED — window not closed", module: "ActionExec")
+                }
+                return
+              }
+              Logger.info("CGWindowID off-screen-list retry also missed for WID=\(windowID) (CG pos=(\(Int(b.origin.x)),\(Int(b.origin.y))) size=(\(Int(b.width)),\(Int(b.height))))", module: "ActionExec")
+            }
+          }
+        }
       }
     }
 
@@ -174,18 +266,22 @@ class WindowActionExecutor {
     if let windowName = windowName, !windowName.isEmpty {
       let named = windowInfos.filter { $0.title == windowName }
       if named.count == 1 {
-        pressCloseButton(for: named[0].element)
-        Logger.info("✅ Closed by AX title match: '\(windowName)'", module: "ActionExec")
-        return
+        if pressCloseButton(for: named[0].element) {
+          Logger.info("✅ Closed by AX title match: '\(windowName)'", module: "ActionExec")
+          return
+        }
+        Logger.warning("❌ AX title matched '\(windowName)' but close button press FAILED — continuing to other strategies", module: "ActionExec")
       }
       if named.count > 1, let best = named.min(by: {
         let aspectA = $0.size.width / max($0.size.height, 1)
         let aspectB = $1.size.width / max($1.size.height, 1)
         return abs(aspectA - thumbAspect) < abs(aspectB - thumbAspect)
       }) {
-        pressCloseButton(for: best.element)
-        Logger.info("✅ Closed by AX title+aspect match: '\(windowName)'", module: "ActionExec")
-        return
+        if pressCloseButton(for: best.element) {
+          Logger.info("✅ Closed by AX title+aspect match: '\(windowName)'", module: "ActionExec")
+          return
+        }
+        Logger.warning("❌ AX title+aspect matched '\(windowName)' but close button press FAILED — continuing", module: "ActionExec")
       }
 
       // === 策略 1.5：windowName 子串包含匹配 ===
@@ -196,51 +292,99 @@ class WindowActionExecutor {
         return axw.title.contains(windowName) || windowName.contains(axw.title)
       }
       if substringMatches.count == 1 {
-        pressCloseButton(for: substringMatches[0].element)
-        Logger.info("✅ Closed by AX title substring match: '\(windowName)' -> '\(substringMatches[0].title)'", module: "ActionExec")
-        return
+        if pressCloseButton(for: substringMatches[0].element) {
+          Logger.info("✅ Closed by AX title substring match: '\(windowName)' -> '\(substringMatches[0].title)'", module: "ActionExec")
+          return
+        }
+        Logger.warning("❌ AX title substring matched '\(windowName)' -> '\(substringMatches[0].title)' but close button press FAILED — continuing", module: "ActionExec")
       }
       if substringMatches.count > 1, let best = substringMatches.min(by: {
         let aspectA = $0.size.width / max($0.size.height, 1)
         let aspectB = $1.size.width / max($1.size.height, 1)
         return abs(aspectA - thumbAspect) < abs(aspectB - thumbAspect)
       }) {
-        pressCloseButton(for: best.element)
-        Logger.info("✅ Closed by AX title substring+aspect match: '\(windowName)' -> '\(best.title)'", module: "ActionExec")
-        return
+        if pressCloseButton(for: best.element) {
+          Logger.info("✅ Closed by AX title substring+aspect match: '\(windowName)' -> '\(best.title)'", module: "ActionExec")
+          return
+        }
+        Logger.warning("❌ AX title substring+aspect matched '\(windowName)' -> '\(best.title)' but close button press FAILED — continuing", module: "ActionExec")
       }
     }
 
-    // === 策略 2（收窄，MDI-1/S2）：仅当「该 PID 只剩唯一一个合理尺寸窗口」才关 ===
-    // 旧实现（v2.1.2 起）在这里做宽高比近似反查（容差 0.3）+ 多命中优先空标题，
-    // 是 S2-b「拦截日志写 A、执行日志按宽高比反查出 B」的兜底来源。
-    // test-mdi1 反证：4/4 兜底命中的宽高比与缩略图逐一相符，故不能断言历史已关错窗
-    //（缩略图保持宽高比，相等是「同一窗」的强信号，只是弱证据）。但真歧义确实存在：
-    // 测试快照 48% 含两个同宽高比窗口，此时按宽高比挑一个 = 掷骰子。
-    // 故不再做「近似猜测」：只有唯一候选（无歧义）才动手；有歧义则放弃执行并记
-    // 可判读日志。**不改成「永远不执行」**——那会让 ⌘W 无反应，比关错窗体验更差；
-    // 且有了前面的策略 -1，MC 正常路径不会走到这里，走到这里即已属异常需留证。
+    // === 策略 2（MDI-1b/A：恢复兜底，但改用分层判据）===
+    // 2026-09-29 实测更正：上一版收窄为「唯一候选才关」，遇到企业微信常年 2 窗
+    // 就 27/27 次全部放弃 → ⌘W 被吞、用户看到「快捷键失效」。这是比「偶尔关错窗」
+    // 更差的体验，必须恢复兜底。
+    // 恢复的依据（比上一版更硬）：MC 缩略图是**等比缩放**的，所以缩略图宽高比与真窗
+    // 宽高比应当**近似相等**——27/27 次日志里 thumb 值都精确等于某个候选的宽高比
+    // （如 aspects=[1.460,2.200] vs thumb=2.200）。因此宽高比不是掷骰子，而是带噪声的
+    // 窗口身份。据此分层：
+    //   L1 紧容差(±0.05)唯一命中 → 高置信，直接关（覆盖绝大多数 MC 场景）
+    //   L2 紧容差多命中      → 取宽高比差最小者；若并列且其一标题/名称匹配则用标题
+    //   L3 紧容差无命中      → 退化为「宽高比差最小者」（旧 v2.1.2 行为，保证可用）
+    // 每层都记 INFO 日志（含决策层号与候选证据），将来真出关错窗可即时判读。
     let reasonableWindows = windowInfos.filter {
       $0.size.width < 3000 && $0.size.height < 2000
     }
 
-    if reasonableWindows.count == 1 {
-      let only = reasonableWindows[0]
-      pressCloseButton(for: only.element)
-      Logger.info("✅ Closed by unique reasonable-size candidate (1 of \(windowInfos.count) AX windows, aspect=\(String(format: "%.3f", only.size.width / max(only.size.height, 1))) vs thumb=\(String(format: "%.3f", thumbAspect))): '\(only.title)' size=(\(Int(only.size.width)),\(Int(only.size.height)))", module: "ActionExec")
+    let pool = reasonableWindows.isEmpty ? windowInfos : reasonableWindows
+
+    func aspectOf(_ w: AXWindowInfo) -> CGFloat {
+      w.size.width / max(w.size.height, 1)
+    }
+    let candidates = pool.map { (info: $0, aspect: aspectOf($0), diff: abs(aspectOf($0) - thumbAspect)) }
+    let sorted = candidates.sorted { $0.diff < $1.diff }
+    let candidateAspects = sorted
+      .map { String(format: "%.3f(Δ%.3f)", $0.aspect, $0.diff) }
+      .joined(separator: ",")
+
+    guard let best = sorted.first else {
+      Logger.warning("❌ All strategies failed for PID: \(pid) — no AX windows in pool", module: "ActionExec")
       return
     }
 
-    if reasonableWindows.count > 1 {
-      // 如实记录候选数与决策依据（Lead 要求）：将来真出关错窗，取证可直接判读
-      let candidateAspects = reasonableWindows
-        .map { String(format: "%.3f", $0.size.width / max($0.size.height, 1)) }
-        .joined(separator: ",")
-      Logger.warning("❌ close aborted — ambiguous aspect candidates (\(reasonableWindows.count) of \(windowInfos.count) AX windows, aspects=[\(candidateAspects)] vs thumb=\(String(format: "%.3f", thumbAspect))) for PID \(pid), hover axElement unusable. Refusing aspect-ratio guessing (S2-b).", module: "ActionExec")
+    // L1：紧容差唯一命中（高置信）
+    let tightMatches = sorted.filter { $0.diff <= 0.05 }
+    if tightMatches.count == 1 {
+      let hit = tightMatches[0]
+      // 日志必须反映真实结果：pressCloseButton 失败时不得记 ✅（本次排查正是被
+      // 「日志说关成功、窗口却没关」误导）。下同 L2/L3。
+      if pressCloseButton(for: hit.info.element) {
+        Logger.info("✅ [L1] Closed by tight aspect match (Δ=\(String(format: "%.4f", hit.diff)), 1 of \(pool.count) candidates, aspects=[\(candidateAspects)] vs thumb=\(String(format: "%.3f", thumbAspect))): '\(hit.info.title)'", module: "ActionExec")
+      } else {
+        Logger.warning("❌ [L1] matched (Δ=\(String(format: "%.4f", hit.diff))) but close button press FAILED: '\(hit.info.title)' — window not closed", module: "ActionExec")
+      }
       return
     }
 
-    Logger.warning("❌ All strategies failed for PID: \(pid)", module: "ActionExec")
+    // L2：紧容差多命中 → 取差最小；并列时用标题/名称破平
+    if tightMatches.count > 1 {
+      let topDiff = tightMatches[0].diff
+      let tied = tightMatches.filter { $0.diff - topDiff < 0.005 }
+      let chosen: (info: AXWindowInfo, aspect: CGFloat, diff: CGFloat)
+      let viaTitle: Bool
+      if tied.count > 1, let windowName, !windowName.isEmpty,
+         let named = tied.first(where: { $0.info.title == windowName }) {
+        chosen = named
+        viaTitle = true
+      } else {
+        chosen = sorted[0]
+        viaTitle = false
+      }
+      if pressCloseButton(for: chosen.info.element) {
+        Logger.info("✅ [L2] Closed by tight aspect \(viaTitle ? "tie + title match" : "best-of-\(tightMatches.count)") (Δ=\(String(format: "%.4f", chosen.diff)), aspects=[\(candidateAspects)] vs thumb=\(String(format: "%.3f", thumbAspect))): '\(chosen.info.title)'", module: "ActionExec")
+      } else {
+        Logger.warning("❌ [L2] matched (Δ=\(String(format: "%.4f", chosen.diff))) but close button press FAILED: '\(chosen.info.title)' — window not closed", module: "ActionExec")
+      }
+      return
+    }
+
+    // L3：无紧容差命中 → 退化为最接近者（保证 ⌘W 永远可用；记录以便事后判读）
+    if pressCloseButton(for: best.info.element) {
+      Logger.info("✅ [L3] Closed by nearest aspect (no tight match; Δ=\(String(format: "%.4f", best.diff)), 1 of \(pool.count), aspects=[\(candidateAspects)] vs thumb=\(String(format: "%.3f", thumbAspect))): '\(best.info.title)' size=(\(Int(best.info.size.width)),\(Int(best.info.size.height)))", module: "ActionExec")
+    } else {
+      Logger.warning("❌ [L3] selected nearest aspect (Δ=\(String(format: "%.4f", best.diff))): '\(best.info.title)' but close button press FAILED — window not closed", module: "ActionExec")
+    }
   }
 
   @discardableResult
@@ -328,15 +472,24 @@ class WindowActionExecutor {
     let thumbAspect = bounds.width / max(bounds.height, 1)
     let tolerance: CGFloat = 10
 
-    // 策略 0：CGWindowID 坐标匹配
+    // 策略 -0.5（MDI-1b/B）：windowID 经 _AXUIElementGetWindow 精确对号（同 closeWindow）
+    if windowID > 0 {
+      for w in windowList {
+        var wid: CGWindowID = 0
+        if _AXUIElementGetWindow(w, &wid) == .success, wid == windowID {
+          return w
+        }
+      }
+    }
+
+    // 策略 0：CGWindowID 坐标匹配（同 closeWindow：AX 与 CG 同系，直接比较，不翻转）
     if windowID > 0,
        let cgList = CGWindowHelpers.getCachedWindowList() {
       for w in cgList {
         if let wid = CGWindowHelpers.parseWindowID(from: w), wid == windowID,
            let b = CGWindowHelpers.parseBounds(from: w) {
-          let flipped = CGWindowHelpers.cgToFlipped(b.origin)
           if let match = infos.first(where: {
-            abs($0.position.x - flipped.x) < tolerance && abs($0.position.y - flipped.y) < tolerance &&
+            abs($0.position.x - b.origin.x) < tolerance && abs($0.position.y - b.origin.y) < tolerance &&
             abs($0.size.width - b.width) < tolerance && abs($0.size.height - b.height) < tolerance
           }) { return match.element }
           if let match = infos.first(where: {
