@@ -60,6 +60,7 @@ git commit -m "[任务号] 一句话变更"
   `build.sh`、`源码/Toolbox/Info.plist`、`源码/Toolbox/App/AppDelegate.swift`、`源码/Toolbox/EdgeDock/EdgeDockCoordinator.swift`。
 - 未完成的实验不要留在工作区：要么提交到自己的分支，要么丢弃。
 - 不 push（本仓库无远端，单机）；不要改主版本号 `CFBundleShortVersionString`。
+- **多智能体必须错开模型**（李工 2026-09-28 指令）：同一团队里各角色（产品/开发/测试/评审）**不得全部使用同一个模型**——同一模型并发极易触发限流超限，导致成员启动失败或中途断掉。建团队时逐个指定不同 provider/model（如 `jiyuan/deepseek-flash`、`sensenova/deepseek-v4-flash`、`senseaudio/glm-5.3-flash`），并在任务卡里记下各角色所用模型。
 
 ---
 
