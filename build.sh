@@ -96,6 +96,18 @@ swiftc \
 "$POLICY_TEST_BINARY"
 rm -f "$POLICY_TEST_BINARY"
 
+# Run the MC close-match policy check（MDI-1b）。⌘W 关窗的判定逻辑是纯数学的，
+# 但关错窗 = 丢数据，故必须门禁化：含真机失败样本（改前全部 abort → 必须全部
+# close）与「真歧义 / 真窗被尺寸过滤 / 形状完全不像 / 32×32 兜底框」四类对抗
+# 用例（必须 refuse，宁可吞键不关）。
+CLOSE_MATCH_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-closematch-tests"
+swiftc \
+  "$SRC_DIR/Core/WindowCloseMatchPolicy.swift" \
+  "$TEST_DIR/WindowCloseMatchPolicyTests.swift" \
+  -o "$CLOSE_MATCH_TEST_BINARY"
+"$CLOSE_MATCH_TEST_BINARY"
+rm -f "$CLOSE_MATCH_TEST_BINARY"
+
 # ============================================================
 # 截图模块回归门禁（F3，原轻截图 SelfTest 并入）：
 # 82 个像素级/坐标语义用例（外接屏基准、渲染方向、橡皮擦时序、序号回收等
