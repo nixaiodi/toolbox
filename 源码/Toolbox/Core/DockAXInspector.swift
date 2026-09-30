@@ -1347,6 +1347,27 @@ class DockAXInspector {
       }
     }
 
+    // MDI-2c 显示亲和（多屏身份判别，2026-09-30 用户复测：外接屏 Safari 红点
+    // 概率性消失）：MC 按屏分网格，缩略图槽位落在哪块屏，就只在那块屏的窗口里
+    // 匹配。同应用跨屏双胞胎（本机实证：主屏桌面 2 与外接屏各有一个
+    // 「Safari浏览器」，同一槽位身份在 wid=145/1032 间摆动）靠 ownerName+宽高比
+    // 破平是掷骰子：错绑到另一屏同名窗后，身份仲裁/宽高比硬门槛会把真条目当
+    // 冒领杀掉 → 该窗红点概率性消失。槽位与窗口同处一屏是结构性事实；判不出
+    //（槽位不在任何屏内 / 该屏无候选）→ 回退全量候选（旧行为）。
+    let matchScreens = multiScreenContext.frames
+    let thumbCenter = CGPoint(x: thumbnail.axFrame.midX, y: thumbnail.axFrame.midY)
+    let thumbOnScreens = matchScreens.filter { $0.contains(thumbCenter) }
+    if !thumbOnScreens.isEmpty {
+      let sameDisplay = candidates.filter { c in
+        let cc = CGPoint(x: c.bounds.midX, y: c.bounds.midY)
+        return thumbOnScreens.contains { $0.contains(cc) }
+      }
+      if !sameDisplay.isEmpty {
+        Logger.debug("MATCH: display affinity → \(sameDisplay.count)/\(candidates.count) candidates on same screen", module: "DockAX")
+        candidates = sameDisplay
+      }
+    }
+
     // === 匹配策略（按优先级递减）===
 
     // 当 titleSource == .resolvedFromOwner 时，标题来自 ownerName，不可靠
@@ -1531,6 +1552,9 @@ class DockAXInspector {
       cgWindows.append((name: name, windowName: wName, bounds: bounds))
     }
 
+    // MDI-2c 显示亲和：空标题回填只在同屏窗口里挑——跨屏同名/同宽高比窗口
+    //（双 Safari）会把幽灵洗白成另一屏窗口的名字，是伪造身份的上游通道。
+    let bgScreens = multiScreenContext.frames
     for i in thumbnails.indices {
       if thumbnails[i].title.isEmpty {
         let axFrame = thumbnails[i].axFrame
@@ -1538,8 +1562,18 @@ class DockAXInspector {
 
         // 使用宽高比匹配而非位置重叠匹配
         // MC 中缩略图按网格排列，位置与实际窗口完全不同
+        var pool = cgWindows
+        let tCenter = CGPoint(x: axFrame.midX, y: axFrame.midY)
+        let tScreens = bgScreens.filter { $0.contains(tCenter) }
+        if !tScreens.isEmpty {
+          let sameDisplay = cgWindows.filter { w in
+            let cc = CGPoint(x: w.bounds.midX, y: w.bounds.midY)
+            return tScreens.contains { $0.contains(cc) }
+          }
+          if !sameDisplay.isEmpty { pool = sameDisplay }
+        }
         var bestMatch: (name: String, windowName: String?, diff: CGFloat)?
-        for cgWin in cgWindows {
+        for cgWin in pool {
           let winAspect = cgWin.bounds.width / max(cgWin.bounds.height, 1)
           let aspectDiff = abs(thumbAspect - winAspect)
           if aspectDiff < 0.25 {
