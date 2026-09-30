@@ -32,6 +32,16 @@ class DockAXInspector {
       case resolvedFromOwner // resolveEmptyTitles 从 ownerName 解析的
     }
 
+    /// MDI-2 身份仲裁（2026-09-30）：标题是否被 resolveEmptyTitles 宽高比回填过。
+    /// 回填标题是幽灵节点伪造身份的主要来源（同槽 'ixn - 搜索'→'Google Chrome' 实证）。
+    var titleBackfilled: Bool = false
+
+    /// MDI-2：入库时 C2 查到的空间成员（nil = 未查/判不出）。指纹按空间裁剪用。
+    var spaceIDs: Set<Int64>? = nil
+
+    /// MDI-2：本次 wid 解析的置信度（0=未解析 1=低 2=高）。见 matchConfidence。
+    var matchConfidence: Int = 0
+
     var displayTitle: String {
       resolvedTitle ?? title
     }
@@ -327,6 +337,19 @@ class DockAXInspector {
   /// 23.4s / 最长 42.7s，远长于 3.5s 闸窗），「重开 MC 无闸会话」那段只有 W1
   /// 能兜——入口布防万一 SLS 不可用（可弃炮弹），它就是最后一道防线。
   private let widFilterAlwaysOn = true
+  // MARK: - MDI-2 C2：逐窗空间归属闸（2026-09-30）
+  /// C2 一键降级开关：true = 启用逐窗空间归属判定（与 widFilterAlwaysOn 同款
+  /// 降级先例）。真机若出现「当前桌面窗口被误剔/无红点」，置 false 即整体回退
+  /// 到 DOT-3 现状（W1 + 指纹闸），别让这个决定散落在代码里。
+  private let c2SpaceGateEnabled = true
+  /// MDI-2 身份仲裁一键降级开关：true = 启用「高置信认领优先 + 低置信严格宽高比」。
+  /// 真机若出现当前桌面窗口被误剔（低置信被冤杀），置 false 回退到仅 W1+C2 现状。
+  private let identityArbitrationEnabled = true
+  /// 各屏当前桌面空间集（MissionControlDetector 在事件点推送；MDI-2 C3）。
+  private var currentDesktopSpaces: Set<Int64> = []
+  /// 空间信号后清单未刷新成功 → 闸判陈旧：只放行不剔除。
+  ///（防「切桌面后拿旧当前集去剔新桌面窗」的误杀——C2 宁可漏不可错杀。）
+  private var spaceGateStale = false
   private var spaceGateActive = false
   private var spaceGateUntil: TimeInterval = 0
   private let spaceGateWindow: TimeInterval = 3.5
@@ -359,7 +382,12 @@ class DockAXInspector {
   /// MC 激活期切桌面：冻结剔除指纹（与活动缓存解耦）→ 清缓存挂起（hover 立即 nil）
   /// → 起盲窗 → 起有界探测（0.5s 间隔，闸满足或到期即停）。
   func beginSpaceRebuild() {
-    let fp = frozenEntryFingerprint()
+    // MDI-2（2026-09-30 复测：外接屏红点全灭根因）：指纹按空间裁剪——只冻结
+    // 「不属于切换后当前桌面集」的条目。活水混有各桌面内容（外接屏窗口出现在
+    // 每个视图的批次里且每次入库），不过滤就把它们冻进指纹 → 切桌面后被当
+    // 「上个桌面旧节点」持续剔除（filter 跨会话保留 + 90s backstop）→ 外接屏
+    // 红点长期全灭。裁剪后指纹可为空 = 无旧内容可剔，闸靠 W1+C2。
+    let fp = scopedFingerprintForCurrentDesktop(frozenEntryFingerprint())
     recordPreEntryFingerprint(fp)   // 下次进入 MC 的入口指纹 = 正要离开的这个桌面
     armWithFingerprint(fp, reason: "Space gate armed (fingerprint \(fp.count) entries, window \(spaceGateWindow)s)")
   }
@@ -371,7 +399,8 @@ class DockAXInspector {
   /// - Returns: 是否实际布防；指纹全空机遇智不布（只打日志），保持基线行为。
   @discardableResult
   func armEntrySpaceFilter(spaceFrom: Int64, spaceTo: Int64) -> Bool {
-    let fp = entryArmFingerprint()
+    // MDI-2：入口布防指纹同样按当前桌面集裁剪（理由同 beginSpaceRebuild）
+    let fp = scopedFingerprintForCurrentDesktop(entryArmFingerprint())
     guard !fp.isEmpty else {
       Logger.info("Entry filter skipped — empty fingerprint (space \(spaceFrom)→\(spaceTo))", module: "DockAX")
       return false
@@ -430,6 +459,111 @@ class DockAXInspector {
     defer { lock.unlock() }
     if !preEntryFingerprint.isEmpty { return preEntryFingerprint }
     return lastAdmittedEntries.isEmpty ? cachedThumbnails : lastAdmittedEntries
+  }
+
+  /// MDI-2（2026-09-30）：指纹按当前桌面集裁剪。判不出（C2 关/闸陈旧/无当前集）
+  /// 或条目无空间信息时保持旧行为（全量冻结，宁滥勿漏——漏剔由 W1/C2 兜）。
+  private func scopedFingerprintForCurrentDesktop(_ entries: [MCThumbnail]) -> [MCThumbnail] {
+    guard c2SpaceGateEnabled else { return entries }
+    lock.lock()
+    let cur = currentDesktopSpaces
+    let stale = spaceGateStale
+    lock.unlock()
+    guard !stale, !cur.isEmpty else { return entries }
+    let scoped = entries.filter { e in
+      guard let sp = e.spaceIDs, !sp.isEmpty else { return true }
+      return sp.isDisjoint(with: cur)
+    }
+    if scoped.count != entries.count {
+      Logger.info("Space gate(identity): fingerprint scoped \(entries.count)→\(scoped.count)（剔除 \(entries.count - scoped.count) 条仍属当前桌面的条目——外接屏等常驻窗口不再被误当旧节点）", module: "DockAX")
+    }
+    return scoped
+  }
+
+  // MARK: - MDI-2 C2 接口（MissionControlDetector 在事件点推送）
+
+  /// 切空间信号到达：当前集判陈旧（切了桌面，旧当前集不可信）。刷新成功经
+  /// updateCurrentDesktopSpaces 恢复；失败则保持陈旧（只放不剔）。
+  func noteSpaceTransition() {
+    lock.lock()
+    spaceGateStale = true
+    lock.unlock()
+  }
+
+  /// 事件点刷新后的当前桌面空间集（多屏并集）。写入即解除陈旧。
+  func updateCurrentDesktopSpaces(_ spaces: Set<Int64>) {
+    lock.lock()
+    currentDesktopSpaces = spaces
+    spaceGateStale = false
+    lock.unlock()
+    Logger.info("Space gate: current desktop spaces → [\(spaces.sorted().map(String.init).joined(separator: ","))]", module: "DockAX")
+  }
+
+  /// MDI-2 身份仲裁：wid 解析的命中策略。
+  enum MatchStrategy {
+    case fast    // AX 快路径（_AXUIElementGetWindow 直取节点 wid）
+    case name    // 原始标题的 windowName/ownerName 精确或包含命中
+    case aspect  // 纯宽高比兜底（身份最不可靠——幽灵伪造的主要通道）
+  }
+
+  /// MDI-2 身份置信度：2=高（快路径且非回填标题 / 原始标题名称命中）；
+  /// 1=低（宽高比兜底、回填标题参与的匹配、回填节点的快路径）。
+  /// 低置信条目在同 wid 有高置信认领者时一律剔除；独占时须过严格宽高比。
+  private func matchConfidence(thumbnail: MCThumbnail, strategy: MatchStrategy) -> Int {
+    switch strategy {
+    case .fast:
+      return thumbnail.titleBackfilled ? 1 : 2
+    case .name:
+      return (thumbnail.titleSource == .original && !thumbnail.titleBackfilled) ? 2 : 1
+    case .aspect:
+      return 1
+    }
+  }
+
+  /// 悬停/动作侧共用：缓存里是否存在同一 wid 的更高置信认领者（= 本条目是幽灵
+  /// 伪造身份）。低置信命中才扫描（高置信零额外开销）。
+  private func hasHigherConfidenceClaimant(thumbnail: MCThumbnail, wid: CGWindowID, myConfidence: Int) -> Bool {
+    guard identityArbitrationEnabled, myConfidence < 2 else { return false }
+    lock.lock()
+    let cache = cachedThumbnails
+    lock.unlock()
+    for other in cache {
+      guard !CFEqual(other.axElement, thumbnail.axElement) else { continue }
+      if let om = matchThumbnailToCGWindow(thumbnail: other), om.windowID == wid,
+         matchConfidence(thumbnail: other, strategy: om.strategy) > myConfidence {
+        return true
+      }
+    }
+    return false
+  }
+
+  /// C2 判定（MDI-2 主判据）：wid 所属空间 ∩ 当前桌面集。
+  /// .unknown = 判不出（开关关/API 失败/无记录/闸陈旧/无当前集）→ 调用方放行
+  ///（目标2 宁滥勿缺；C2 只做「确定不属于任何当前桌面」的正向剔除）。
+  enum SpaceVerdict { case keep, drop, unknown }
+  func spaceVerdict(forWid wid: CGWindowID) -> SpaceVerdict {
+    guard c2SpaceGateEnabled, wid != 0 else { return .unknown }
+    lock.lock()
+    let cur = currentDesktopSpaces
+    let stale = spaceGateStale
+    lock.unlock()
+    guard !stale, !cur.isEmpty else { return .unknown }
+    guard let spaces = MCWindowSignal.shared.spacesForWindow(cid: CGS_CONNECTION, wid: wid) else { return .unknown }
+    guard !spaces.isEmpty else { return .unknown }
+    return spaces.isDisjoint(with: cur) ? .drop : .keep
+  }
+
+  /// 悬停/动作侧的归属校验：解析 wid 后过 C2 + 身份仲裁。判不出 = true（放行）。
+  func isThumbnailOnCurrentDesktop(_ thumbnail: MCThumbnail) -> Bool {
+    guard let match = matchThumbnailToCGWindow(thumbnail: thumbnail), match.windowID != 0 else { return true }
+    if spaceVerdict(forWid: match.windowID) == .drop { return false }
+    // MDI-2 身份仲裁（悬停/动作侧）：低置信认领且缓存里同一 wid 有更高置信认领者
+    // → 本条目是幽灵伪造身份 → 不出点、不执行动作（否则 ⌘W 会关错窗）。
+    let conf = matchConfidence(thumbnail: thumbnail, strategy: match.strategy)
+    if hasHigherConfidenceClaimant(thumbnail: thumbnail, wid: match.windowID, myConfidence: conf) {
+      return false
+    }
+    return true
   }
 
   /// 闸是否在位（探测循环自检）。
@@ -533,7 +667,18 @@ class DockAXInspector {
     // macOS 27 的 MC 期对所有节点一律失败，含当前空间真窗）。与入库 W1 同款
     // 调用、同款判据；白洗节点在入库侧已被 dedup 拦掉，这里是悬停瞬态兜底。
     if widFilterAlwaysOn || filterActive {
-      if resolvedWindowID(thumbnail) == nil { return true }
+      if let wid = resolvedWindowID(thumbnail) {
+        // MDI-2 C2：确定不属于当前桌面 → 吞键（⌘W/⌘Q/关窗点击同此判据）
+        if spaceVerdict(forWid: wid) == .drop { return true }
+        // MDI-2 身份仲裁：低置信冒领（幽灵伪造 wid）→ 吞键，否则 ⌘W 会关错窗
+        if let m = matchThumbnailToCGWindow(thumbnail: thumbnail),
+           hasHigherConfidenceClaimant(thumbnail: thumbnail, wid: m.windowID,
+                                       myConfidence: matchConfidence(thumbnail: thumbnail, strategy: m.strategy)) {
+          return true
+        }
+      } else {
+        return true
+      }
     }
     return false
   }
@@ -573,15 +718,41 @@ class DockAXInspector {
     // CGWindowHelpers 的缓存窗口列表）。被剔条目**不写任何黑名单**——下次播种重判。
     var rawResolvable = results
     if widFilterAlwaysOn || spaceFilterActive, !results.isEmpty {
-      struct ResolvedEntry { let thumb: MCThumbnail; let wid: CGWindowID; let winBounds: CGRect }
+      struct ResolvedEntry { let thumb: MCThumbnail; let wid: CGWindowID; let winBounds: CGRect; let confidence: Int }
       var resolvedEntries: [ResolvedEntry] = []
       var droppedUnresolvable = 0
+      var droppedBySpace = 0
+      var spaceDropTitles: [String] = []
+      // MDI-2：当前集快照取一次（每窗 spacesForWindow IPC 在锁外做，真机 ~50µs/窗）
+      lock.lock()
+      let curForBatch = currentDesktopSpaces
+      let staleForBatch = spaceGateStale
+      lock.unlock()
       for t in results {
-        if let m = matchThumbnailToCGWindow(thumbnail: t), m.windowID != 0 {
-          resolvedEntries.append(ResolvedEntry(thumb: t, wid: m.windowID, winBounds: m.bounds))
-        } else {
+        guard let m = matchThumbnailToCGWindow(thumbnail: t), m.windowID != 0 else {
           droppedUnresolvable += 1
+          continue
         }
+        let conf = matchConfidence(thumbnail: t, strategy: m.strategy)
+        var stamped = t
+        stamped.matchConfidence = conf
+        // MDI-2 C2：逐窗空间归属（查询与判定合一，空间成员回写条目供指纹裁剪）。
+        // 判不出（API 失败/无记录/闸陈旧/无当前集）→ 放行（目标2 宁滥勿缺）。
+        var entrySpaces: Set<Int64>? = nil
+        if c2SpaceGateEnabled, !staleForBatch, !curForBatch.isEmpty {
+          if let sp = MCWindowSignal.shared.spacesForWindow(cid: CGS_CONNECTION, wid: m.windowID) {
+            entrySpaces = sp
+            if !sp.isEmpty, sp.isDisjoint(with: curForBatch) {
+              droppedBySpace += 1
+              if spaceDropTitles.count < 8 {
+                spaceDropTitles.append(t.displayTitle.isEmpty ? "<空标题>" : t.displayTitle)
+              }
+              continue
+            }
+          }
+        }
+        stamped.spaceIDs = entrySpaces
+        resolvedEntries.append(ResolvedEntry(thumb: stamped, wid: m.windowID, winBounds: m.bounds, confidence: conf))
       }
       // 第二层：同 wid 分组去重（F15）。槽位宽高比 vs 该 wid 对应窗口真实 bounds
       // 宽高比，相对差 <5% 算一致。组内全不一致 → 全留（宽高比地基存疑时退化为
@@ -590,7 +761,51 @@ class DockAXInspector {
       for (i, e) in resolvedEntries.enumerated() {
         byWid[e.wid, default: []].append(i)
       }
-      var keep = Set(resolvedEntries.indices)
+      // MDI-2 身份仲裁（2026-09-30 用户复测根因）：幽灵节点被回填标题/宽高比兜底
+      // 伪造出当前桌面窗口的 wid → C2/W1 全被绕过 → 幽灵入库出点（桌面 2 看到
+      // 桌面 3 日历的红点）。
+      // ① 同 wid 组有高置信认领者（快路径/原始标题名称命中）→ 低置信认领者全剔；
+      // ② 低置信条目（含独占组）必须槽位宽高比与该窗口真实 bounds 相对差 <5%，
+      //    否则剔除——不再「全不一致就全留」（那是幽灵的逃生门）。真无标题窗的
+      //    槽位宽高比天然与其窗口一致（MC 缩略图保宽高比），不会被冤杀。
+      var keep = Set<Int>()
+      var droppedForged = 0
+      var forgedTitles: [String] = []
+      if identityArbitrationEnabled {
+        for (_, idxs) in byWid {
+          let maxConf = idxs.map { resolvedEntries[$0].confidence }.max() ?? 0
+          if maxConf >= 2 {
+            for i in idxs {
+              if resolvedEntries[i].confidence < 2 {
+                droppedForged += 1
+                if forgedTitles.count < 8 { forgedTitles.append(resolvedEntries[i].thumb.displayTitle) }
+              } else {
+                keep.insert(i)
+              }
+            }
+          } else {
+            for i in idxs {
+              let e = resolvedEntries[i]
+              let slotAspect = e.thumb.axFrame.width / max(e.thumb.axFrame.height, 1)
+              let winAspect = e.winBounds.width / max(e.winBounds.height, 1)
+              let diff = abs(slotAspect - winAspect) / max(slotAspect, winAspect)
+              if diff < dedupAspectTolerance {
+                keep.insert(i)
+              } else {
+                droppedForged += 1
+                if forgedTitles.count < 8 {
+                  forgedTitles.append("\(e.thumb.displayTitle)(槽位宽高比差 \(String(format: "%.1f%%", diff * 100)))")
+                }
+              }
+            }
+          }
+        }
+        if droppedForged > 0 {
+          Logger.info("Space gate(identity): dropped \(droppedForged)/\(results.count) forged-claim entries (低置信冒领/宽高比不符): \(forgedTitles.joined(separator: " | "))", module: "DockAX")
+        }
+      } else {
+        keep = Set(resolvedEntries.indices)
+      }
       var droppedDup = 0
       for (wid, idxs) in byWid where idxs.count > 1 {
         var consistent: [Int] = []
@@ -618,12 +833,40 @@ class DockAXInspector {
       if droppedUnresolvable > 0 {
         Logger.info("Space filter: dropped \(droppedUnresolvable) unresolvable (wid=0) entries of \(results.count) (always=\(widFilterAlwaysOn))", module: "DockAX")
       }
+      if droppedBySpace > 0 {
+        Logger.info("Space gate(C2): dropped \(droppedBySpace)/\(results.count) entries not on current desktop(s) cur=[\(curForBatch.sorted().map(String.init).joined(separator: ","))]: \(spaceDropTitles.joined(separator: " | "))", module: "DockAX")
+      }
       if droppedDup > 0 {
         Logger.info("Space filter: dedup dropped \(droppedDup) same-wid entries of \(results.count) (always=\(widFilterAlwaysOn))", module: "DockAX")
       }
     }
+    // MDI-2 C2 缓存清洗：确定不属于当前桌面的缓存条目直接出局（正向判据，安全；
+    // 与布防期指纹清洗并联，未布防会话也生效——幽灵节点滞留缓存会让 hover 命中
+    // 幽灵槽位画出上个桌面的红点，正是 2026-09-30 用户报修现象）。IPC 在锁外做。
+    var spaceDropElements: [AXUIElement] = []
+    lock.lock()
+    let cacheForSpaceScan = cachedThumbnails
+    let gateStaleNow = spaceGateStale
+    let curSpacesNow = currentDesktopSpaces
+    lock.unlock()
+    if c2SpaceGateEnabled, !gateStaleNow, !curSpacesNow.isEmpty, !cacheForSpaceScan.isEmpty {
+      for t in cacheForSpaceScan {
+        if let m = matchThumbnailToCGWindow(thumbnail: t), m.windowID != 0,
+           spaceVerdict(forWid: m.windowID) == .drop {
+          spaceDropElements.append(t.axElement)
+        }
+      }
+    }
     lock.lock()
     defer { lock.unlock() }
+    if !spaceDropElements.isEmpty {
+      let beforeSpacePrune = cachedThumbnails.count
+      cachedThumbnails.removeAll { t in spaceDropElements.contains { CFEqual($0, t.axElement) } }
+      let spacePruned = beforeSpacePrune - cachedThumbnails.count
+      if spacePruned > 0 {
+        Logger.info("Space gate(C2): pruned \(spacePruned) stale cache entries not on current desktop(s)", module: "DockAX")
+      }
+    }
     // v7.3 backstop：跨会话携带的闸到期即解散（只留常开 W1；正常由下面两条释放
     // 路径提前解散，走不到这里）
     if spaceFilterActive && Date().timeIntervalSince1970 >= armFilterUntil {
@@ -1039,7 +1282,7 @@ class DockAXInspector {
     return best
   }
 
-  func matchThumbnailToCGWindow(thumbnail: MCThumbnail) -> (pid: pid_t, windowID: CGWindowID, ownerName: String, windowName: String?, bounds: CGRect)? {
+  func matchThumbnailToCGWindow(thumbnail: MCThumbnail) -> (pid: pid_t, windowID: CGWindowID, ownerName: String, windowName: String?, bounds: CGRect, strategy: MatchStrategy)? {
     guard let windowList = CGWindowHelpers.getCachedWindowList() else {
       return nil
     }
@@ -1060,11 +1303,11 @@ class DockAXInspector {
         let bounds = CGWindowHelpers.parseBounds(from: w) ?? thumbnail.axFrame
         let wName = CGWindowHelpers.parseWindowName(from: w)
         Logger.debug("MATCH: AX 快路径 wid=\(axWID) -> \(ownerName)", module: "DockAX")
-        return (pid: pid, windowID: windowID, ownerName: ownerName, windowName: wName, bounds: bounds)
+        return (pid: pid, windowID: windowID, ownerName: ownerName, windowName: wName, bounds: bounds, strategy: .fast)
       }
       // 窗口列表暂缺该 wid（动画中）：用快照 pid 构造最小可用匹配（快捷键可用）
       if let pid = thumbnail.pid, pid != 0 {
-        return (pid: pid, windowID: axWID, ownerName: thumbnail.displayTitle, windowName: thumbnail.title, bounds: thumbnail.axFrame)
+        return (pid: pid, windowID: axWID, ownerName: thumbnail.displayTitle, windowName: thumbnail.title, bounds: thumbnail.axFrame, strategy: .fast)
       }
     }
 
@@ -1104,6 +1347,27 @@ class DockAXInspector {
       }
     }
 
+    // MDI-2c 显示亲和（多屏身份判别，2026-09-30 用户复测：外接屏 Safari 红点
+    // 概率性消失）：MC 按屏分网格，缩略图槽位落在哪块屏，就只在那块屏的窗口里
+    // 匹配。同应用跨屏双胞胎（本机实证：主屏桌面 2 与外接屏各有一个
+    // 「Safari浏览器」，同一槽位身份在 wid=145/1032 间摆动）靠 ownerName+宽高比
+    // 破平是掷骰子：错绑到另一屏同名窗后，身份仲裁/宽高比硬门槛会把真条目当
+    // 冒领杀掉 → 该窗红点概率性消失。槽位与窗口同处一屏是结构性事实；判不出
+    //（槽位不在任何屏内 / 该屏无候选）→ 回退全量候选（旧行为）。
+    let matchScreens = multiScreenContext.frames
+    let thumbCenter = CGPoint(x: thumbnail.axFrame.midX, y: thumbnail.axFrame.midY)
+    let thumbOnScreens = matchScreens.filter { $0.contains(thumbCenter) }
+    if !thumbOnScreens.isEmpty {
+      let sameDisplay = candidates.filter { c in
+        let cc = CGPoint(x: c.bounds.midX, y: c.bounds.midY)
+        return thumbOnScreens.contains { $0.contains(cc) }
+      }
+      if !sameDisplay.isEmpty {
+        Logger.debug("MATCH: display affinity → \(sameDisplay.count)/\(candidates.count) candidates on same screen", module: "DockAX")
+        candidates = sameDisplay
+      }
+    }
+
     // === 匹配策略（按优先级递减）===
 
     // 当 titleSource == .resolvedFromOwner 时，标题来自 ownerName，不可靠
@@ -1121,11 +1385,11 @@ class DockAXInspector {
         if wNameExact.count == 1 {
           let m = wNameExact[0]
           Logger.debug("MATCH: windowName exact -> \(m.ownerName)/\(m.windowName ?? "") wid=\(m.windowID)", module: "DockAX")
-          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds, strategy: .name)
         }
         if wNameExact.count > 1, let m = bestAspectMatch(from: wNameExact) {
           Logger.debug("MATCH: windowName exact+aspect -> \(m.ownerName)/\(m.windowName ?? "") wid=\(m.windowID)", module: "DockAX")
-          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds, strategy: .name)
         }
       } else {
         Logger.debug("MATCH: skipping windowName strategies (titleSource=resolvedFromOwner)", module: "DockAX")
@@ -1136,7 +1400,7 @@ class DockAXInspector {
       if ownerExact.count == 1 {
         let m = ownerExact[0]
         Logger.debug("MATCH: ownerName exact -> \(m.ownerName) wid=\(m.windowID)", module: "DockAX")
-        return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+        return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds, strategy: .name)
       }
       if ownerExact.count > 1 {
         // 多个同应用窗口：先按宽高比过滤，再用最优匹配
@@ -1144,16 +1408,16 @@ class DockAXInspector {
         if filtered.count == 1 {
           let m = filtered[0]
           Logger.debug("MATCH: ownerName exact+aspect -> \(m.ownerName)/\(m.windowName ?? "nil") wid=\(m.windowID)", module: "DockAX")
-          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds, strategy: .name)
         }
         if filtered.count > 1, let m = bestAspectMatch(from: filtered) {
           Logger.debug("MATCH: ownerName exact+bestAspect -> \(m.ownerName)/\(m.windowName ?? "nil") wid=\(m.windowID)", module: "DockAX")
-          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds, strategy: .name)
         }
         // 无宽高比相似候选 → 从全部 ownerExact 中选最优宽高比
         if let m = bestAspectMatch(from: ownerExact) {
           Logger.debug("MATCH: ownerName exact (no aspect filter) -> \(m.ownerName)/\(m.windowName ?? "nil") wid=\(m.windowID)", module: "DockAX")
-          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds, strategy: .name)
         }
         Logger.debug("MATCH: ownerName exact but no match found, skipping", module: "DockAX")
       }
@@ -1167,11 +1431,11 @@ class DockAXInspector {
         if wNameContains.count == 1 {
           let m = wNameContains[0]
           Logger.debug("MATCH: windowName contains -> \(m.ownerName)/\(m.windowName ?? "") wid=\(m.windowID)", module: "DockAX")
-          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds, strategy: .name)
         }
         if wNameContains.count > 1, let m = bestAspectMatch(from: wNameContains) {
           Logger.debug("MATCH: windowName contains+aspect -> \(m.ownerName)/\(m.windowName ?? "") wid=\(m.windowID)", module: "DockAX")
-          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds, strategy: .name)
         }
       }
 
@@ -1184,18 +1448,18 @@ class DockAXInspector {
       if ownerContains.count == 1 {
         let m = ownerContains[0]
         Logger.debug("MATCH: ownerContains -> \(m.ownerName) wid=\(m.windowID)", module: "DockAX")
-        return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+        return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds, strategy: .name)
       }
       if ownerContains.count > 1 {
         let filtered = ownerContains.filter(hasSimilarAspectRatio)
         if filtered.count == 1 {
           let m = filtered[0]
           Logger.debug("MATCH: ownerContains+aspect -> \(m.ownerName) wid=\(m.windowID)", module: "DockAX")
-          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds, strategy: .name)
         }
         if filtered.count > 1, let m = bestAspectMatch(from: filtered) {
           Logger.debug("MATCH: ownerContains+bestAspect -> \(m.ownerName) wid=\(m.windowID)", module: "DockAX")
-          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+          return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds, strategy: .name)
         }
       }
     }
@@ -1206,7 +1470,7 @@ class DockAXInspector {
     if allWithAspect.count == 1 {
       let m = allWithAspect[0]
       Logger.debug("MATCH: aspect fallback -> \(m.ownerName)/\(m.windowName ?? "nil") wid=\(m.windowID)", module: "DockAX")
-      return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds)
+      return (pid: m.pid, windowID: m.windowID, ownerName: m.ownerName, windowName: m.windowName, bounds: m.bounds, strategy: .aspect)
     }
 
     Logger.debug("MATCH: no match for '\(title)'", module: "DockAX")
@@ -1288,6 +1552,9 @@ class DockAXInspector {
       cgWindows.append((name: name, windowName: wName, bounds: bounds))
     }
 
+    // MDI-2c 显示亲和：空标题回填只在同屏窗口里挑——跨屏同名/同宽高比窗口
+    //（双 Safari）会把幽灵洗白成另一屏窗口的名字，是伪造身份的上游通道。
+    let bgScreens = multiScreenContext.frames
     for i in thumbnails.indices {
       if thumbnails[i].title.isEmpty {
         let axFrame = thumbnails[i].axFrame
@@ -1295,8 +1562,18 @@ class DockAXInspector {
 
         // 使用宽高比匹配而非位置重叠匹配
         // MC 中缩略图按网格排列，位置与实际窗口完全不同
+        var pool = cgWindows
+        let tCenter = CGPoint(x: axFrame.midX, y: axFrame.midY)
+        let tScreens = bgScreens.filter { $0.contains(tCenter) }
+        if !tScreens.isEmpty {
+          let sameDisplay = cgWindows.filter { w in
+            let cc = CGPoint(x: w.bounds.midX, y: w.bounds.midY)
+            return tScreens.contains { $0.contains(cc) }
+          }
+          if !sameDisplay.isEmpty { pool = sameDisplay }
+        }
         var bestMatch: (name: String, windowName: String?, diff: CGFloat)?
-        for cgWin in cgWindows {
+        for cgWin in pool {
           let winAspect = cgWin.bounds.width / max(cgWin.bounds.height, 1)
           let aspectDiff = abs(thumbAspect - winAspect)
           if aspectDiff < 0.25 {
@@ -1318,7 +1595,7 @@ class DockAXInspector {
             resolvedName = match.name
             source = .resolvedFromOwner  // 从 ownerName 来的，不可靠
           }
-          thumbnails[i] = MCThumbnail(axElement: thumbnails[i].axElement, axFrame: axFrame, title: resolvedName, resolvedTitle: resolvedName, pid: nil, windowID: nil, titleSource: source)
+          thumbnails[i] = MCThumbnail(axElement: thumbnails[i].axElement, axFrame: axFrame, title: resolvedName, resolvedTitle: resolvedName, pid: nil, windowID: nil, titleSource: source, titleBackfilled: true)
           Logger.debug("RESOLVED: title='\(resolvedName)' (owner='\(match.name)', wName='\(match.windowName ?? "nil")', source=\(source)) aspectDiff=\(String(format: "%.2f", match.diff))", module: "DockAX")
         }
       }

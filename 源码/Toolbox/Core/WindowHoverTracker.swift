@@ -72,6 +72,11 @@ class WindowHoverTracker: NSObject, ObservableObject {
       clearHoverThumbnail()
       return nil
     }
+    // MDI-2 C2：与 pollUpdate 同一道归属闸（显示与快捷键同一次识别，不得分叉）
+    guard dockInspector.isThumbnailOnCurrentDesktop(hit.thumbnail) else {
+      clearHoverThumbnail()
+      return nil
+    }
     let hoverWindow = makeHoverWindow(thumbnail: hit.thumbnail, displayFrame: hit.displayFrame)
     lock.lock()
     currentHoverWindow = hoverWindow
@@ -209,9 +214,28 @@ class WindowHoverTracker: NSObject, ObservableObject {
       clearHoverThumbnail()
       return
     }
+    // MDI-2 C2：命中条目必须属于当前桌面——跨桌面幽灵节点悬停不出点
+    //（用户 2026-09-30 报修：桌面 2 还能看到桌面 1 的小红点）。判不出放行。
+    guard dockInspector.isThumbnailOnCurrentDesktop(hit.thumbnail) else {
+      throttledSpaceRejectLog(title: hit.thumbnail.displayTitle)
+      setCurrentHoverWindowIfChanged(nil)
+      clearHoverThumbnail()
+      return
+    }
     Logger.debug("POLL: mouse=\(mouseLocation) -> \(hit.thumbnail.displayTitle) frame=\(hit.displayFrame)", module: "HoverTrack")
     stashHoverThumbnail(hit.thumbnail)
     setCurrentHoverWindowIfChanged(makeHoverWindow(thumbnail: hit.thumbnail, displayFrame: hit.displayFrame))
+  }
+
+  /// MDI-2：悬停被空间闸拒绝的日志节流（hover 30ms 一拍，逐拍打 INFO 会刷屏）
+  private var lastSpaceRejectLogAt: CFAbsoluteTime = 0
+  private var lastSpaceRejectTitle: String = ""
+  private func throttledSpaceRejectLog(title: String) {
+    let now = CFAbsoluteTimeGetCurrent()
+    guard now - lastSpaceRejectLogAt >= 1.0 || title != lastSpaceRejectTitle else { return }
+    lastSpaceRejectLogAt = now
+    lastSpaceRejectTitle = title
+    Logger.info("Hover rejected by space gate (not on current desktop): '\(title)'", module: "HoverTrack")
   }
 
   private func stashHoverThumbnail(_ thumbnail: DockAXInspector.MCThumbnail) {
