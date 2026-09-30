@@ -327,6 +327,16 @@ class DockAXInspector {
   /// 23.4s / 最长 42.7s，远长于 3.5s 闸窗），「重开 MC 无闸会话」那段只有 W1
   /// 能兜——入口布防万一 SLS 不可用（可弃炮弹），它就是最后一道防线。
   private let widFilterAlwaysOn = true
+  // MARK: - MDI-2 C2：逐窗空间归属闸（2026-09-30）
+  /// C2 一键降级开关：true = 启用逐窗空间归属判定（与 widFilterAlwaysOn 同款
+  /// 降级先例）。真机若出现「当前桌面窗口被误剔/无红点」，置 false 即整体回退
+  /// 到 DOT-3 现状（W1 + 指纹闸），别让这个决定散落在代码里。
+  private let c2SpaceGateEnabled = true
+  /// 各屏当前桌面空间集（MissionControlDetector 在事件点推送；MDI-2 C3）。
+  private var currentDesktopSpaces: Set<Int64> = []
+  /// 空间信号后清单未刷新成功 → 闸判陈旧：只放行不剔除。
+  ///（防「切桌面后拿旧当前集去剔新桌面窗」的误杀——C2 宁可漏不可错杀。）
+  private var spaceGateStale = false
   private var spaceGateActive = false
   private var spaceGateUntil: TimeInterval = 0
   private let spaceGateWindow: TimeInterval = 3.5
@@ -432,6 +442,47 @@ class DockAXInspector {
     return lastAdmittedEntries.isEmpty ? cachedThumbnails : lastAdmittedEntries
   }
 
+  // MARK: - MDI-2 C2 接口（MissionControlDetector 在事件点推送）
+
+  /// 切空间信号到达：当前集判陈旧（切了桌面，旧当前集不可信）。刷新成功经
+  /// updateCurrentDesktopSpaces 恢复；失败则保持陈旧（只放不剔）。
+  func noteSpaceTransition() {
+    lock.lock()
+    spaceGateStale = true
+    lock.unlock()
+  }
+
+  /// 事件点刷新后的当前桌面空间集（多屏并集）。写入即解除陈旧。
+  func updateCurrentDesktopSpaces(_ spaces: Set<Int64>) {
+    lock.lock()
+    currentDesktopSpaces = spaces
+    spaceGateStale = false
+    lock.unlock()
+    Logger.info("Space gate: current desktop spaces → [\(spaces.sorted().map(String.init).joined(separator: ","))]", module: "DockAX")
+  }
+
+  /// C2 判定（MDI-2 主判据）：wid 所属空间 ∩ 当前桌面集。
+  /// .unknown = 判不出（开关关/API 失败/无记录/闸陈旧/无当前集）→ 调用方放行
+  ///（目标2 宁滥勿缺；C2 只做「确定不属于任何当前桌面」的正向剔除）。
+  enum SpaceVerdict { case keep, drop, unknown }
+  func spaceVerdict(forWid wid: CGWindowID) -> SpaceVerdict {
+    guard c2SpaceGateEnabled, wid != 0 else { return .unknown }
+    lock.lock()
+    let cur = currentDesktopSpaces
+    let stale = spaceGateStale
+    lock.unlock()
+    guard !stale, !cur.isEmpty else { return .unknown }
+    guard let spaces = MCWindowSignal.shared.spacesForWindow(cid: CGS_CONNECTION, wid: wid) else { return .unknown }
+    guard !spaces.isEmpty else { return .unknown }
+    return spaces.isDisjoint(with: cur) ? .drop : .keep
+  }
+
+  /// 悬停/动作侧的归属校验：解析 wid 后过 C2。判不出 = true（放行）。
+  func isThumbnailOnCurrentDesktop(_ thumbnail: MCThumbnail) -> Bool {
+    guard let match = matchThumbnailToCGWindow(thumbnail: thumbnail), match.windowID != 0 else { return true }
+    return spaceVerdict(forWid: match.windowID) != .drop
+  }
+
   /// 闸是否在位（探测循环自检）。
   var isSpaceGateActive: Bool {
     lock.lock()
@@ -533,7 +584,12 @@ class DockAXInspector {
     // macOS 27 的 MC 期对所有节点一律失败，含当前空间真窗）。与入库 W1 同款
     // 调用、同款判据；白洗节点在入库侧已被 dedup 拦掉，这里是悬停瞬态兜底。
     if widFilterAlwaysOn || filterActive {
-      if resolvedWindowID(thumbnail) == nil { return true }
+      if let wid = resolvedWindowID(thumbnail) {
+        // MDI-2 C2：确定不属于当前桌面 → 吞键（⌘W/⌘Q/关窗点击同此判据）
+        if spaceVerdict(forWid: wid) == .drop { return true }
+      } else {
+        return true
+      }
     }
     return false
   }
@@ -576,8 +632,19 @@ class DockAXInspector {
       struct ResolvedEntry { let thumb: MCThumbnail; let wid: CGWindowID; let winBounds: CGRect }
       var resolvedEntries: [ResolvedEntry] = []
       var droppedUnresolvable = 0
+      var droppedBySpace = 0
+      var spaceDropTitles: [String] = []
       for t in results {
         if let m = matchThumbnailToCGWindow(thumbnail: t), m.windowID != 0 {
+          // MDI-2 C2：逐窗空间归属——确定不属于任何当前桌面的窗口（其他桌面
+          // 的幽灵节点，含被 resolveEmptyTitles 洗白错配出 wid 的）不入库。
+          if spaceVerdict(forWid: m.windowID) == .drop {
+            droppedBySpace += 1
+            if spaceDropTitles.count < 8 {
+              spaceDropTitles.append(t.displayTitle.isEmpty ? "<空标题>" : t.displayTitle)
+            }
+            continue
+          }
           resolvedEntries.append(ResolvedEntry(thumb: t, wid: m.windowID, winBounds: m.bounds))
         } else {
           droppedUnresolvable += 1
@@ -618,12 +685,43 @@ class DockAXInspector {
       if droppedUnresolvable > 0 {
         Logger.info("Space filter: dropped \(droppedUnresolvable) unresolvable (wid=0) entries of \(results.count) (always=\(widFilterAlwaysOn))", module: "DockAX")
       }
+      if droppedBySpace > 0 {
+        lock.lock()
+        let curNow = currentDesktopSpaces
+        lock.unlock()
+        Logger.info("Space gate(C2): dropped \(droppedBySpace)/\(results.count) entries not on current desktop(s) cur=[\(curNow.sorted().map(String.init).joined(separator: ","))]: \(spaceDropTitles.joined(separator: " | "))", module: "DockAX")
+      }
       if droppedDup > 0 {
         Logger.info("Space filter: dedup dropped \(droppedDup) same-wid entries of \(results.count) (always=\(widFilterAlwaysOn))", module: "DockAX")
       }
     }
+    // MDI-2 C2 缓存清洗：确定不属于当前桌面的缓存条目直接出局（正向判据，安全；
+    // 与布防期指纹清洗并联，未布防会话也生效——幽灵节点滞留缓存会让 hover 命中
+    // 幽灵槽位画出上个桌面的红点，正是 2026-09-30 用户报修现象）。IPC 在锁外做。
+    var spaceDropElements: [AXUIElement] = []
+    lock.lock()
+    let cacheForSpaceScan = cachedThumbnails
+    let gateStaleNow = spaceGateStale
+    let curSpacesNow = currentDesktopSpaces
+    lock.unlock()
+    if c2SpaceGateEnabled, !gateStaleNow, !curSpacesNow.isEmpty, !cacheForSpaceScan.isEmpty {
+      for t in cacheForSpaceScan {
+        if let m = matchThumbnailToCGWindow(thumbnail: t), m.windowID != 0,
+           spaceVerdict(forWid: m.windowID) == .drop {
+          spaceDropElements.append(t.axElement)
+        }
+      }
+    }
     lock.lock()
     defer { lock.unlock() }
+    if !spaceDropElements.isEmpty {
+      let beforeSpacePrune = cachedThumbnails.count
+      cachedThumbnails.removeAll { t in spaceDropElements.contains { CFEqual($0, t.axElement) } }
+      let spacePruned = beforeSpacePrune - cachedThumbnails.count
+      if spacePruned > 0 {
+        Logger.info("Space gate(C2): pruned \(spacePruned) stale cache entries not on current desktop(s)", module: "DockAX")
+      }
+    }
     // v7.3 backstop：跨会话携带的闸到期即解散（只留常开 W1；正常由下面两条释放
     // 路径提前解散，走不到这里）
     if spaceFilterActive && Date().timeIntervalSince1970 >= armFilterUntil {

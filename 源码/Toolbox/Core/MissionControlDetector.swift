@@ -310,6 +310,13 @@ class MissionControlDetector: NSObject, ObservableObject {
   /// 落值前查黑名单，命中即拒绝。这样即便退出通知与 1.2s 延迟采样发生任何竞态、
   /// 即便隔离窗被绕过，也不可能把 334 写进 lastClosedSpace/lastSessionSpace。
   private var spaceIDsSeenDuringMC: Set<Int64> = []
+  /// MDI-2（2026-09-30）：真实空间清单（type 0/1 用户/全屏空间，来自
+  /// SLSCopyManagedDisplaySpaces）——「读数是否真实桌面」的判官。增量并入。
+  private var realSpaceInventory: Set<Int64> = []
+  /// MDI-2：各屏当前桌面空间并集（C3）——C2 逐窗归属闸的当前集。
+  /// 只在事件点刷新（引擎启动/MC 激活/切桌面/空闲切空间），零轮询。
+  private var curDesktopSpaces: Set<Int64> = []
+
   /// 关闭期采样被 MC 信号余晖挡下时的单发补采标记（防重复排程；非常驻 Timer）
   private var closedSpaceRetryPending = false
   /// 补采深度上限：严格有界（R1：不产生无界工作链）。2 次即 5.2s 覆盖余晖。
@@ -353,6 +360,17 @@ class MissionControlDetector: NSObject, ObservableObject {
     closedSpaceRetryDepth = 0
     guard !exposeSurfacePresent() else { return }
     guard let space = MCWindowSignal.shared.activeSpaceID(cid: CGS_CONNECTION) else { return }
+    // MDI-2（2026-09-30）：清单校验优先——读数 ∈ 真实空间清单（type 0/1）时
+    // 一定是真实桌面 ID，直接采信。黑名单只应包含清单外 ID（Expose/系统空间），
+    // 二者不再冲突；这修掉了「真实桌面 28/26 被 MC 期读数拉黑 → 关闭期采样
+    // 永久被拒 → 入口布防永不触发（prev=1 cur=1）→ 多桌面串扰」的根因。
+    if !realSpaceInventory.isEmpty, realSpaceInventory.contains(space) {
+      if lastClosedSpace != space {
+        Logger.info("Closed-space sample updated: \(lastClosedSpace.map(String.init) ?? "nil")→\(space) (inventory-validated, \(reason))", module: "MCDetect")
+      }
+      lastClosedSpace = space
+      return
+    }
     guard !spaceIDsSeenDuringMC.contains(space) else {
       Logger.info("Closed-space sample REJECTED — space \(space) is on the MC-period (Expose) ID blacklist (\(reason))", module: "MCDetect")
       return
@@ -371,6 +389,14 @@ class MissionControlDetector: NSObject, ObservableObject {
   /// 「从未在关闭期见过」的 ID，即 Expose 空间本身，判据精确。
   private func recordMCSpaceReadingForBlacklist() {
     guard let space = MCWindowSignal.shared.activeSpaceID(cid: CGS_CONNECTION) else { return }
+    // MDI-2（2026-09-30 真机推翻 F-B 前提）：macOS 27.0.1 (26A434) 上 MC 打开期
+    // SLSGetActiveSpace 返回的是**真实桌面 ID**（实测 28/26，均在真实空间清单内），
+    // 不是 Expose 虚拟空间。读数 ∈ 清单 → 绝不拉黑——否则真实桌面被毒化，
+    // 关闭期采样永久被拒 → 入口布防永不触发 → 多桌面串扰（2026-09-30 报修根因）。
+    // 清单外读数（真 Expose/系统空间）仍按 F-B 拉黑，老 build 行为保留。
+    if !realSpaceInventory.isEmpty, realSpaceInventory.contains(space) {
+      return
+    }
     guard space != lastClosedSpace else {
       Logger.info("MC-period reading \(space) matches trusted closed-state sample — NOT blacklisted", module: "MCDetect")
       return
@@ -379,6 +405,37 @@ class MissionControlDetector: NSObject, ObservableObject {
       spaceIDsSeenDuringMC.insert(space)
       Logger.info("Recorded MC-period space ID \(space) into blacklist (Expose reading — never trusted as closed-state sample)", module: "MCDetect")
     }
+  }
+
+  /// MDI-2（2026-09-30）：刷新真实空间清单 + 各屏当前桌面空间（C3），并推送给
+  /// DockAXInspector 作 C2 逐窗归属闸的当前集。**只在事件点调用**（引擎启动 /
+  /// MC 激活 / 切桌面 / 空闲切空间），无轮询、无常驻定时器（R1）。
+  /// 自校验：每屏 Current Space 必须 ∈ 真实空间清单（type 0/1）——某屏读数被
+  /// Expose/系统空间污染（老 build 行为）时弃用该屏读数；全部被污染 → 本次
+  /// 刷新失败 → 闸进入陈旧态（只放不剔），绝不拿污染集去剔窗口（宁漏勿错杀）。
+  /// 另并入 activeSpaceID 读数（∈ 清单才信）：2026-09-30 真机实证当前 build
+  /// 上 MC 期该读数 = 真实当前桌面，可覆盖「managed spaces Current Space 在
+  /// MC 内切桌面后滞后」的场景（并集只会多放行，绝不误杀）。
+  private func refreshSpaceInventory(reason: String) {
+    guard let inv = MCWindowSignal.shared.managedDisplaySpaces(cid: CGS_CONNECTION) else {
+      Logger.info("Space inventory refresh FAILED (api) — C2 闸保持陈旧（只放不剔），行为回退 DOT-3 现状 (\(reason))", module: "MCDetect")
+      dockInspector.noteSpaceTransition()
+      return
+    }
+    realSpaceInventory.formUnion(inv.realSpaces)
+    var validatedCurrent = inv.currentSpaces.filter { realSpaceInventory.contains($0) }
+    if let active = MCWindowSignal.shared.activeSpaceID(cid: CGS_CONNECTION),
+       realSpaceInventory.contains(active) {
+      validatedCurrent.insert(active)
+    }
+    if validatedCurrent.isEmpty {
+      Logger.info("Space inventory: current spaces all unvalidated (read=\(inv.currentSpaces.sorted())) — C2 闸陈旧 (\(reason))", module: "MCDetect")
+      dockInspector.noteSpaceTransition()
+      return
+    }
+    curDesktopSpaces = validatedCurrent
+    Logger.info("Space inventory: cur=[\(curDesktopSpaces.sorted().map(String.init).joined(separator: ","))] real=[\(realSpaceInventory.sorted().map(String.init).joined(separator: ","))] rawCur=[\(inv.currentSpaces.sorted().map(String.init).joined(separator: ","))] (\(reason))", module: "MCDetect")
+    dockInspector.updateCurrentDesktopSpaces(curDesktopSpaces)
   }
 
   /// 三指上滑 / F3 / ⌃↑ / 811 突发 / 切空间 直连：打开 MC 的主路径——
@@ -633,6 +690,9 @@ class MissionControlDetector: NSObject, ObservableObject {
     // MDI-1 根因一：这是「真实切桌面」最权威的信号——空闲期收到它即更新关闭期
     // 空间样本，供下次入口布防比对（绝不在 MC 打开期采样）。
     sampleClosedSpaceIfIdle(reason: "idle space change")
+    // MDI-2：空闲切桌面同样刷清单（C2 当前集保持新鲜，下次开 MC 即用）
+    dockInspector.noteSpaceTransition()
+    refreshSpaceInventory(reason: "idle space change")
     if DockAXInspector.usesWindowManager {
       spaceLeadingEdgeLightProbe()
     }
@@ -668,6 +728,10 @@ class MissionControlDetector: NSObject, ObservableObject {
   /// 立即收下并解除盲窗，3.5s 上限信任一次。恢复常规鼠标监控（需求 2/3 语义）。
   private func refreshForSpaceSwitch() {
     Logger.info("MC 激活期切桌面 → 废弃快照并重建当前桌面窗口列表", module: "MCDetect")
+    // MDI-2：切桌面 → C2 当前集判陈旧（旧桌面集绝不能用来剔新桌面窗），
+    // 立即刷新清单；刷新失败则闸保持陈旧 = 只放不剔（回退 DOT-3 现状，绝不误杀）。
+    dockInspector.noteSpaceTransition()
+    refreshSpaceInventory(reason: "mc in-session space switch")
     lastMCSignalAt = CFAbsoluteTimeGetCurrent()   // 重建期不被 layer 漏检误杀
     lastSpaceRebuildAt = CFAbsoluteTimeGetCurrent()   // 看门狗免死窗口开启
     dockInspector.beginSpaceRebuild()
@@ -830,6 +894,7 @@ class MissionControlDetector: NSObject, ObservableObject {
     // 延迟 1.5s 避开启用瞬间（引擎可能在 MC 正开着时被启用/权限恢复后重启）。
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
       guard let self, !self.isSleeping else { return }
+      self.refreshSpaceInventory(reason: "engine start")
       self.sampleClosedSpaceIfIdle(reason: "engine start")
     }
     installAXObserver()
@@ -938,8 +1003,11 @@ class MissionControlDetector: NSObject, ObservableObject {
           Logger.info("Mission Control activated", module: "MCDetect")
           // F-A：激活即作废在途的失活复检（否则 0.6s 前旧会话排下的复检会秒杀本会话）
           self.cancelAbsentConfirmationForActivation()
-          // F-B：此刻的 SLS 读数是 Expose 空间 ID → 记入黑名单，永不作为关闭期样本
+          // F-B（MDI-2 更正）：清单外读数才拉黑；清单内 = 真实桌面，绝不拉黑
           self.recordMCSpaceReadingForBlacklist()
+          // MDI-2：激活即刷新空间清单 + 各屏当前空间，推给 C2 归属闸
+          //（必须在 setMCSnapshot 之前——首批混合内容要过 C2 逐窗归属判定）
+          self.refreshSpaceInventory(reason: "mc activation")
           // v7.1→三轮评审：入口布防，必须在 setMCSnapshot 之前——首批（可能是
           // 混合的）内容要过剔除闸，否则上个空间的旧节点直接入库残留红点。判据
           // 用 SLS 空间 ID 而非通知标志位（通知无法区分退出 MC/真实切换）。
