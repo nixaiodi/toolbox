@@ -485,6 +485,15 @@ final class ClipboardStore {
     }
   }
 
+  /// 删除全部推送桥写入探测记录（F12-C 自愈痕迹，文本类无图片文件）。
+  /// 每次新探测写入前调用：历史里永远最多 1 条探测痕迹，不被 30 天/200 条裁剪线沾占。
+  func deleteVerificationRecords() {
+    queue.async { [weak self] in
+      guard let self, let handle = self.db else { return }
+      _ = Self.execSync(handle, "DELETE FROM items WHERE full_text LIKE 'toolbox-bridge-verify-%'")
+    }
+  }
+
   /// 立即清空全部历史（含图片文件）
   func clearAll(completion: (() -> Void)? = nil) {
     queue.async { [weak self] in

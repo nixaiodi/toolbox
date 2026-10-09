@@ -53,6 +53,66 @@ final class ClipboardMonitor {
   /// 降级模式轮询 Timer（仅 swizzle 探测失败时存在；健康态为 nil，R1 合规）
   private var fallbackPollingTimer: Timer?
 
+  // MARK: - F12-C 自愈看门狗（2026-10-09：推送桥静默失效 → 永久漏记）
+
+  /// 推送桥疑似失效（回调持续不来但 changeCount 在走）：宿主据此重装桥并验证
+  var onBridgeSuspectDead: (() -> Void)?
+  /// 看门狗间隔：O(1) changeCount 比较，空闲时零副作用
+  private static let watchdogInterval: TimeInterval = 30
+  private var watchdogTimer: Timer?
+  /// 推送桥最后一次活着的时刻（主队列读写；watchdog 据此判"桥死"还是"没人复制"）
+  private(set) var lastPushBeat: TimeInterval = 0
+
+  // A1'（2026-10-09）：桥死 = 急救模式，不降级——临时轮询只补漏，重装成功即收口回推送
+  /// 急救期临时轮询间隔（宽于降级轮询，仅为重装成功前的补漏）
+  private static let rescuePollingInterval: TimeInterval = 2
+  private var rescuePollingTimer: Timer?
+  /// 重装后写入探测：连续软失败达此值才降级（正常 1 次重装即活）
+  private static let maxSoftFailures = 3
+  private(set) var softFailureCount = 0
+
+  /// A2 自检挂载点：每次捕获节拍（captureOnce 触达内容后）宿主验证桥 IMP 在位
+  var onCaptureBeat: (() -> Void)?
+
+  var softFailureCountExceeded: Bool { softFailureCount >= Self.maxSoftFailures }
+
+  func softFailureDetected() { softFailureCount += 1 }
+  func softFailureReset() { softFailureCount = 0 }
+
+  /// 距上次推送心跳的秒数（写入探测软失败判定用）
+  func secondsSinceLastBeat() -> TimeInterval {
+    CFAbsoluteTimeGetCurrent() - lastPushBeat
+  }
+
+  /// 剪贴板有未被捕获的变化（changeCount 已越过基线）：推送桥失效的直接信号
+  var hasUnseenChange: Bool { pasteboard.changeCount != lastChangeCount }
+
+  /// 推送桥心跳（PasteboardEventBridge 回调入口处打点；收到即桥活着 → 急救收口）
+  func markPushBeat() {
+    lastPushBeat = CFAbsoluteTimeGetCurrent()
+    if rescuePollingTimer != nil {
+      stopRescuePolling()
+      Logger.info("剪切板急救收口：推送桥心跳恢复 → 回推送主路径", module: "Clipboard")
+    }
+  }
+
+  /// 急救期临时轮询启停（重装成功前的补漏窗口）
+  func startRescuePolling() {
+    guard rescuePollingTimer == nil else { return }
+    let timer = Timer.scheduledTimer(withTimeInterval: Self.rescuePollingInterval, repeats: true) { [weak self] _ in
+      guard let self, self.isRunning else { return }
+      self.captureOnce(source: "急救轮询")
+    }
+    timer.tolerance = 0.5
+    rescuePollingTimer = timer
+    Logger.info("剪切板急救：2s 临时轮询补漏（重装成功后自动收口）", module: "Clipboard")
+  }
+
+  func stopRescuePolling() {
+    rescuePollingTimer?.invalidate()
+    rescuePollingTimer = nil
+  }
+
   // MARK: - Initialization
 
   init(store: ClipboardStore, settingsService: SettingsService) {
@@ -67,7 +127,40 @@ final class ClipboardMonitor {
     guard !isRunning else { return }
     isRunning = true
     lastChangeCount = pasteboard.changeCount
+    lastPushBeat = CFAbsoluteTimeGetCurrent()
+    startWatchdog()
     Logger.info("剪切板捕获启动（F-12 推送主路径；无全局键盘监听）", module: "Clipboard")
+  }
+
+  // MARK: - 看门狗（F12-C：30s 一次 O(1) 检查；推送失效自愈入口）
+
+  private func startWatchdog() {
+    guard watchdogTimer == nil else { return }
+    let timer = Timer.scheduledTimer(withTimeInterval: Self.watchdogInterval, repeats: true) { [weak self] _ in
+      guard let self, self.isRunning else { return }
+      self.checkBridgeHealth()
+    }
+    timer.tolerance = 5
+    watchdogTimer = timer
+  }
+
+  /// 健康检查：changeCount 有变化但推送桥持续无心跳 = 桥静默失效 → 触发宿主自愈。
+  /// 注意先补拍一次（漏掉的条目补录），再通知宿主重装。
+  private func checkBridgeHealth() {
+    guard hasUnseenChange else { return }
+    let silentFor = CFAbsoluteTimeGetCurrent() - lastPushBeat
+    guard silentFor > Self.watchdogInterval else { return }
+    Logger.warning(
+      String(format: "剪切板看门狗：推送桥 %.0fs 无心跳但 changeCount 在走 → 补拍并触发自愈", silentFor),
+      module: "Clipboard")
+    captureFromPush()   // 先补录漏掉的条目
+    startRescuePolling()  // A1'：急救补漏窗口（重装成功后心跳收口）
+    onBridgeSuspectDead?()
+  }
+
+  private func stopWatchdog() {
+    watchdogTimer?.invalidate()
+    watchdogTimer = nil
   }
 
   /// 停止（功能关闭/睡眠时调用，能耗归零路径）
@@ -75,6 +168,9 @@ final class ClipboardMonitor {
     captureGeneration += 1   // 作废未执行的快照检查
     isRunning = false
     disableFallbackPolling()
+    stopRescuePolling()
+    stopWatchdog()
+    softFailureCount = 0
     Logger.info("剪切板捕获停止", module: "Clipboard")
   }
 
@@ -92,7 +188,7 @@ final class ClipboardMonitor {
 
   /// pboard invalidation 推送（主队列）：O(1) 检查 changeCount，变了才触碰内容。
   /// 与 ⌘C 快路径双路去重靠 lastChangeCount；isRunning 守卫对齐 stop 语义。
-  func captureFromPush() {
+  func captureFromPush(force: Bool = false) {
     guard isRunning else { return }
     // 竞态根因（2026-09-21 实测修复）：daemon 在内容写入**前**先推 invalidate，
     // 此刻读 types=[]（空），旧实现却已推进 lastChangeCount → 后续全部漏掉。
@@ -100,7 +196,7 @@ final class ClipboardMonitor {
     // 新一轮推送作废旧一轮补拍。
     captureGeneration += 1
     let generation = captureGeneration
-    captureOnce(source: "推送")
+    captureOnce(source: "推送", force: force)
     // 一次 0.2s 补拍（防 daemon 先推后写竞态）；不再 4 连——补拍的
     // pasteboard 读取会 re-dirty 再触发推送，连拍会放大成循环（G3 归因）。
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
@@ -139,26 +235,36 @@ final class ClipboardMonitor {
     if !force {
       guard count != lastChangeCount else { return }
     }
-    lastChangeCount = count
     Logger.debug("剪切板捕获触发（\(source)，changeCount=\(count)）", module: "Clipboard")
-    captureCurrentPasteboard()
+    let captured = captureCurrentPasteboard()
+    // F12-C 基线防污染（2026-10-09）：读到空/自标记内容时不推进基线——
+    // 旧实现无条件推进 count，daemon 先推后写竞态下基线被污染，
+    // 后续所有变化都"看起来没变" → 永久漏记。只在真正触达内容时推进。
+    if captured || force == false {
+      lastChangeCount = count
+    }
     // 保留期清理搭捕获节拍车（无独立定时器）
     store.enforceRetention(
       retentionDays: settingsService.clipboardRetentionDays,
       maxItems: settingsService.clipboardMaxItems
     )
+    if captured {
+      onCaptureBeat?()   // A2：捕获节拍顺手验证桥 IMP 在位
+    }
   }
 
   // MARK: - 捕获
 
-  private func captureCurrentPasteboard() {
+  /// 返回是否触达真实内容（非空、非自标记）。F12-C 基线防污染依据。
+  @discardableResult
+  private func captureCurrentPasteboard() -> Bool {
     let types = Set(pasteboard.types ?? [])
 
     // 防自捕获：自己写回的内容带内部标记，跳过。
     // 这是防回环机制而非内容过滤——只针对本工具箱写回的条目；
     // 用户复制的一切内容（含密码管理器打标 ConcealedType / 瞬态 / 自动生成类型）一律入库
     // （李工 2026-08-24 明确：纯本地软件全量记录，禁止按类型黑名单过滤）。
-    if types.contains(NSPasteboard.PasteboardType(ClipboardConstants.internalMarkerType)) { return }
+    if types.contains(NSPasteboard.PasteboardType(ClipboardConstants.internalMarkerType)) { return false }
 
     let sourceApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
 
@@ -166,7 +272,7 @@ final class ClipboardMonitor {
     if let imageType = pasteboard.availableType(from: [.png, .tiff]) {
       if let data = pasteboard.data(forType: imageType) {
         captureImage(data, sourceApp: sourceApp)
-        return
+        return true
       }
     }
 
@@ -179,7 +285,7 @@ final class ClipboardMonitor {
 
       let category: ClipboardItem.Category = Self.isLink(normalized) ? .link : .text
       let hash = ClipboardHashing.sha256Hex(Data(normalized.utf8))
-      guard hash != lastHash else { return }
+      guard hash != lastHash else { return true }
       lastHash = hash
 
       let preview = String(normalized.prefix(ClipboardConstants.previewLimit))
@@ -196,7 +302,9 @@ final class ClipboardMonitor {
           self.onNewItem?(item)
         }
       }
+      return true
     }
+    return false
   }
 
   /// 图片捕获：后台转码算指纹，回主队列做去重裁决（lastHash 仅在主队列读写，无数据竞争）。
