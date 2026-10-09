@@ -108,6 +108,8 @@ final class ClipboardCoordinator {
   /// 写入探测：本进程写一次剪贴板，推送回调若到来会 markPushBeat 收口急救轮询。
   /// 3s 内无心跳 = 软失败（daemon 侧注册掉了）→ 计数，看门狗下轮再试。
   private func verifyByWrite() {
+    // 先删上一条探测痕迹（历史里永远最多 1 条，F12-C）
+    store.deleteVerificationRecords()
     let marker = "toolbox-bridge-verify-\(Int(Date().timeIntervalSince1970))"
     let pb = NSPasteboard.general
     pb.clearContents()
