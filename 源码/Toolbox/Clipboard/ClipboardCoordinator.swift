@@ -60,14 +60,33 @@ final class ClipboardCoordinator {
     // G3（打字真 0）：无任何键盘/修饰键监听。复制捕获 = F-12 推送桥
     //（Int32 签名修复版 + 强制补拍；SIG32 真机 4/4 入库实证）+ 面板呼出同步。
     // 推送桥探测失败才降级 0.5s 轮询（罕见故障态，R1 合规）。
-    bridge.onPasteboardChange = { [weak self] in self?.monitor.captureFromPush() }
+    bridge.onPasteboardChange = { [weak self] in
+      self?.monitor.markPushBeat()
+      self?.monitor.captureFromPush()
+    }
+    // F12-C 自愈：看门狗判桥死 → 重装桥；重装失败降级轮询
+    monitor.onBridgeSuspectDead = { [weak self] in
+      guard let self, self.isActive else { return }
+      Logger.warning("剪切板自愈：重装推送桥", module: "Clipboard")
+      self.bridge.uninstall()
+      if self.bridge.install() {
+        self.monitor.disableFallbackPolling()
+      } else {
+        self.monitor.activateFallbackPolling()
+      }
+    }
+    installBridge()
+    monitor.start()
+    Logger.info("剪切板功能已启用（⌥V Carbon + F-12 推送 + 面板同步 + 自愈看门狗；无键盘监听）", module: "Clipboard")
+  }
+
+  /// 推送桥安装（探测失败降级轮询）。启动与自愈共用。
+  private func installBridge() {
     if bridge.install() {
       monitor.disableFallbackPolling()
     } else {
       monitor.activateFallbackPolling()
     }
-    monitor.start()
-    Logger.info("剪切板功能已启用（⌥V Carbon + F-12 推送 + 面板同步；无键盘监听）", module: "Clipboard")
   }
 
   func stop() {
@@ -108,8 +127,10 @@ final class ClipboardCoordinator {
   func togglePanel() {
     guard isActive else { return }
     // 打开面板时补一次同步检查：菜单/右键复制（无键盘触发源）在呼出面板时补录。
-    // 无 swizzle 时 changeCount/内容读取缓存健康，此检查可靠。
-    monitor.captureFromPush()
+    // F12-C（2026-10-09）：改 force 强补拍——推送桥静默失效时 changeCount 判断
+    // 不可靠（基线可能被污染），force 跳过 count 判断、靠内容哈希去重防重复。
+    monitor.markPushBeat()
+    monitor.captureFromPush(force: true)
     let controller = ensurePanel()
     controller.toggle()
   }
