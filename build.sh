@@ -108,6 +108,18 @@ swiftc \
 "$CLOSE_MATCH_TEST_BINARY"
 rm -f "$CLOSE_MATCH_TEST_BINARY"
 
+# Run the scroll-flip decision gate（SCROLL-1 v5）。滚轮翻转的判定逻辑是
+# 纯数学的，但判错源 = 触控板误翻 / 鼠标漏翻，故必须门禁化：鼠标离散滚轮必须
+# 翻转；触控板（continuous 或 momentum/scroll phase）必须放行；两路无法判定时
+# 必须沿用上一次结果；写回顺序必须 Delta → FixedPt → Point。
+SCROLL_FLIP_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-scrollflip-tests"
+swiftc \
+  "$SRC_DIR/Core/ScrollFlipDecision.swift" \
+  "$TEST_DIR/ScrollFlipDecisionTests.swift" \
+  -o "$SCROLL_FLIP_TEST_BINARY"
+"$SCROLL_FLIP_TEST_BINARY"
+rm -f "$SCROLL_FLIP_TEST_BINARY"
+
 # ============================================================
 # 截图模块回归门禁（F3，原轻截图 SelfTest 并入）：
 # 82 个像素级/坐标语义用例（外接屏基准、渲染方向、橡皮擦时序、序号回收等
