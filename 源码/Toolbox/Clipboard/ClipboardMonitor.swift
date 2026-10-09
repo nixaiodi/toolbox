@@ -55,7 +55,7 @@ final class ClipboardMonitor {
 
   // MARK: - F12-C 自愈看门狗（2026-10-09：推送桥静默失效 → 永久漏记）
 
-  /// 推送桥疑似失效（回调持续不来但 changeCount 在走）：宿主据此重装桥/降级轮询
+  /// 推送桥疑似失效（回调持续不来但 changeCount 在走）：宿主据此重装桥并验证
   var onBridgeSuspectDead: (() -> Void)?
   /// 看门狗间隔：O(1) changeCount 比较，空闲时零副作用
   private static let watchdogInterval: TimeInterval = 30
@@ -63,12 +63,54 @@ final class ClipboardMonitor {
   /// 推送桥最后一次活着的时刻（主队列读写；watchdog 据此判"桥死"还是"没人复制"）
   private(set) var lastPushBeat: TimeInterval = 0
 
+  // A1'（2026-10-09）：桥死 = 急救模式，不降级——临时轮询只补漏，重装成功即收口回推送
+  /// 急救期临时轮询间隔（宽于降级轮询，仅为重装成功前的补漏）
+  private static let rescuePollingInterval: TimeInterval = 2
+  private var rescuePollingTimer: Timer?
+  /// 重装后写入探测：连续软失败达此值才降级（正常 1 次重装即活）
+  private static let maxSoftFailures = 3
+  private(set) var softFailureCount = 0
+
+  /// A2 自检挂载点：每次捕获节拍（captureOnce 触达内容后）宿主验证桥 IMP 在位
+  var onCaptureBeat: (() -> Void)?
+
+  var softFailureCountExceeded: Bool { softFailureCount >= Self.maxSoftFailures }
+
+  func softFailureDetected() { softFailureCount += 1 }
+  func softFailureReset() { softFailureCount = 0 }
+
+  /// 距上次推送心跳的秒数（写入探测软失败判定用）
+  func secondsSinceLastBeat() -> TimeInterval {
+    CFAbsoluteTimeGetCurrent() - lastPushBeat
+  }
+
   /// 剪贴板有未被捕获的变化（changeCount 已越过基线）：推送桥失效的直接信号
   var hasUnseenChange: Bool { pasteboard.changeCount != lastChangeCount }
 
-  /// 推送桥心跳（PasteboardEventBridge 回调入口处打点）
+  /// 推送桥心跳（PasteboardEventBridge 回调入口处打点；收到即桥活着 → 急救收口）
   func markPushBeat() {
     lastPushBeat = CFAbsoluteTimeGetCurrent()
+    if rescuePollingTimer != nil {
+      stopRescuePolling()
+      Logger.info("剪切板急救收口：推送桥心跳恢复 → 回推送主路径", module: "Clipboard")
+    }
+  }
+
+  /// 急救期临时轮询启停（重装成功前的补漏窗口）
+  func startRescuePolling() {
+    guard rescuePollingTimer == nil else { return }
+    let timer = Timer.scheduledTimer(withTimeInterval: Self.rescuePollingInterval, repeats: true) { [weak self] _ in
+      guard let self, self.isRunning else { return }
+      self.captureOnce(source: "急救轮询")
+    }
+    timer.tolerance = 0.5
+    rescuePollingTimer = timer
+    Logger.info("剪切板急救：2s 临时轮询补漏（重装成功后自动收口）", module: "Clipboard")
+  }
+
+  func stopRescuePolling() {
+    rescuePollingTimer?.invalidate()
+    rescuePollingTimer = nil
   }
 
   // MARK: - Initialization
@@ -112,6 +154,7 @@ final class ClipboardMonitor {
       String(format: "剪切板看门狗：推送桥 %.0fs 无心跳但 changeCount 在走 → 补拍并触发自愈", silentFor),
       module: "Clipboard")
     captureFromPush()   // 先补录漏掉的条目
+    startRescuePolling()  // A1'：急救补漏窗口（重装成功后心跳收口）
     onBridgeSuspectDead?()
   }
 
@@ -125,7 +168,9 @@ final class ClipboardMonitor {
     captureGeneration += 1   // 作废未执行的快照检查
     isRunning = false
     disableFallbackPolling()
+    stopRescuePolling()
     stopWatchdog()
+    softFailureCount = 0
     Logger.info("剪切板捕获停止", module: "Clipboard")
   }
 
@@ -203,6 +248,9 @@ final class ClipboardMonitor {
       retentionDays: settingsService.clipboardRetentionDays,
       maxItems: settingsService.clipboardMaxItems
     )
+    if captured {
+      onCaptureBeat?()   // A2：捕获节拍顺手验证桥 IMP 在位
+    }
   }
 
   // MARK: - 捕获

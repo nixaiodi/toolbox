@@ -6,7 +6,7 @@
 // 职责：按功能开关统一启停 监听器/热键/面板；睡眠唤醒钩子转发；
 // 对外提供 clearAllHistory 给设置页调用。面板懒创建（首次呼出才建窗，降低启动成本）。
 
-import Foundation
+import AppKit
 
 /// 剪切板模块协调器
 final class ClipboardCoordinator {
@@ -64,16 +64,11 @@ final class ClipboardCoordinator {
       self?.monitor.markPushBeat()
       self?.monitor.captureFromPush()
     }
-    // F12-C 自愈：看门狗判桥死 → 重装桥；重装失败降级轮询
+    // F12-C 自愈：看门狗判桥死 → 重装桥 + 写入探测验证；连续 3 次软失败才降级
     monitor.onBridgeSuspectDead = { [weak self] in
       guard let self, self.isActive else { return }
-      Logger.warning("剪切板自愈：重装推送桥", module: "Clipboard")
-      self.bridge.uninstall()
-      if self.bridge.install() {
-        self.monitor.disableFallbackPolling()
-      } else {
-        self.monitor.activateFallbackPolling()
-      }
+      Logger.warning("剪切板自愈：重装推送桥并验证", module: "Clipboard")
+      self.reinstallAndVerify()
     }
     installBridge()
     monitor.start()
@@ -84,8 +79,59 @@ final class ClipboardCoordinator {
   private func installBridge() {
     if bridge.install() {
       monitor.disableFallbackPolling()
+      startBridgeSelfCheck()
     } else {
       monitor.activateFallbackPolling()
+    }
+  }
+
+  // MARK: - 自愈（F12-C + A1' + A2）
+
+  /// 重装桥并验证：写入探测确认回调真的会来（软失败检测）。
+  /// 连续 3 次软失败才降级轮询（正常 1 次重装即活，探测写会立即被 markPushBeat 收口急救轮询）。
+  func reinstallAndVerify() {
+    bridge.uninstall()
+    guard bridge.install() else {
+      monitor.softFailureDetected()
+      if monitor.softFailureCountExceeded {
+        Logger.error("剪切板自愈：重装连续 \(monitor.softFailureCount) 次探测失败 → 降级轮询", module: "Clipboard")
+        monitor.activateFallbackPolling()
+      }
+      return
+    }
+    monitor.softFailureReset()
+    monitor.disableFallbackPolling()
+    startBridgeSelfCheck()
+    verifyByWrite()
+  }
+
+  /// 写入探测：本进程写一次剪贴板，推送回调若到来会 markPushBeat 收口急救轮询。
+  /// 3s 内无心跳 = 软失败（daemon 侧注册掉了）→ 计数，看门狗下轮再试。
+  private func verifyByWrite() {
+    let marker = "toolbox-bridge-verify-\(Int(Date().timeIntervalSince1970))"
+    let pb = NSPasteboard.general
+    pb.clearContents()
+    pb.setString(marker, forType: .string)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+      guard let self, self.isActive else { return }
+      if self.monitor.secondsSinceLastBeat() > 2.5 {
+        self.monitor.softFailureDetected()
+        Logger.warning(String(format: "剪切板自愈验证：写入探测 3s 无心跳（软失败 %d/%d）",
+          self.monitor.softFailureCount, 3), module: "Clipboard")
+        if self.monitor.softFailureCountExceeded {
+          Logger.error("剪切板自愈：连续 3 次软失败 → 降级轮询（推送桥 daemon 侧注册疑似失效）", module: "Clipboard")
+          self.monitor.activateFallbackPolling()
+        }
+      }
+    }
+  }
+
+  /// A2：桥回调路径 IMP 自检挂载——每次捕获节拍顺手验证 IMP 在位，被顶掉当场重装。
+  private func startBridgeSelfCheck() {
+    monitor.onCaptureBeat = { [weak self] in
+      guard let self, self.isActive, self.bridge.isInstalled, !self.bridge.isHealthy() else { return }
+      Logger.warning("剪切板 A2 自检：推送桥 IMP 被顶掉 → 当场重装", module: "Clipboard")
+      self.reinstallAndVerify()
     }
   }
 

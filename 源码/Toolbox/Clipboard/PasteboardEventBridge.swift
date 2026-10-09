@@ -67,6 +67,23 @@ final class PasteboardEventBridge {
   private var replacementBlock: AnyObject?
   /// 原始 IMP（uninstall 恢复）
   private var originalIMP: IMP?
+  /// 我们安装的 IMP 指针（imp_implementationWithBlock 返回值）；
+  /// A2 自检：method 上的 IMP 若不再等于它 = 被第三方 swizzle 顶掉 → 当场重装
+  private var installedIMP: IMP?
+  /// 安装时的 method 对象强引用（自检用；class_getInstanceMethod 每次可能返回不同指针）
+  private var installedMethod: Method?
+  /// swizzle 所在类（自检/重装用）
+  private var installedClass: AnyClass?
+
+  /// A2 回调路径自检：IMP 仍在位（死亡当次自愈的依据）。
+  /// 主队列调用（onPasteboardChange 之后宿主切主队列，本方法随之主队列）。
+  func isHealthy() -> Bool {
+    guard isInstalled, let cls = installedClass, let method = installedMethod, let imp = installedIMP else {
+      return false
+    }
+    return method_getImplementation(method) == imp
+      && class_getInstanceMethod(cls, NSSelectorFromString("setChangeCount:")) != nil
+  }
 
   // MARK: - 回调（主队列）
 
@@ -118,8 +135,12 @@ final class PasteboardEventBridge {
     // @convention(block) 闭包即 ObjC block 对象，转 AnyObject 后强引用防释放
     let blockObject = block as AnyObject
     replacementBlock = blockObject
-    method_setImplementation(method, imp_implementationWithBlock(blockObject))
+    let newIMP = imp_implementationWithBlock(blockObject)
+    method_setImplementation(method, newIMP)
     originalIMP = original
+    installedIMP = newIMP
+    installedMethod = method
+    installedClass = cls
     isInstalled = true
     Logger.info("PasteboardEventBridge: swizzle 已安装（编码 \(encoding)）→ 推送主路径", module: "Clipboard")
     return true
@@ -135,6 +156,9 @@ final class PasteboardEventBridge {
     }
     replacementBlock = nil
     originalIMP = nil
+    installedIMP = nil
+    installedMethod = nil
+    installedClass = nil
     onPasteboardChange = nil
     isInstalled = false
     Logger.info("PasteboardEventBridge: swizzle 已卸载", module: "Clipboard")
