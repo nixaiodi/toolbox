@@ -27,8 +27,13 @@ enum ScrollFlipDecision {
 
   /// 判定一次滚轮事件是否来自鼠标（需要翻转）。
   /// - continuous: scrollWheelEventIsContinuous == 1（触控板；Magic Mouse 除外）
-  /// - momentumPhase: scrollWheelEventMomentumPhase（触控板惯性非 0）
-  /// - scrollPhase: scrollWheelEventScrollPhase（触控板手势非 0）
+  /// - momentumPhase / scrollPhase: 仅作日志参考，**不参与判定**
+  ///
+  /// 2026-10-09 v5.1 修正（用户真机报修「滑动滚轮方向不生效」）：
+  /// v5.0 曾把 momentum/scrollPhase 非 0 的事件判为触控板放行——但部分鼠标
+  /// （小米/罗技等带平滑滚轮或驱动合成的滚轮事件）也带非零 phase 值，
+  /// 导致鼠标滚轮被整批放行、翻转完全失效。教训：**continuous=0 一律按鼠标**
+  /// （v4 的单判从未出错）；momentum/scrollPhase 不能作为独立放行判据。
   static func classify(
     continuous: Bool,
     momentumPhase: Double,
@@ -39,16 +44,9 @@ enum ScrollFlipDecision {
       state.lastEventWasMouse = false
       return .trackpad
     }
-    // continuous=0 但带 momentum/scroll phase：触控板惯性事件，放行
-    if momentumPhase != 0 || scrollPhase != 0 {
-      state.lastEventWasMouse = false
-      return .trackpad
-    }
-    // 两路都无法判定：沿用上一次（对标 Scroll Reverser "assume the same as
-    // last time"，治「偶尔某一下没翻过来」）
-    let kind: ScrollEventKind = state.lastEventWasMouse ? .mouse : .trackpad
-    state.lastEventWasMouse = (kind == .mouse)
-    return kind
+    // continuous=0 一律按鼠标（v5.1 修正，见上）
+    state.lastEventWasMouse = true
+    return .mouse
   }
 
   /// 翻转写回顺序约定（对标 Scroll Reverser 注释坑）：
