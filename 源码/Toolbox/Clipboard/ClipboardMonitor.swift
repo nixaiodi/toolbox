@@ -237,10 +237,12 @@ final class ClipboardMonitor {
     }
     Logger.debug("剪切板捕获触发（\(source)，changeCount=\(count)）", module: "Clipboard")
     let captured = captureCurrentPasteboard()
-    // F12-C 基线防污染（2026-10-09）：读到空/自标记内容时不推进基线——
-    // 旧实现无条件推进 count，daemon 先推后写竞态下基线被污染，
-    // 后续所有变化都"看起来没变" → 永久漏记。只在真正触达内容时推进。
-    if captured || force == false {
+    // F12-C 基线防污染（2026-10-09，2026-10-10 修正 force 分支漏洞）：
+    // 读到空/自标记内容时，无论 force 与否，都不推进基线——
+    // 旧实现 force=true 无条件推进 count，daemon 先推后写竞态下补拍时内容还没写入，
+    // force 补拍读到空却推进基线 → 后续所有变化都"看起来没变" → 永久漏记。
+    // 只在真正触达内容（captured=true）时推进基线。
+    if captured {
       lastChangeCount = count
     }
     // 保留期清理搭捕获节拍车（无独立定时器）

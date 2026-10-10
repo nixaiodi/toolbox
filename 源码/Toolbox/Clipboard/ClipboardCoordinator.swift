@@ -177,7 +177,8 @@ final class ClipboardCoordinator {
     // 打开面板时补一次同步检查：菜单/右键复制（无键盘触发源）在呼出面板时补录。
     // F12-C（2026-10-09）：改 force 强补拍——推送桥静默失效时 changeCount 判断
     // 不可靠（基线可能被污染），force 跳过 count 判断、靠内容哈希去重防重复。
-    monitor.markPushBeat()
+    // ⚠ 2026-10-10 修正：这里不能调 markPushBeat()——面板补拍不是推送心跳，
+    // 调了会刷新 lastPushBeat 导致看门狗 silentFor 永远 < 30s，永远不报警。
     monitor.captureFromPush(force: true)
     let controller = ensurePanel()
     controller.toggle()

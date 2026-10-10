@@ -22,6 +22,12 @@ class WindowHoverTracker: NSObject, ObservableObject {
   private var currentHoverThumbnail: DockAXInspector.MCThumbnail?
   /// 最近一次鼠标移动时间（驱动「鼠标移动期间每秒重遍历快照」，2026-09-18 用户方案）
   private var lastMouseMoveAt: Date = .distantPast
+  /// F12-C 衍生修复（2026-10-10）：hover 切换粘滞——快速移动时 hover 在窗口边界震荡，
+  /// 导致高亮框快速跳动、系统 cursorRect 重算 → 鼠标指针在箭头/I-beam 间闪烁。
+  /// 方案：hover 变化后 stickyDuration 内不接受切换到另一个窗口（只接受切换到 nil），
+  /// 避免 UI 高频刷新。正常 hover 切换（停留 > stickyDuration）仍立即响应。
+  private static let stickyDuration: TimeInterval = 0.2
+  private var lastHoverChangeAt: CFAbsoluteTime = 0
 
   init(dockInspector: DockAXInspector) {
     self.dockInspector = dockInspector
@@ -269,10 +275,26 @@ class WindowHoverTracker: NSObject, ObservableObject {
       changed = (oldWindow != nil) != (newWindow != nil)
     }
 
+    // F12-C 衍生修复（2026-10-10）：hover 切换粘滞。
+    // 快速移动鼠标时 hover 在窗口边界震荡 → 高亮框快速跳动 → 指针闪烁。
+    // 粘滞规则：切换到另一个窗口（非 nil）时，若距上次切换 < stickyDuration，拒绝更新；
+    // 切换到 nil（miss）总是接受（立即隐藏高亮框，不会有闪烁）。
+    if changed, let new = newWindow, oldWindow != nil {
+      let now = CFAbsoluteTimeGetCurrent()
+      if now - lastHoverChangeAt < Self.stickyDuration {
+        // 粘滞期内拒绝切换到另一个窗口，但更新 bounds（同窗重排仍需补画）
+        lock.lock()
+        currentHoverWindow = new
+        lock.unlock()
+        return
+      }
+    }
+
     if changed {
       lock.lock()
       currentHoverWindow = newWindow
       lock.unlock()
+      lastHoverChangeAt = CFAbsoluteTimeGetCurrent()
       if let n = newWindow {
         Logger.info("Hover changed → '\(n.ownerName)' wid=\(n.windowID) bounds=\(n.bounds)", module: "HoverTrack")
       } else {
