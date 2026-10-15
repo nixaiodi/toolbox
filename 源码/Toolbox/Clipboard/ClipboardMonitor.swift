@@ -84,12 +84,36 @@ final class ClipboardMonitor {
     CFAbsoluteTimeGetCurrent() - lastPushBeat
   }
 
-  /// 剪贴板有未被捕获的变化（changeCount 已越过基线）：推送桥失效的直接信号
-  var hasUnseenChange: Bool { pasteboard.changeCount != lastChangeCount }
+  /// 剪贴板有未被捕获的变化（changeCount 已越过基线）：推送桥失效的直接信号。
+  /// F12-E（2026-10-15）：自愈探测窗口内豁免——探测/恢复的 clearContents 会推
+  /// changeCount 但基线不收口（补拍读到空板），hasUnseenChange 从此永真 →
+  /// 看门狗每 30~60s 误判桥死 → 写探测 marker 死循环（真机日志 16:22~16:49 每分钟一条）。
+  var hasUnseenChange: Bool {
+    if inProbeWindow { return false }
+    return pasteboard.changeCount != lastChangeCount
+  }
+
+  /// 自愈探测豁免窗口（探测开始置位，恢复收口后清除）
+  private(set) var inProbeWindow = false
+  func beginProbeWindow() {
+    inProbeWindow = true
+  }
+  /// 结束探测窗口并主动补拍收口基线（把探测/恢复期间的 changeCount 增量吃掉）
+  func endProbeWindowAndSettle() {
+    inProbeWindow = false
+    captureFromPush(force: true)
+  }
 
   /// 推送桥心跳（PasteboardEventBridge 回调入口处打点；收到即桥活着 → 急救收口）
+  /// F12-D（2026-10-12）：软失败归零移到此处——只有真心跳到达才算桥活。
+  /// 旧实现 reinstallAndVerify 里 install 成功就归零，重装 17 次全成功、心跳一次没来，
+  /// 计数永远 0↔1 打转，永远走不到「连续 3 次软失败 → 降级轮询」兜底。
   func markPushBeat() {
     lastPushBeat = CFAbsoluteTimeGetCurrent()
+    if softFailureCount > 0 {
+      softFailureCount = 0
+      Logger.info("剪切板自愈：推送心跳恢复 → 软失败计数归零", module: "Clipboard")
+    }
     if rescuePollingTimer != nil {
       stopRescuePolling()
       Logger.info("剪切板急救收口：推送桥心跳恢复 → 回推送主路径", module: "Clipboard")
@@ -128,6 +152,9 @@ final class ClipboardMonitor {
     isRunning = true
     lastChangeCount = pasteboard.changeCount
     lastPushBeat = CFAbsoluteTimeGetCurrent()
+    // F12-E：启动时清理历史自愈探测痕迹（旧逻辑只在写新探测前删上一条，
+    // 面板里永远挂着最新一条 verify 记录）
+    store.deleteVerificationRecords()
     startWatchdog()
     Logger.info("剪切板捕获启动（F-12 推送主路径；无全局键盘监听）", module: "Clipboard")
   }

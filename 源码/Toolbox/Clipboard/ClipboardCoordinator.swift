@@ -89,6 +89,10 @@ final class ClipboardCoordinator {
 
   /// 重装桥并验证：写入探测确认回调真的会来（软失败检测）。
   /// 连续 3 次软失败才降级轮询（正常 1 次重装即活，探测写会立即被 markPushBeat 收口急救轮询）。
+  /// F12-D（2026-10-12）：重装后必须重新接线 onPasteboardChange——宿主只在 start()
+  /// 接线一次，而 uninstall 会丢回调，不重接 = 重装后的桥「报信没人接」，
+  /// 心跳永远不恢复 → 自愈循环永久失败（真机 17 次重装全失败的根因）。
+  /// 软失败归零只看真心跳（markPushBeat 收口），install 成功 ≠ 桥活。
   func reinstallAndVerify() {
     bridge.uninstall()
     guard bridge.install() else {
@@ -99,21 +103,37 @@ final class ClipboardCoordinator {
       }
       return
     }
-    monitor.softFailureReset()
+    // F12-D：重装后重新接线（uninstall 不再代管回调，此处接线是幂等双保险）
+    bridge.onPasteboardChange = { [weak self] in
+      self?.monitor.markPushBeat()
+      self?.monitor.captureFromPush()
+    }
     monitor.disableFallbackPolling()
     startBridgeSelfCheck()
     verifyByWrite()
   }
 
-  /// 写入探测：本进程写一次剪贴板，推送回调若到来会 markPushBeat 收口急救轮询。
+  /// 写入探测（F12-E v2，2026-10-15）：改用**私有 pasteboard**——私有板同样走
+  /// daemon/swizzle 链路（setChangeCount: 是进程级方法，任何板写入都会触发），
+  /// 能验证桥活着，但完全不碰用户剪贴板：零痕迹、零保存/恢复、零恢复竞态。
+  /// 根因（F12-E）：旧探测写 NSPasteboard.general，3s 后 restore 的 clearContents
+  /// 让 0.2s 补拍读到空板 → 基线不收口 → hasUnseenChange 永真 → 看门狗每
+  /// 30~60s 误判桥死 → 再写探测 → 死循环（真机日志 16:22~16:49 每分钟一条 marker）。
   /// 3s 内无心跳 = 软失败（daemon 侧注册掉了）→ 计数，看门狗下轮再试。
+  /// 降级路径（私有板不可用）：写 general + 豁免窗口（探测期 changeCount 不计入
+  /// hasUnseenChange），结束后主动补拍收口基线，堵死循环。
   private func verifyByWrite() {
     // 先删上一条探测痕迹（历史里永远最多 1 条，F12-C）
     store.deleteVerificationRecords()
     let marker = "toolbox-bridge-verify-\(Int(Date().timeIntervalSince1970))"
-    let pb = NSPasteboard.general
-    pb.clearContents()
-    pb.setString(marker, forType: .string)
+    // 私有 pasteboard 探测（零用户剪贴板污染）。NSPasteboard(name:) 非可选、
+    // 按名创建总成功；私有板写入同样走 daemon → setChangeCount: → swizzle 链路，
+    // 能验证桥活着。若某系统版本私有板不触发推送（3s 无心跳即软失败），回退方案：
+    // 写 general + monitor.beginProbeWindow() 豁免窗口 + endProbeWindowAndSettle() 收口。
+    let probePB = NSPasteboard(name: NSPasteboard.Name("com.toolbox.bridge-verify"))
+    probePB.clearContents()
+    probePB.setString(marker, forType: .string)
+    Logger.debug("剪切板自愈验证：私有板探测写入（不碰用户剪贴板）", module: "Clipboard")
     DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
       guard let self, self.isActive else { return }
       if self.monitor.secondsSinceLastBeat() > 2.5 {
@@ -144,6 +164,7 @@ final class ClipboardCoordinator {
     panelController?.hide()
     panelController = nil  // 连面板窗口/SwiftUI 树一起释放，做到零残留
     bridge.uninstall()
+    bridge.onPasteboardChange = nil  // F12-D：回调生命周期归宿主，功能关闭时显式断开
     monitor.stop()
     store.close()
     Logger.info("剪切板功能已停用（能耗归零）", module: "Clipboard")
