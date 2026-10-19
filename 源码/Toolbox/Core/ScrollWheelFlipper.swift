@@ -1,21 +1,23 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
 // ScrollWheelFlipper.swift
-// 鼠标滚轮方向翻转器（2026-10-15 v6：独立回调线程 + 字段写回开关）
+// 鼠标滚轮方向翻转器（2026-10-19 v7：tap 生命周期修正）
 //
-// v6 架构（方案 A，对标调研见 文档/评估报告/2026-10-09-滚轮翻转开源对标调研.md）：
-//   v5（常驻 tap + 挂主 RunLoop + 三组字段全写）遗留两个嫌疑根因：
-//   1) 回调排队在主 RunLoop（.commonModes），与 MC hover/剪贴板等共用主线程，
-//      主线程卡顿 + tap 超时禁用/恢复的瞬间事件流断裂 → 滚轮「一下一下不跟手」。
-//      对标 Scroll Reverser：tap 回调跑在独立串行队列的 RunLoop，与主线程解耦。
-//   2) 无条件三组字段全写（Delta/FixedPt/Point 全翻），对标 LinearMouse
-//      ReverseScrollingTransformer：只翻 DeltaAxis，系统按内部系数重算其余字段；
-//      三组全写存在双重翻转/平滑打架风险（v4 漏 FixedPt 与 v5 全写之间取中）。
-//   字段策略做成编译开关 scrollFlipWriteAllFields：默认 false（只翻 Delta，
-//   LinearMouse 语义）；真机 A/B 手感不佳改 true（回退 v5 全写语义）。
-// 红线不变：掩码只挂 scrollWheel（绝不挂 mouseMoved）；触控板 continuous=1 早退。
-// 线程模型：tap 挂独立串行队列 RunLoop；decisionState 与 tap 属性一律走 lock
-//   （v5 靠「主 RunLoop 独占」免锁的前提随线程分离失效）。
+// v6（2026-10-15）把 tap 挂到 DispatchQueue 的 RunLoop 上，并用 destroyTap() 里
+// 排队的 block 去 CFRunLoopStop——**串行队列线程一旦进入 CFRunLoopRun 就永远回不来**，
+// 之后排进该队列的任何 block（停止 RunLoop / 新 tap 加源 / tapEnable）都永不执行。
+// 结果：睡眠唤醒（systemWillSleep → suspend() → destroyTap()，唤醒 → resume()）
+// 或「翻转滚轮」开关关→开后，新 tap 建出来却永远 enable 不了 → 翻转彻底失效，
+// 直到重启 App。真机取证：进程 2026-10-16 13:27 启动，此后系统睡眠多次，
+// 用户 2026-10-19 报修「鼠标反转失效」。
+//
+// v7 线程模型：
+//   - tap 挂**独立 Thread** 的 RunLoop（控制块不再和 RunLoop 抢同一个持有者）；
+//   - suspend()/resume() 只 enable/disable tap，不销毁线程（睡眠不再杀 tap）；
+//   - uninstall()/重建才 CFRunLoopStop（线程安全，可从任意线程调）+ 世代号防旧线程回写；
+//   - install() 发现 tap 在但被禁用（系统静默禁用）→ 当场 enable，失败即重建。
+// 红线不变：掩码只挂 scrollWheel（绝不挂 mouseMoved）；触控板 continuous=1 早退；
+// 空闲零 Timer 零唤醒（tap 是被动端口）。
 
 import Combine
 import CoreGraphics
@@ -25,25 +27,32 @@ import Foundation
 /// true = v5 三组全写语义）。手感不佳把这里改 true 重编即可回退。
 private let scrollFlipWriteAllFields = false
 
-/// 鼠标滚轮方向翻转器（v6 独立回调线程专用 tap）
+/// 鼠标滚轮方向翻转器（专用线程 + 常驻 tap）
 final class ScrollWheelFlipper {
 
   private let settingsService: SettingsService
+
+  /// tap 专用线程与它的 RunLoop（⚠ 绝不能用 DispatchQueue 承载 CFRunLoopRun，
+  /// 原因见文件头 v7 说明）
+  private var tapThread: Thread?
+  private var tapRunLoop: CFRunLoop?
   private var tap: CFMachPort?
   private var runLoopSource: CFRunLoopSource?
 
-  /// tap 回调专用串行队列 + RunLoop（对标 Scroll Reverser：与主线程解耦，
-  /// 主线程卡顿不再表现为滚轮不灵敏）
-  private static let tapQueue = DispatchQueue(label: "com.toolbox.scrollflip.tap", qos: .userInteractive)
-  private static var tapRunLoop: CFRunLoop?
+  /// 世代号：每次销毁 +1，旧线程迟到的状态回写一律丢弃
+  private var generation: Int = 0
 
   private var _isEnabled: Bool = false
-  /// 全部共享状态（tap / runLoopSource / _isEnabled / decisionState）统一走此锁
-  /// （v5 靠主 RunLoop 独占免锁的前提随线程分离失效，必须显式加锁）
+  /// 共享状态（tap / source / 开关）统一走此锁（回调在专用线程，主线程会并发读写）
   private let lock = NSLock()
 
   /// 判定状态（信息不足沿用上次，门禁 ScrollFlipDecisionTests 钉死）
   private var decisionState = ScrollFlipDecisionState()
+
+  /// tap 被系统禁用后自动复活的日志节流（避免异常机型刷屏）
+  private var reviveLogCount = 0
+
+  private var cancellables = Set<AnyCancellable>()
 
   var isEnabled: Bool {
     lock.lock()
@@ -66,8 +75,6 @@ final class ScrollWheelFlipper {
       .store(in: &cancellables)
   }
 
-  private var cancellables = Set<AnyCancellable>()
-
   deinit {
     uninstall()
     cancellables.removeAll()
@@ -79,12 +86,24 @@ final class ScrollWheelFlipper {
     updateState()
   }
 
+  /// 安装/复用 tap。已有 tap 时只做一次 enable 自检（治系统静默禁用）。
   @discardableResult
   func install() -> Bool {
     guard isEnabled else { return false }
-    createTapIfNeeded()
-    Logger.info("ScrollWheelFlipper: 就绪（v6 独立回调线程，掩码仅 scrollWheel）", module: "ScrollFlip")
-    return currentTap() != nil
+    if let existing = currentTap() {
+      if isTapThreadAlive() {
+        let ok = ensureTapEnabled(existing)
+        Logger.info("ScrollWheelFlipper: 复用常驻 tap（enable=\(ok)）", module: "ScrollFlip")
+        return ok
+      }
+      // tap 在但线程已退出：先清干净再重建
+      Logger.warning("ScrollWheelFlipper: tap 在位但线程已退出 → 重建", module: "ScrollFlip")
+      destroyTap()
+    }
+    createTap()
+    let ok = currentTap() != nil
+    Logger.info("ScrollWheelFlipper: 就绪（v7 专用线程，掩码仅 scrollWheel，tap=\(ok)）", module: "ScrollFlip")
+    return ok
   }
 
   func uninstall() {
@@ -100,19 +119,32 @@ final class ScrollWheelFlipper {
     }
   }
 
-  /// 权限丢失挂起：销毁 tap（权限失效时 tap 本就收不到事件，销毁即干净状态）
+  /// 权限丢失/睡眠：只停用 tap，**不销毁线程**（v6 的 destroy 会永久杀死回调线程）
   func suspend() {
-    destroyTap()
-    Logger.info("ScrollWheelFlipper suspended", module: "ScrollFlip")
+    let t = currentTap()
+    if let t {
+      CGEvent.tapEnable(tap: t, enable: false)
+    }
+    Logger.info("ScrollWheelFlipper suspended（tap 停用，线程保留）", module: "ScrollFlip")
   }
 
+  /// 唤醒/补授：重新 enable；线程或 tap 不可用则重建
   func resume() {
     guard isEnabled else { return }
-    _ = install()
-    Logger.info("ScrollWheelFlipper resumed", module: "ScrollFlip")
+    if let t = currentTap(), isTapThreadAlive() {
+      if !ensureTapEnabled(t) {
+        Logger.warning("ScrollWheelFlipper: resume 时 tap 无法启用 → 重建", module: "ScrollFlip")
+        destroyTap()
+        createTap()
+      }
+    } else {
+      if currentTap() != nil { destroyTap() }
+      createTap()
+    }
+    Logger.info("ScrollWheelFlipper resumed（tap 在位=\(currentTap() != nil)）", module: "ScrollFlip")
   }
 
-  // MARK: - 共享状态访问（全部走 lock）
+  // MARK: - 共享状态（全部走 lock）
 
   private func currentTap() -> CFMachPort? {
     lock.lock()
@@ -120,20 +152,28 @@ final class ScrollWheelFlipper {
     return tap
   }
 
-  private func setTapState(tap: CFMachPort?, source: CFRunLoopSource?) {
+  /// tap 线程是否还活着（含「刚建好、RunLoop 尚未登记」的启动窗口——
+  /// 该窗口里绝不能判定为死线程，否则连续两次 install() 会把刚建好的 tap 拆掉）
+  private func isTapThreadAlive() -> Bool {
     lock.lock()
     defer { lock.unlock() }
-    self.tap = tap
-    self.runLoopSource = source
+    return tapThread != nil
   }
 
-  // MARK: - 常驻 tap（v6：独立串行队列 RunLoop，创建一次靠回调自动复活）
+  /// 确保 tap 处于启用态；返回最终状态
+  private func ensureTapEnabled(_ tap: CFMachPort) -> Bool {
+    if CGEvent.tapIsEnabled(tap: tap) { return true }
+    CGEvent.tapEnable(tap: tap, enable: true)
+    return CGEvent.tapIsEnabled(tap: tap)
+  }
 
-  private func createTapIfNeeded() {
+  // MARK: - 常驻 tap（专用线程）
+
+  private func createTap() {
     guard currentTap() == nil else { return }
     // 红线（G1）：掩码只挂 scrollWheel 一位，绝不挂 mouseMoved
     let mask: CGEventMask = 1 << CGEventType.scrollWheel.rawValue
-    let tap = CGEvent.tapCreate(
+    guard let newTap = CGEvent.tapCreate(
       tap: .cgSessionEventTap,
       place: .headInsertEventTap,
       options: .defaultTap,
@@ -144,75 +184,110 @@ final class ScrollWheelFlipper {
         return flipper.tapCallback(type: type, event: event)
       },
       userInfo: Unmanaged.passUnretained(self).toOpaque()
-    )
-    guard let tap else {
-      Logger.error("ScrollWheelFlipper: tap 创建失败", module: "ScrollFlip")
+    ) else {
+      Logger.error("ScrollWheelFlipper: tap 创建失败（辅助功能权限？）", module: "ScrollFlip")
       return
     }
-    let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-    setTapState(tap: tap, source: source)
-    // 独立串行队列的 RunLoop（对标 Scroll Reverser）：tap 回调不再排队主线程，
-    // 主线程卡顿/MC hover 不再拖慢滚轮事件链
-    Self.tapQueue.async {
+    let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, newTap, 0)
+
+    lock.lock()
+    generation += 1
+    let gen = generation
+    tap = newTap
+    runLoopSource = source
+    lock.unlock()
+
+    let thread = Thread { [weak self] in
+      guard let self else { return }
       let runLoop = CFRunLoopGetCurrent()
+      self.lock.lock()
+      guard self.generation == gen else {          // 已被销毁/重建 → 本线程作废
+        self.lock.unlock()
+        return
+      }
+      self.tapRunLoop = runLoop
+      self.lock.unlock()
+
       CFRunLoopAddSource(runLoop, source, .commonModes)
-      CGEvent.tapEnable(tap: tap, enable: true)
-      Self.tapRunLoop = runLoop
-      CFRunLoopRun()   // 常驻：本队列专用于 tap 回调
+      CGEvent.tapEnable(tap: newTap, enable: true)
+      if !CGEvent.tapIsEnabled(tap: newTap) {
+        Logger.error("ScrollWheelFlipper: tap enable 后仍被系统禁用（权限/系统策略）", module: "ScrollFlip")
+      }
+      CFRunLoopRun()
+
+      // RunLoop 退出（uninstall/销毁）：只清理本世代状态
+      self.lock.lock()
+      if self.generation == gen {
+        self.tapRunLoop = nil
+        self.tap = nil
+        self.runLoopSource = nil
+        self.tapThread = nil
+      }
+      self.lock.unlock()
     }
+    thread.name = "com.toolbox.scrollflip.tap"
+    thread.qualityOfService = .userInteractive
+    thread.stackSize = 512 * 1024
+
+    lock.lock()
+    tapThread = thread
+    lock.unlock()
+    thread.start()
   }
 
   private func destroyTap() {
-    // 先在 tap 队列上停掉 RunLoop，再失效端口（顺序防竞态）
-    Self.tapQueue.async {
-      if let runLoop = Self.tapRunLoop {
-        CFRunLoopStop(runLoop)
-        Self.tapRunLoop = nil
-      }
-    }
-    let (t, s) = {
-      self.lock.lock()
-      defer { self.lock.unlock() }
-      let t = self.tap
-      let s = self.runLoopSource
-      self.tap = nil
-      self.runLoopSource = nil
-      return (t, s)
-    }()
+    var t: CFMachPort?
+    var s: CFRunLoopSource?
+    var rl: CFRunLoop?
+
+    lock.lock()
+    generation += 1                        // 旧线程的回写一律作废
+    t = tap
+    s = runLoopSource
+    rl = tapRunLoop
+    tap = nil
+    runLoopSource = nil
+    tapRunLoop = nil
+    tapThread = nil
+    lock.unlock()
+
     if let t {
       CGEvent.tapEnable(tap: t, enable: false)
-      CFMachPortInvalidate(t)
+    }
+    if let rl {
+      CFRunLoopStop(rl)                    // 线程安全：可从主线程调，让该线程退出 RunLoop
     }
     if let s {
       CFRunLoopSourceInvalidate(s)
     }
+    if let t {
+      CFMachPortInvalidate(t)
+    }
   }
 
-  // MARK: - tap 回调（运行在独立串行队列）
+  // MARK: - tap 回调（运行在专用线程）
 
   private func tapCallback(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
     // 对标 Scroll Reverser：tap 被禁通知是控制消息不是 NSEvent，
     // 必须先处理再转 NSEvent（否则抛异常且 tap 无法恢复）。
-    // v6：tap 属性与复活全部收敛到 lock 内（消除 v5 的跨线程属性竞态）
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-      lock.lock()
-      let t = tap
-      let alreadyEnabled = t.map { CGEvent.tapIsEnabled(tap: $0) } ?? true
-      lock.unlock()
-      if let t, !alreadyEnabled {
+      let t = currentTap()
+      if let t, !CGEvent.tapIsEnabled(tap: t) {
         CGEvent.tapEnable(tap: t, enable: true)
+        if reviveLogCount < 3 {
+          reviveLogCount += 1
+          Logger.warning("ScrollWheelFlipper: tap 被系统禁用（\(type == .tapDisabledByTimeout ? "超时" : "用户输入")）→ 已自动复活", module: "ScrollFlip")
+        }
       }
       return Unmanaged.passUnretained(event)
     }
     return handle(type: type, event: event)
   }
 
-  // MARK: - 事件处理（v6：双早退 + 字段策略开关）
+  // MARK: - 事件处理（判定 + 字段写回）
 
   private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
-    lock.lock()
-    guard type == .scrollWheel, _isEnabled else {
-      lock.unlock()
+    guard type == .scrollWheel, isEnabled else {
       return Unmanaged.passUnretained(event)
     }
     // v5.1 判定（门禁 ScrollFlipDecisionTests 钉死同一份逻辑）：
@@ -223,7 +298,6 @@ final class ScrollWheelFlipper {
       scrollPhase: event.getDoubleValueField(.scrollWheelEventScrollPhase),
       state: &decisionState
     )
-    lock.unlock()
     if kind != .mouse {
       return Unmanaged.passUnretained(event)
     }
@@ -235,11 +309,8 @@ final class ScrollWheelFlipper {
   /// - false（LinearMouse 语义，默认）：只翻 DeltaAxis1/2，系统按内部系数重算
   ///   FixedPt/Point——消除 v5 三组全写的双重翻转/平滑打架风险
   /// - true（v5 全写语义，回退用）：先读全所有字段，再按 Delta → FixedPt → Point 顺序写回
-  ///   （Scroll Reverser 注释坑：先设 DeltaAxis 会令 macOS 按 8x 系数内部重算
-  ///   PointDeltaAxis；逐字段读一个写一个恰好踩在丢平滑滚动的坑边）
   private func flipEvent(_ event: CGEvent) {
     if scrollFlipWriteAllFields {
-      // --- v5 全写语义（回退开关）---
       let delta1 = event.getIntegerValueField(.scrollWheelEventDeltaAxis1)
       let delta2 = event.getIntegerValueField(.scrollWheelEventDeltaAxis2)
       let fixed1 = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1)
@@ -259,12 +330,33 @@ final class ScrollWheelFlipper {
         event.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: -point2)
       }
     } else {
-      // --- v6 Delta-only 语义（LinearMouse 对标，默认）---
       let delta1 = event.getIntegerValueField(.scrollWheelEventDeltaAxis1)
       let delta2 = event.getIntegerValueField(.scrollWheelEventDeltaAxis2)
-      event.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: -delta1)
-      if delta2 != 0 {
-        event.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: -delta2)
+      if delta1 != 0 || delta2 != 0 {
+        event.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: -delta1)
+        if delta2 != 0 {
+          event.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: -delta2)
+        }
+      } else {
+        // 兜底（2026-10-19）：部分平滑滚轮驱动会发「Delta 全零、只带 FixedPt/Point」
+        // 的事件，只翻 Delta 等于整批漏翻（与 2026-10-09「方向不生效」同类症状）。
+        // 仅当 Delta 全零时才翻这两组，不会与系统按 Delta 重算的路径双重翻转。
+        let fixed1 = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1)
+        let fixed2 = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2)
+        let point1 = event.getDoubleValueField(.scrollWheelEventPointDeltaAxis1)
+        let point2 = event.getDoubleValueField(.scrollWheelEventPointDeltaAxis2)
+        if fixed1 != 0 || fixed2 != 0 {
+          event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: -fixed1)
+          if fixed2 != 0 {
+            event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: -fixed2)
+          }
+        }
+        if point1 != 0 || point2 != 0 {
+          event.setDoubleValueField(.scrollWheelEventPointDeltaAxis1, value: -point1)
+          if point2 != 0 {
+            event.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: -point2)
+          }
+        }
       }
     }
   }
