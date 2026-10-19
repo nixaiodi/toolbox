@@ -405,6 +405,14 @@ final class SelectionView: NSView {
                     overlayDirty = true
                     onSelectionConfirmed?(sel)
                 }
+            case 8 where event.modifierFlags.contains(.command):   // ⌘C：直接复制选区
+                // 2026-10-19 用户报修「截图后粘贴的是上一个截图」：覆盖层此前把 C
+                // 当静默备用位吞掉（见 .annotating 的 6/7/8/9/11 分支），用户按
+                // 习惯「框选 → ⌘C」时毫无反应，剪贴板仍是上一张 → 粘贴自然粘到旧图。
+                if let sel = selectionRect, sel.width >= 8, sel.height >= 8 {
+                    confirmedRect = sel; phase = .annotating
+                    onRequestFinish?()
+                }
             default: super.keyDown(with: event)
             }
 
@@ -415,6 +423,13 @@ final class SelectionView: NSView {
             // 否则 ⇧⌘Z 重做同样失效（同批修复）。
             if event.modifierFlags.contains(.command), chars == "z" || chars == "Z" {
                 if event.modifierFlags.contains(.shift) { redo() } else { undo() }
+                break
+            }
+            // ⌘C：复制到剪贴板（2026-10-19）。必须与 ⌘Z 一样抢在 6/7/8/9/11
+            // 静默备用位之前——否则 C 被整颗吞掉，用户以为复制了，实际剪贴板
+            // 还停在上一次的截图（用户报修「粘贴的是上一个截图」的成因之一）。
+            if event.modifierFlags.contains(.command), chars == "c" || chars == "C" {
+                onRequestFinish?()
                 break
             }
             switch event.keyCode {
