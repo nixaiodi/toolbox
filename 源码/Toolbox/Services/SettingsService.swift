@@ -65,44 +65,7 @@ class SettingsService: ObservableObject {
   /// 解锁唯一途径是长按 ⌘L 三秒（CleaningModeController），菜单栏右键可鼠标强制解锁。
   @Published var isCleaningModeActive: Bool = false
 
-  // MARK: - 剪切板（F1）
-
-  /// 剪切板历史功能开关（默认 true，李工明确要求此功能）
-  @Published var enableClipboardHistory: Bool {
-    didSet {
-      UserDefaults.standard.set(enableClipboardHistory, forKey: AppSettings.enableClipboardHistory)
-    }
-  }
-
-  /// 呼出剪切板面板的快捷键 keyCode（Carbon 虚拟键码，默认 9 = V）
-  @Published var clipboardHotkeyCode: Int {
-    didSet {
-      UserDefaults.standard.set(clipboardHotkeyCode, forKey: AppSettings.clipboardHotkeyCode)
-    }
-  }
-
-  /// 呼出剪切板面板的快捷键修饰键（Carbon modifier 掩码，默认 optionKey = 2048）
-  @Published var clipboardHotkeyModifiers: Int {
-    didSet {
-      UserDefaults.standard.set(clipboardHotkeyModifiers, forKey: AppSettings.clipboardHotkeyModifiers)
-    }
-  }
-
-  /// 历史保留天数（0 = 不自动清理；可选 1/7/30，默认 30）
-  @Published var clipboardRetentionDays: Int {
-    didSet {
-      UserDefaults.standard.set(clipboardRetentionDays, forKey: AppSettings.clipboardRetentionDays)
-    }
-  }
-
-  /// 历史条数上限（默认 200）
-  @Published var clipboardMaxItems: Int {
-    didSet {
-      UserDefaults.standard.set(clipboardMaxItems, forKey: AppSettings.clipboardMaxItems)
-    }
-  }
-
-  /// 工具箱统一数据根目录（空字符串 = 默认路径；剪切板/截图数据目录均由此派生，F4-3）
+  /// 工具箱统一数据根目录（空字符串 = 默认路径；截图数据目录由此派生，F4-3）
   @Published var toolboxStorageRoot: String {
     didSet {
       UserDefaults.standard.set(toolboxStorageRoot, forKey: AppSettings.toolboxStorageRoot)
@@ -121,25 +84,16 @@ class SettingsService: ObservableObject {
   // MARK: - Initialization
 
   init() {
-    // 旧存储设置键一次性升级（F4-3：clipboardStoragePath → toolboxStorageRoot），
-    // 必须先于任何键读取执行，保证后续读到的是换算后的数据根目录
-    ToolboxStorage.migrateLegacyClipboardKeyIfNeeded()
     self.enableCmdQ = UserDefaults.standard.object(forKey: AppSettings.enableCmdQ) as? Bool ?? true
     self.enableCmdW = UserDefaults.standard.object(forKey: AppSettings.enableCmdW) as? Bool ?? true
     self.autoLaunch = UserDefaults.standard.object(forKey: AppSettings.autoLaunch) as? Bool ?? false
     self.isPaused = UserDefaults.standard.object(forKey: AppSettings.isPaused) as? Bool ?? false
     self.enableEdgeDock = UserDefaults.standard.object(forKey: AppSettings.enableEdgeDock) as? Bool ?? true
     self.enableScrollWheelFlip = UserDefaults.standard.object(forKey: AppSettings.enableScrollWheelFlip) as? Bool ?? false
-    self.enableClipboardHistory = UserDefaults.standard.object(forKey: AppSettings.enableClipboardHistory) as? Bool ?? true
-    self.clipboardHotkeyCode = UserDefaults.standard.object(forKey: AppSettings.clipboardHotkeyCode) as? Int ?? 9
-    self.clipboardHotkeyModifiers = UserDefaults.standard.object(forKey: AppSettings.clipboardHotkeyModifiers) as? Int ?? 2048
-    self.clipboardRetentionDays = UserDefaults.standard.object(forKey: AppSettings.clipboardRetentionDays) as? Int ?? 30
-    self.clipboardMaxItems = UserDefaults.standard.object(forKey: AppSettings.clipboardMaxItems) as? Int ?? 200
     self.toolboxStorageRoot = UserDefaults.standard.string(forKey: AppSettings.toolboxStorageRoot) ?? ""
     self.enableScreenshot = UserDefaults.standard.object(forKey: AppSettings.enableScreenshot) as? Bool ?? true
     // A-2：启动时对已有数据目录补一次 700（旧版创建的可能是 755）
     ToolboxStorage.ensureProtectedDirectory(ToolboxStorage.root)
-    ToolboxStorage.ensureProtectedDirectory(ToolboxStorage.clipboardDirectory)
     ToolboxStorage.ensureProtectedDirectory(ToolboxStorage.screenshotSaveDirectory)
     // F-4：ScreenshotHistory 目录已随截图历史归档功能整删，不再创建
   }

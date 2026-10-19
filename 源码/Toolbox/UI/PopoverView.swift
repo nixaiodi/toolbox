@@ -5,18 +5,17 @@
 
 import SwiftUI
 
-/// Popover 选中标签（顺序即面板展示顺序：李工 2026-08-24 指定截图、剪切板居前）
+/// Popover 选中标签（顺序即面板展示顺序：截图居前）
+/// 2026-10-19：剪切板 tab 随剪切板模块整删（用户裁定：不为剪贴板历史付任何功耗）。
 enum PopoverTab: Int, CaseIterable {
   case screenshot = 0
-  case clipboard = 1
-  case missionControl = 2
-  case edgeDock = 3
-  case cleaningMode = 4
+  case missionControl = 1
+  case edgeDock = 2
+  case cleaningMode = 3
 
   var title: String {
     switch self {
     case .screenshot: return "截图"
-    case .clipboard: return "剪切板"
     case .missionControl: return "调度中心"
     case .edgeDock: return "窗口吸附"
     case .cleaningMode: return "清理模式"
@@ -189,8 +188,6 @@ struct PopoverView: View {
         FeatureToggleView(settingsService: settingsService)
       case .edgeDock:
         EdgeDockSettingsView(settingsService: settingsService)
-      case .clipboard:
-        ClipboardSettingsView(settingsService: settingsService)
       case .cleaningMode:
         CleaningModeView(settingsService: settingsService)
       case .screenshot:

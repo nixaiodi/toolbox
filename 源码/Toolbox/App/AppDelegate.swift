@@ -38,12 +38,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   private var cleaningModeController: CleaningModeController?
 
-  // MARK: - 剪切板（F1）
-
-  private var clipboardCoordinator: ClipboardCoordinator?
-  private var clipboardEnableCancellable: AnyCancellable?
-  private var clipboardHotkeyCancellable: AnyCancellable?
-
   // MARK: - 截图（F3，原独立应用「轻截图」并入）
 
   private var screenshotModule: ScreenshotModule?
@@ -116,9 +110,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     )
     self.menuBarController = menuBar
 
-    // 4.5 剪切板模块（F1）：不依赖权限，随功能开关启停
-    setupClipboard(settings: settings)
-
     // 4.6 截图模块（F3，原独立应用「轻截图」并入）：仅需屏幕录制权限（宿主已持有），
     //     随 enableScreenshot 开关启停；热键动作时点检查 isPaused（与其他模块一致）
     let screenshot = ScreenshotModule()
@@ -183,7 +174,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     windowHoverTracker?.stopTracking()
     highlightManager?.endSession()   // BUG-2i：睡眠前收口 MC 会话（隐藏红点 + 注销会话期 tap），与正常失活路径对称
     eventTapManager?.uninstall()
-    clipboardCoordinator?.suspend()
     Logger.info("System going to sleep — all components suspended", module: "AppDelegate")
   }
 
@@ -194,9 +184,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     scrollWheelFlipper?.resume()
     missionControlDetector?.startDetection()  // 重启MC检测（含Dock observer注册 + 状态重置）
     eventTapManager?.install()
-    if settingsService?.enableClipboardHistory == true {
-      clipboardCoordinator?.resume()  // 唤醒重启监听（内部重新基线 changeCount）
-    }
     Logger.info("System woke up — all components resumed", module: "AppDelegate")
   }
 
@@ -208,52 +195,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     edgeDockCoordinator?.uninstall()
     edgeDockCoordinator = nil
     AppDelegate.sharedEdgeDock = nil
-    clipboardCoordinator?.stop()
-    clipboardCoordinator = nil
     screenshotModule?.stop()
     screenshotModule = nil
     teardownCoreEngine()
     // 历史版本可能禁用过原生分屏；退出前再兜底还原一次（幂等）
     AppDelegate.restoreNativeWindowTilingIfDisabled()
     Logger.info("Application will terminate", module: "AppDelegate")
-  }
-
-  // MARK: - 剪切板（F1）
-
-  /// 初始化剪切板模块：按开关启停；快捷键变化即时重注册
-  private func setupClipboard(settings: SettingsService) {
-    let store = ClipboardStore()
-    let monitor = ClipboardMonitor(store: store, settingsService: settings)
-    let coordinator = ClipboardCoordinator(settingsService: settings, store: store, monitor: monitor)
-    self.clipboardCoordinator = coordinator
-
-    if settings.enableClipboardHistory {
-      coordinator.start()
-    } else {
-      Logger.info("剪切板功能当前为关闭状态，跳过启动", module: "AppDelegate")
-    }
-
-    clipboardEnableCancellable = settings.$enableClipboardHistory
-      .dropFirst()
-      .removeDuplicates()
-      .receive(on: DispatchQueue.main)
-      .sink { enabled in
-        if enabled {
-          coordinator.start()
-        } else {
-          coordinator.stop()
-        }
-      }
-
-    clipboardHotkeyCancellable = Publishers.CombineLatest(
-      settings.$clipboardHotkeyCode,
-      settings.$clipboardHotkeyModifiers
-    )
-    .dropFirst()
-    .receive(on: DispatchQueue.main)
-    .sink { [weak coordinator] _, _ in
-      coordinator?.applyHotkey()
-    }
   }
 
   /// B-4：权限吊销时挂起核心引擎（可逆；保持 coreEngineInitialized，补授后走 resume）
@@ -321,9 +268,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     self.edgeDockCoordinator?.install()
     AppDelegate.sharedEdgeDock = self.edgeDockCoordinator
     setupSignalHandlers()
-
-    // --- 剪切板：Carbon 门铃 + F-12 推送；空闲不注册全局 keyDown ---
-    self.clipboardCoordinator?.register(with: tapManager)
 
     // --- 鼠标滚轮翻转功能 ---
     self.scrollWheelFlipper = ScrollWheelFlipper(settingsService: settings)

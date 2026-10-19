@@ -97,7 +97,7 @@ final class HUDView: NSView {
     }
 }
 
-// MARK: - 截图保存目录（F4-3：统一数据根目录 <root>/Screenshots，跟随剪切板存储位置）
+// MARK: - 截图保存目录（F4-3：统一数据根目录 <root>/Screenshots）
 
 enum SaveFolder {
     static var url: URL { ToolboxStorage.screenshotSaveDirectory }

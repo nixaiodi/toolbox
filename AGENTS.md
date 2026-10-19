@@ -19,8 +19,12 @@ macOS 菜单栏工具「工具箱」。纯本地、事件驱动、极低能耗�
 | 窗口排列 | `源码/Toolbox/Core/` + `源码/Toolbox/Overlay/` | 拖窗口到屏幕顶部 → 左半屏/全屏/右半屏（120s 内同区段再 Snap 即撤销） |
 | Mission Control 增强 | `源码/Toolbox/Core/MissionControlDetector` 等 | 悬停缩略图关闭/最小化/最大化，⌘Q/⌘W；**目标真源见 `文档/产品目标/MC红点与快捷键目标.md`（五条验收，允许推倒重写）** |
 | 截图（原「轻截图」并入） | `源码/Toolbox/Screenshot/` | 区域/贴图 + 标注 + 剪贴板导出，最大子系统 |
-| 剪切板历史 | `源码/Toolbox/Clipboard/` | ⌥V，全量记录 |
 | 清理模式 | `源码/Toolbox/Core/CleaningModeController` | 锁键盘，长按 ⌘L 解锁 |
+
+> **已删除模块（2026-10-19，用户裁定）：剪切板历史（原 ⌥V 全量记录）**。原因：常驻监听/轮询与
+> 「不为剪贴板付任何功耗」冲突，且私有 API 推送桥在 macOS 27 上会弄坏本进程剪贴板读取（漏记/停更）。
+> 删除范围：代码、⌥V 热键、设置 tab、推送桥与看门狗、存储迁移；**历史数据仍留在原数据目录，未删除**。
+> 决策记录：`文档/决策记录/2026-10-19-剪切板模块整删-为零功耗与可靠性.md`。**不要再把该模块加回来。**
 
 目标环境：Apple Silicon / macOS 14.2+ / Xcode Command Line Tools（无 Xcode 工程，`swiftc` 直编）。
 
@@ -33,7 +37,7 @@ macOS 菜单栏工具「工具箱」。纯本地、事件驱动、极低能耗�
 ./build.sh run      # 构建后顺便启动
 ```
 
-`./build.sh` 依次跑门禁（纯逻辑 + 截图 SelfTest/UIProbe + 剪切板推送桥 + 全量 `-O` 编译 0 错 0 警），任一失败即中断。
+`./build.sh` 依次跑门禁（纯逻辑 + 截图 SelfTest/UIProbe + 全量 `-O` 编译 0 错 0 警），任一失败即中断。
 
 **提交前必须 `./build.sh` 全绿。** 新增纯逻辑模块时，同步加一个门禁（照 `build.sh` 里现成的模板写）。测试源在 `源码/Tests/`。
 
@@ -72,7 +76,6 @@ git commit -m "[任务号] 一句话变更"
 | 窗口排列 | `源码/Toolbox/Core/WindowArrangement*.swift`、`源码/Toolbox/Overlay/{SnapLayoutGeometry,SnapLayoutsOverlayView,ArrangementOverlayWindow}.swift` | 几何改动必须同时跑排列条门禁 |
 | MC 增强 | `源码/Toolbox/Core/{MissionControlDetector,KeyboardInterceptor,WindowHoverTracker,HighlightOverlayManager,DockAXInspector}.swift`、`源码/Toolbox/Overlay/Highlight*` | |
 | 截图 | `源码/Toolbox/Screenshot/**` | 改几何/渲染必须保持 SelfTest + UIProbe 全绿 |
-| 剪切板 | `源码/Toolbox/Clipboard/**` | |
 | 清理模式 / 滚轮 | `源码/Toolbox/Core/{CleaningModeController,ScrollWheelFlipper}.swift`、`源码/Toolbox/Overlay/CleaningMode*` | |
 | 设置与界面 | `源码/Toolbox/UI/**`、`源码/Toolbox/Services/**`、`源码/Toolbox/Models/**` | 设置项改动要同步 `AppSettings` |
 | 通用工具 | `源码/Toolbox/Utils/**` | **共享**：`AXValueHelpers` / `WindowBackingScale` 是全项目依赖 |

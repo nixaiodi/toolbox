@@ -89,7 +89,7 @@ final class ScreenshotModule {
         Logger.info("截图模块已停用", module: "Screenshot")
     }
 
-    /// 订阅设置开关：enableScreenshot 关→stop / 开→start（与剪贴板模块同一模式）
+    /// 订阅设置开关：enableScreenshot 关→stop / 开→start
     func bind(settings: SettingsService) {
         self.settings = settings
         settings.$enableScreenshot

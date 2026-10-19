@@ -572,7 +572,7 @@ class EdgeDockCoordinator {
     // 纯属白付一次 AX IPC（AXUIElementCreateApplication + CopyElementAtPosition
     // + CopyAttributeValue×2）。计时必须用 CFAbsoluteTimeGetCurrent()：
     // CFAbsoluteTime 是类型别名（= Double），CFAbsoluteTime() 即 Double() = 0
-    // 的著名坑（2026-09-15 剪切板热键去重因此完全失效）。
+    // 的著名坑（2026-09-15 热键去重因此完全失效）。
     let now = CFAbsoluteTimeGetCurrent()
     guard now - lastDockQueryTime >= 0.2 else { return false }
     lastDockQueryTime = now

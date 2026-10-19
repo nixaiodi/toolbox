@@ -4,7 +4,7 @@
 // 工具箱面板「截图」设置 tab（F3，原独立应用「轻截图」设置并入）
 //
 // 内容：功能开关 / 快捷截图入口 / 热键一排四项（点格即录，F4-2 紧凑布局）/ 历史保留档位 / 数据目录。
-// 录制采用剪切板页同款模式：本地事件监视器仅录制期间存在（空闲零开销），
+// 录制采用行内录制模式：本地事件监视器仅录制期间存在（空闲零开销），
 // 替代独立版的自绘 NSWindow 设置窗（2026-08-24 该窗栈存在闪退面且风格不统一，已整体移除）。
 
 import SwiftUI
@@ -115,7 +115,7 @@ struct ScreenshotSettingsView: View {
 
   // F-4：「历史记录/保留条数」卡片已随截图历史归档功能整删
   // MARK: - 数据目录卡片
-  // F4-4（李工 2026-08-25）：历史库已并入统一数据目录（剪切板存储位置派生），
+  // F4-4（李工 2026-08-25）：历史库已并入统一数据目录（数据根目录派生），
   // 删除「历史数据目录」行；仅保留动态路径的「截图保存目录」入口。
 
   private var dataCard: some View {
@@ -164,7 +164,7 @@ struct ScreenshotSettingsView: View {
     .padding(.vertical, 9)
   }
 
-  // MARK: - 录制生命周期（与 ClipboardSettingsView 同款：监视器仅录制期间存在）
+  // MARK: - 录制生命周期（监视器仅录制期间存在）
 
   private func toggleRecording(_ action: HotkeyAction) {
     if recordingAction == action {
@@ -218,7 +218,7 @@ struct ScreenshotSettingsView: View {
     }
   }
 
-  /// NSEvent 修饰键掩码 → Carbon 掩码（与剪贴板录制器同一规则）
+  /// NSEvent 修饰键掩码 → Carbon 掩码
   private func carbonModifiers(from flags: NSEvent.ModifierFlags) -> Int {
     var carbon = 0
     if flags.contains(.control) { carbon |= Int(controlKey) }

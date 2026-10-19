@@ -140,7 +140,7 @@ public final class HotkeyManager {
     }
 
     /// 'fshp' — FeatherSnap。static 供 Carbon C 回调校验事件归属：
-    /// 同进程存在多个 RegisterEventHotKey 使用方（如剪贴板模块），
+    /// 同进程存在多个 RegisterEventHotKey 使用方（如截图多热键），
     /// 每个 handler 都会收到所有热键事件，必须按签名过滤，否则互相误触发。
     static let signature: OSType = OSType(0x66736870)
 }
