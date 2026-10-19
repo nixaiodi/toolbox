@@ -159,7 +159,10 @@ final class PasteboardEventBridge {
     installedIMP = nil
     installedMethod = nil
     installedClass = nil
-    onPasteboardChange = nil
+    // F12-D（2026-10-12）：不清 onPasteboardChange——宿主仅在 start() 接线一次，
+    // 自愈 reinstallAndVerify 会 uninstall+install，卸载时清掉回调会让重装后的桥
+    // 「报信没人接」→ 心跳永远不恢复 → 自愈循环永久失败（真机 17 次重装全失败的根因）。
+    // 回调生命周期归宿主：功能关闭时由 coordinator.stop() 路径显式断开。
     isInstalled = false
     Logger.info("PasteboardEventBridge: swizzle 已卸载", module: "Clipboard")
   }
