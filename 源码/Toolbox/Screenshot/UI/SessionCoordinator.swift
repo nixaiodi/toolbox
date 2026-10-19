@@ -326,7 +326,15 @@ final class SessionCoordinator {
         Self.perfExportStart = CFAbsoluteTimeGetCurrent()
         // 2026-09-23 零提示：导出瞬间收掉 HUD，避免与「复制」同时被看到
         HUD.dismiss()
-        guard let view = activeView, let snap = view.exportSnapshot() else {
+        // 2026-10-19 用户报修「截图后粘贴的是上一个截图」：导出三条静默失败路径
+        // （无会话 / 快照失败 / PNG 编码失败）原先全都直接 return，剪贴板原封不动
+        // 留着上一张，而零提示设计让用户毫无感知。现在每条路径都留 WARN/ERROR。
+        guard let view = activeView else {
+            Logger.warning("截图导出：无活动会话，本次未写剪贴板（剪贴板仍是上一次的内容）", module: "Screenshot")
+            teardown(); return
+        }
+        guard let snap = view.exportSnapshot() else {
+            Logger.warning("截图导出：快照失败（选区无效/裁剪越界），本次未写剪贴板（剪贴板仍是上一次的内容）", module: "Screenshot")
             teardown(); return
         }
         // 贴图落位（全局矩形；F-1："上次区域"台账已随功能删除）
@@ -336,13 +344,17 @@ final class SessionCoordinator {
         teardown()
 
         Task.detached(priority: .userInitiated) {
-            let mosaic = AnnotationRenderer.pixelated(snap.base)
-            guard let final = AnnotationRenderer.composite(
+            // 只有真有马赛克标注才做整帧像素化（≈40-60ms），无标注时是纯白算；
+            // 顺带缩短「按 Enter → 剪贴板就绪」的窗口，减少粘贴抢跑的余地
+            let mosaic = snap.annotations.contains { $0.kind == .mosaic }
+                ? AnnotationRenderer.pixelated(snap.base)
+                : nil
+            // 合成失败也绝不丢图：退回原始裁剪图，保证剪贴板一定拿到「这一张」
+            let final = AnnotationRenderer.composite(
                 base: snap.base,
                 annotations: snap.annotations,
                 selectionPointWidth: snap.selectionPointWidth,
-                mosaicImage: mosaic)
-            else { return }
+                mosaicImage: mosaic) ?? snap.base
             let png = ScreenCaptor.pngData(final)
 
             await MainActor.run {
@@ -353,6 +365,8 @@ final class SessionCoordinator {
                         FSPerf.mark("export,ms=\(Int((CFAbsoluteTimeGetCurrent()-Self.perfExportStart)*1000))")
                     } else {
                         // BUG-2g：导出失败必须给反馈，不能静默吞掉（用户点复制无任何响应）
+                        // HUD 现为零提示设计（空实现），至少日志留痕以便现场取证
+                        Logger.error("截图导出：PNG 编码失败（\(final.width)x\(final.height)），剪贴板仍是上一次的内容", module: "Screenshot")
                         HUD.show("导出失败，请重试", duration: 2.0)
                     }
                     // 2026-09-18 用户裁定：导出成功后的描述性提示（已复制/含 N 个标注）不保留

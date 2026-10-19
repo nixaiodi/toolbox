@@ -19,10 +19,33 @@ enum FSPerf {
 // MARK: - 剪贴板
 
 enum Clipboard {
-    static func write(_ png: Data) {
+    /// 写系统剪贴板（截图导出的唯一去向）。
+    ///
+    /// 2026-10-19 用户报修「截图后粘贴的是上一个截图」：原实现 clearContents +
+    /// setData 全程不看返回值、不记日志——写失败时剪贴板原封不动留着上一张，
+    /// 而截图模块按「零提示」设计不会有任何可见反馈，用户只能粘到旧图。
+    /// 现在：写入成败一律记日志（INFO/WARN）+ 失败重试一次，让复发可取证。
+    @discardableResult
+    static func write(_ png: Data) -> Bool {
         let pb = NSPasteboard.general
+        let before = pb.changeCount
         pb.clearContents()
-        pb.setData(png, forType: .png)
+        guard pb.setData(png, forType: .png) else {
+            Logger.error("截图复制：写剪贴板失败（\(png.count) 字节，changeCount=\(before)）", module: "Screenshot")
+            return false
+        }
+        let after = pb.changeCount
+        if after == before {
+            // changeCount 未推进 = daemon 没有认这次写（极罕见），补写一次
+            Logger.warning("截图复制：写入后 changeCount 未推进（\(before)）→ 补写一次", module: "Screenshot")
+            pb.clearContents()
+            guard pb.setData(png, forType: .png) else {
+                Logger.error("截图复制：补写失败（\(png.count) 字节）", module: "Screenshot")
+                return false
+            }
+        }
+        Logger.info("截图复制：剪贴板已更新 \(png.count) 字节（changeCount \(before)→\(pb.changeCount)）", module: "Screenshot")
+        return true
     }
 }
 
