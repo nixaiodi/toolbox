@@ -91,6 +91,10 @@ final class SessionCoordinator {
     private var panels: [OverlayPanel] = []
     private var auxPanels: [NSPanel] = []      // 工具栏 / 文字编辑器等子窗口
     weak var activeView: SelectionView?
+    /// 最近一次确认选区的视图（F4-14：导出目标解析基准，见 ExportTargetPolicy）
+    private weak var selectionView: SelectionView?
+    /// 当前工具栏的宿主视图（F4-14：工具栏按钮必须作用在它自己那块屏上）
+    private weak var toolbarOwner: SelectionView?
     private weak var keyPanel: OverlayPanel?
     private var active = false
 
@@ -197,9 +201,15 @@ final class SessionCoordinator {
     private func configureCallbacks(of view: SelectionView) {
         view.onSelectionConfirmed = { [weak self, weak view] rect in
             guard let self, let view else { return }
+            // F4-14：导出目标跟着「谁确认了选区」走。activeView 是会话起始时
+            // 鼠标所在那块屏的视图，多屏下按完热键再移鼠标到另一块屏框选时
+            // 两者会分叉——导出必须认确认过选区的这块屏。
+            self.selectionView = view
             self.showToolbar(for: view, selectionRect: rect)
         }
-        view.onRequestFinish = { [weak self] in self?.exportActive(.clipboard) }
+        view.onRequestFinish = { [weak self, weak view] in
+            self?.exportActive(.clipboard, from: view)
+        }
         view.onCancel = { [weak self] in self?.teardown() }
         view.onStateChanged = { [weak self] in self?.refreshToolbarState() }
         view.onSelectionRectChanged = { [weak self, weak view] rect in
@@ -211,13 +221,16 @@ final class SessionCoordinator {
                        screenFrame: screenFrame)
         }
         // 双击空白=复制到剪贴板（2026-08-24 用户裁定：高频去向是粘贴而非存档）
-        view.onRequestSaveFile = { [weak self] in self?.exportActive(.clipboard) }
+        view.onRequestSaveFile = { [weak self, weak view] in
+            self?.exportActive(.clipboard, from: view)
+        }
     }
 
     // MARK: - 工具栏
 
     private func showToolbar(for view: SelectionView, selectionRect viewRect: NSRect) {
         guard let window = view.window else { return }
+        toolbarOwner = view
         let barView = ToolbarView(frame: NSRect(origin: .zero, size: toolbarSize))
 
         barView.handlers = ToolbarView.Handlers(
@@ -232,9 +245,11 @@ final class SessionCoordinator {
             setEraserRect: { [weak view] b in view?.panelSetEraser(rect: b) },
             undo: { [weak view] in view?.undo() },
             redo: { [weak view] in view?.redo() },
-            pin: { [weak self] in self?.exportActive(.pin) },
-            download: { [weak self] in self?.downloadActive() },
-            copy: { [weak self] in self?.exportActive(.clipboard) },
+            // F4-14：工具栏按钮绑定它自己那块屏的视图——此前走全局 activeView，
+            // 跨屏框选后点「复制」会去读另一块屏的空选区 → 导出失败、粘贴仍是上一张。
+            pin: { [weak self, weak view] in self?.exportActive(.pin, from: view) },
+            download: { [weak self, weak view] in self?.downloadActive(from: view) },
+            copy: { [weak self, weak view] in self?.exportActive(.clipboard, from: view) },
             cancel: { [weak self] in self?.teardown() }
         )
         toolbarView = barView
@@ -294,7 +309,8 @@ final class SessionCoordinator {
 
     private func refreshToolbarState() {
         guard let barView = toolbarView ?? auxPanels.compactMap({ $0.contentView as? ToolbarView }).first,
-              let view = activeView else { return }
+              // F4-14：工具栏回刷必须读工具栏自己那块屏的视图，而不是会话起始视图
+              let view = toolbarOwner ?? activeView else { return }
         // F4-12：显示值按「作用目标」解析——选中同类标注时显示它的值（滚轮/滑条调整后面板跟随）
         let disp = view.panelDisplayValues()
         barView.refresh(tool: view.tool,
@@ -315,26 +331,48 @@ final class SessionCoordinator {
     /// 贴图快捷键/菜单入口：仅当存在活动会话且已确认选区时生效，
     /// 否则只提示不动作（全局热键随时可能触发，必须幂等安全）。
     func pinActiveSelection() {
-        guard active, activeView?.exportSnapshot() != nil else {
+        guard active, let view = resolveExportView(preferred: nil), view.exportSnapshot() != nil else {
             HUD.show("先截图并选定区域，再按贴图快捷键", duration: 2.2)
             return
         }
-        exportActive(.pin)
+        exportActive(.pin, from: view)
     }
 
-    private func exportActive(_ destination: Destination) {
+    /// 导出目标解析（F4-14）：不再盲信会话开始瞬间的 activeView。
+    /// 多屏下用户按完热键把鼠标移到另一块屏框选时，activeView 指向的那块屏没有选区，
+    /// 旧实现直接读它 → 导出静默失败 → 粘贴仍是上一张（UU远程全屏铺满副屏时必踩）。
+    /// 现在按「谁确认过选区」解析；显式来源（工具栏/视图回调）优先。
+    private func resolveExportView(preferred: SelectionView?) -> SelectionView? {
+        let views = panels.compactMap { $0.contentView as? SelectionView }
+        guard !views.isEmpty else { return preferred ?? activeView }
+        let keyView = views.first { $0.window?.isKeyWindow == true }
+        let candidates = views.map { v in
+            ExportTargetPolicy.Candidate(
+                hasSelection: v.hasConfirmedSelection,
+                isKeyWindow: v.window?.isKeyWindow == true,
+                isLastConfirmed: v === selectionView)
+        }
+        let preferredIndex = preferred.flatMap { p in views.firstIndex { $0 === p } }
+        guard let idx = ExportTargetPolicy.pick(preferred: preferredIndex, candidates: candidates) else {
+            // 没有任何视图持有选区：交回最贴近用户操作的视图，让上层日志带出诊断信息
+            return preferred ?? keyView ?? activeView ?? views.first
+        }
+        return views[idx]
+    }
+
+    private func exportActive(_ destination: Destination, from source: SelectionView? = nil) {
         Self.perfExportStart = CFAbsoluteTimeGetCurrent()
         // 2026-09-23 零提示：导出瞬间收掉 HUD，避免与「复制」同时被看到
         HUD.dismiss()
         // 2026-10-19 用户报修「截图后粘贴的是上一个截图」：导出三条静默失败路径
         // （无会话 / 快照失败 / PNG 编码失败）原先全都直接 return，剪贴板原封不动
         // 留着上一张，而零提示设计让用户毫无感知。现在每条路径都留 WARN/ERROR。
-        guard let view = activeView else {
+        guard let view = resolveExportView(preferred: source) else {
             Logger.warning("截图导出：无活动会话，本次未写剪贴板（剪贴板仍是上一次的内容）", module: "Screenshot")
             teardown(); return
         }
         guard let snap = view.exportSnapshot() else {
-            Logger.warning("截图导出：快照失败（选区无效/裁剪越界），本次未写剪贴板（剪贴板仍是上一次的内容）", module: "Screenshot")
+            Logger.warning("截图导出：快照失败（视图内没有有效选区），本次未写剪贴板（剪贴板仍是上一次的内容）｜" + view.diagnosticSummary, module: "Screenshot")
             teardown(); return
         }
         // 贴图落位（全局矩形；F-1："上次区域"台账已随功能删除）
@@ -361,6 +399,8 @@ final class SessionCoordinator {
                 switch destination {
                 case .clipboard:
                     if let png {
+                        // F4-14：留一行「这次写的是哪块屏、多大」，跨屏故障现场可直接对齐
+                        Logger.info("截图导出：目标屏 displayID=\(snap.displayID) 像素=\(final.width)x\(final.height)", module: "Screenshot")
                         Clipboard.write(png)
                         FSPerf.mark("export,ms=\(Int((CFAbsoluteTimeGetCurrent()-Self.perfExportStart)*1000))")
                     } else {
@@ -380,8 +420,8 @@ final class SessionCoordinator {
 
     /// F4-12「下载」：合成 → 会话收尾 → NSSavePanel 自选保存位置（方案 §6.2 时序隔离）。
     /// 画面在 teardown 前定格进快照，存储面板浮于正常桌面之上，规避覆盖层层级/焦点问题。
-    func downloadActive() {
-        guard let view = activeView, let snap = view.exportSnapshot() else {
+    func downloadActive(from source: SelectionView? = nil) {
+        guard let view = resolveExportView(preferred: source), let snap = view.exportSnapshot() else {
             teardown(); return
         }
         teardown()   // 画面已捕获进 snap，先收会话再弹面板
@@ -469,6 +509,8 @@ final class SessionCoordinator {
             panel.close() }
         panels.removeAll()
         activeView = nil
+        selectionView = nil      // F4-14：会话收尾清空导出目标/工具栏归属，防下次会话误认
+        toolbarOwner = nil
         keyPanel = nil
         active = false
     }

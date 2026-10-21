@@ -874,6 +874,20 @@ final class SelectionView: NSView {
         let geometry: ScreenGeometry
         let displayID: CGDirectDisplayID
     }
+    /// 是否已确认选区（F4-14：协调器据此在多屏间解析导出目标）
+    var hasConfirmedSelection: Bool { confirmedRect != nil }
+
+    /// 导出/失败诊断摘要（只在导出与失败时拼一次字符串，零常驻开销）
+    var diagnosticSummary: String {
+        let sel = confirmedRect.map {
+            "\(Int($0.width))x\(Int($0.height))@\(Int($0.minX)),\(Int($0.minY))"
+        } ?? "nil"
+        let phaseText = phase == .selecting ? "selecting" : "annotating"
+        return "displayID=\(frozenFrame.displayID) 视图=\(Int(bounds.width))x\(Int(bounds.height)) "
+            + "冻结帧=\(frozenFrame.image.width)x\(frozenFrame.image.height)px "
+            + "confirmed=\(sel) phase=\(phaseText)"
+    }
+
     func exportSnapshot() -> ExportSnapshot? {
         // F4-9：未提交的注释随导出落库（工具栏保存不经过画布点击）；F4-11：静默选中，不弹 HUD
         // F-2：行内文字编辑器一并提交——工具栏是独立子窗口，点击保存不经过本视图的
@@ -884,12 +898,28 @@ final class SelectionView: NSView {
         guard let sel = confirmedRect else { return nil }
         // BUG-2g：出屏/跨屏拖拽时 sel 可能越出本屏冻结帧（实测 pixel=(3930,-638)），
         // 导出路径复用 cropImage 的 intersection 钳制，避免 cropping 越界产生静默失败
-        guard let base = cropImage(for: sel), let pixel = cachedCropPixel else { return nil }
+        if let base = cropImage(for: sel), let pixel = cachedCropPixel {
+            return ExportSnapshot(
+                base: base,
+                pixelRectInFrame: pixel,
+                annotations: engine.items,
+                selectionPointWidth: sel.width,
+                geometry: frozenFrame.geometry,
+                displayID: frozenFrame.displayID
+            )
+        }
+        // F4-14：选区整块落在冻结帧之外（单击整窗捕获到本屏外的窗口、全屏窗口边框越界）
+        // 时不再返回 nil——旧行为=静默不写剪贴板，用户粘贴到的还是上一张。
+        // 兜底退回本屏整帧；标注坐标是相对选区的，换成整帧后位置不再成立，故一并放弃，
+        // 并在日志里写明（宁可多截一圈，也绝不把「这一张」丢掉）。
+        Logger.warning("截图导出：选区裁剪越界（sel=\(Int(sel.width))x\(Int(sel.height))@\(Int(sel.minX)),\(Int(sel.minY))，冻结帧=\(frozenFrame.image.width)x\(frozenFrame.image.height)px）→ 退回本屏整帧，本次标注不参与合成", module: "Screenshot")
         return ExportSnapshot(
-            base: base,
-            pixelRectInFrame: pixel,
-            annotations: engine.items,
-            selectionPointWidth: sel.width,
+            base: frozenFrame.image,
+            pixelRectInFrame: CGRect(x: 0, y: 0,
+                                     width: frozenFrame.image.width,
+                                     height: frozenFrame.image.height),
+            annotations: [],
+            selectionPointWidth: bounds.width,
             geometry: frozenFrame.geometry,
             displayID: frozenFrame.displayID
         )
