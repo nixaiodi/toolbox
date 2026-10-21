@@ -378,7 +378,7 @@ final class SessionCoordinator {
         // F4-14：命中「跨屏选择」时留一行——这就是旧实现会静默失败的那条路，
         // 下次真机复验只要看到它，就说明导出目标已按选区所在屏纠正。
         if let startDisplay = activeView?.frozenFrame.displayID, startDisplay != snap.displayID {
-            Logger.info("截图导出：热键起始屏 displayID=(startDisplay) ≠ 选区所在屏 displayID=(snap.displayID) → 已按选区所在屏导出（旧实现会在此静默失败）", module: "Screenshot")
+            Logger.info("截图导出：热键起始屏 displayID=\(startDisplay) ≠ 选区所在屏 displayID=\(snap.displayID) → 已按选区所在屏导出（旧实现会在此静默失败）", module: "Screenshot")
         }
         // 贴图落位（全局矩形；F-1："上次区域"台账已随功能删除）
         let global = CoordinateMapper.globalRect(fromPixel: snap.pixelRectInFrame,
