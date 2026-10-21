@@ -44,7 +44,19 @@ enum Clipboard {
                 return false
             }
         }
-        Logger.info("截图复制：剪贴板已更新 \(png.count) 字节（changeCount \(before)→\(pb.changeCount)）", module: "Screenshot")
+        let settled = pb.changeCount
+        Logger.info("截图复制：剪贴板已更新 \(png.count) 字节（changeCount \(before)→\(settled)）", module: "Screenshot")
+        // 2026-10-21（F4-14）：写入后 0.5s 单次复核——不是轮询、不是常驻定时器，
+        // 只是本次写入的一次性取证。若 changeCount 又被推进，说明别的程序（远程桌面
+        // 客户端 / 剪贴板工具 / 另一实例）在我们写完之后改写了剪贴板：用户随后粘贴
+        // 拿到的是别人的内容而不是这张截图，症状与「粘贴是上一张」完全一致。
+        // 只留痕、不回抢——和系统剪贴板争所有权会把双方都弄坏。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            let now = NSPasteboard.general.changeCount
+            if now != settled {
+                Logger.warning("截图复制：剪贴板在写入 0.5s 内被其他程序改写（changeCount \(settled)→\(now)）——远程桌面/剪贴板工具的同步会让粘贴拿到别的内容，本次截图可能未被粘贴", module: "Screenshot")
+            }
+        }
         return true
     }
 }

@@ -416,6 +416,35 @@ MainActor.assumeIsolated {
     view.mouseUp(with: mouse(.leftMouseUp, NSPoint(x: 490, y: 455)))
     check(view.selectedIndex == arrowIdx, "撤销擦除后同一点击重新选中")
 
+    print("== F4-14：跨屏导出目标解析（禁止盲信会话起始视图） ==")
+    func cand(_ sel: Bool, _ key: Bool, _ last: Bool) -> ExportTargetPolicy.Candidate {
+        ExportTargetPolicy.Candidate(hasSelection: sel, isKeyWindow: key, isLastConfirmed: last)
+    }
+    check(ExportTargetPolicy.pick(preferred: 0, candidates: [cand(true, false, false), cand(true, false, false)]) == 0,
+          "显式来源有选区 → 用显式来源")
+    check(ExportTargetPolicy.pick(preferred: 0, candidates: [cand(false, true, false), cand(true, false, true)]) == 1,
+          "显式来源无选区 → 退到真正有选区的屏（修复前=静默不写剪贴板）")
+    check(ExportTargetPolicy.pick(preferred: nil, candidates: [cand(true, true, false), cand(true, false, true)]) == 1,
+          "最近确认选区的视图优先于 key 窗口")
+    check(ExportTargetPolicy.pick(preferred: 1, candidates: [cand(true, false, true), cand(false, false, false)]) == 0,
+          "工具栏所在屏无选区 → 仍导出确认过选区的那块屏")
+    check(ExportTargetPolicy.pick(preferred: 0, candidates: [cand(false, false, false), cand(false, true, false)]) == nil,
+          "全都没有选区 → 无导出目标（保留失败日志，不乱写剪贴板）")
+
+    print("== F4-14：选区整块越界时导出不再返回 nil ==")
+    let viewOff = SelectionView(frame: NSRect(x: 0, y: 0, width: w, height: h), frozenFrame: frame)
+    viewOff.confirmedRect = NSRect(x: 5000, y: 5000, width: 300, height: 200)
+    let snapOff = viewOff.exportSnapshot()
+    check(snapOff != nil, "越界选区仍产出快照（修复前 return nil → 粘贴上一张）")
+    check(snapOff?.base.width == w && snapOff?.base.height == h, "越界兜底=本屏整帧 \(w)x\(h)")
+    check(snapOff?.annotations.isEmpty == true, "越界兜底不强行合成相对选区的标注")
+
+    print("== F4-14：正常选区仍按选区裁剪（兜底不越权） ==")
+    let viewCrop = SelectionView(frame: NSRect(x: 0, y: 0, width: w, height: h), frozenFrame: frame)
+    viewCrop.confirmedRect = NSRect(x: 100, y: 150, width: 500, height: 350)
+    let snapCrop = viewCrop.exportSnapshot()
+    check(snapCrop?.base.width == 500 && snapCrop?.base.height == 350,
+          "正常选区裁剪尺寸 500x350（未被整帧兜底吞掉）")
     print(failures == 0 ? "\n✅ UIProbe 全部通过" : "\n❌ UIProbe 失败 \(failures) 项")
     exit(failures == 0 ? 0 : 1)
 }
