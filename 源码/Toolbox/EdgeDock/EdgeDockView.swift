@@ -3,10 +3,12 @@
 // EdgeDockView.swift
 // EdgeDock overlay window and all visual components
 //
-// Overlay is 40px wide to ensure macOS delivers mouse events reliably.
-// Frosted bar is 8px wide (expands to 12px on hover).
-// Line strip uses 50px wide container inside the 40px overlay (clips are fine,
-// the clickable bar portion is within 40px).
+// EDGE-HIT-1（2026-10-22 李工报修）：吸附成功后线条的命中区域此前是**整个
+// overlay 窗口**（40pt 宽 × 整个屏幕高度），点哪都能取回、极易误触。现在拆两层：
+//   · 视觉层 EdgeDockOverlayWindow：40pt 宽 × 屏高，**全程 ignoresMouseEvents**
+//     （只画线条/图标/名称，鼠标事件一律穿透给下层应用）；
+//   · 命中层 EdgeDockHitStripWindow：贴屏幕边缘的 1pt 宽条，高度只覆盖线条条本体，
+//     只有这里接收 hover/点击。几何唯一真源 = EdgeDockStripGeometry（门禁保护）。
 
 import AppKit
 import CoreGraphics
@@ -56,9 +58,6 @@ struct DockedWindowEntry {
   var id: String { "\(pid)_\(windowID)" }
 }
 
-private let lineHeight: CGFloat = 58
-private let lineGap: CGFloat = 4
-
 // MARK: - EdgeDockOverlayWindow
 
 class EdgeDockOverlayWindow: NSWindow {
@@ -85,8 +84,8 @@ class EdgeDockOverlayWindow: NSWindow {
 
   var isOverlayVisible: Bool { currentMode != .hidden }
 
-  // Tracking areas for hover detection
-  private var lineTrackingAreas: [NSTrackingArea] = []
+  // EDGE-HIT-1：贴边 1pt 命中条（视觉层全程 ignoresMouseEvents，只有它接收鼠标）
+  private var hitStrip: EdgeDockHitStripWindow?
 
   // MARK: - Bar Mode Sizing (shrink overlay to bar dimensions)
 
@@ -310,7 +309,7 @@ class EdgeDockOverlayWindow: NSWindow {
     associatedScreen = screen
     resizeForLineStripMode(screen)
     stopBarClickTap()
-    // Block mouse events during rebuild to prevent mouseEntered → peekWindow race
+    // 视觉层全程不接收鼠标：hover/点击只走贴边 1pt 命中条（EDGE-HIT-1）
     ignoresMouseEvents = true
     orderFrontRegardless()
 
@@ -318,33 +317,32 @@ class EdgeDockOverlayWindow: NSWindow {
     if currentMode == .lineStrip, stripView != nil, !lineViews.isEmpty {
       let existingIDs = Set(lineViews.map(\.entry.id))
       let incomingIDs = Set(entries.map(\.id))
-      // 集合未变：保持现状
+      // 集合未变：保持现状（命中条仍要按新屏幕/新数量重新落位）
       if incomingIDs == existingIDs {
         currentMode = .lineStrip
-        ignoresMouseEvents = false
+        installHitStrip(edge: edge, screen: screen, count: entries.count)
         return
       }
       // v2：有增删都重建——移除中间窗口后剩余线条自动收紧补位
       // （旧逻辑只原地删行，frame 保留导致条带中间留空洞，2026-09-17 李工反馈）
     }
-    cleanupHoverTracking()
+    hoveredLineIndex = nil
     for sv in contentView?.subviews ?? [] { sv.removeFromSuperview() }
     stripView = nil
     lineViews.removeAll()
 
     buildLineStrip(entries: entries, in: cv)
+    installHitStrip(edge: edge, screen: screen, count: entries.count)
 
     currentMode = .lineStrip
-    DispatchQueue.main.async { [weak self] in
-      self?.ignoresMouseEvents = false
-    }
 
     Logger.debug("showLineStrip: built \(entries.count) lines, edge=\(edge)", module: "EdgeDockUI")
   }
 
   func collapseToBar() {
     guard currentMode == .lineStrip else { return }
-    cleanupHoverTracking()
+    hoveredLineIndex = nil
+    hideHitStrip()
     if let sv = stripView {
       NSAnimationContext.runAnimationGroup({ ctx in ctx.duration = 0.25; sv.animator().alphaValue = 0 },
         completionHandler: { [weak self] in
@@ -372,144 +370,42 @@ class EdgeDockOverlayWindow: NSWindow {
 
   func hideOverlay() {
     stopBarClickTap()
-    cleanupHoverTracking()
+    hoveredLineIndex = nil
+    hideHitStrip()
     currentMode = .hidden
     barLayer.isHidden = true; dockLineLayer.isHidden = true
     stripView?.removeFromSuperview(); stripView = nil; lineViews.removeAll()
     orderOut(nil)
   }
 
-  private func rebuildHoverTracking() {
-    cleanupHoverTracking()
-    for (index, lineView) in lineViews.enumerated() {
-      let trackingArea = NSTrackingArea(
-        rect: lineView.bounds,
-        options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-        owner: self,
-        userInfo: ["lineIndex": index]
-      )
-      lineView.addTrackingArea(trackingArea)
-      lineTrackingAreas.append(trackingArea)
-    }
-    if let contentView {
-      let trackingArea = NSTrackingArea(
-        rect: .zero,
-        options: [.mouseMoved, .activeAlways, .inVisibleRect],
-        owner: self,
-        userInfo: nil
-      )
-      contentView.addTrackingArea(trackingArea)
-      lineTrackingAreas.append(trackingArea)
-    }
-  }
-
   private func buildLineStrip(entries: [DockedWindowEntry], in container: NSView) {
-    cleanupHoverTracking()
+    hoveredLineIndex = nil
     stripView?.removeFromSuperview(); stripView = nil
     lineViews.removeAll()
 
-    let totalH = CGFloat(entries.count) * lineHeight + CGFloat(max(0, entries.count - 1)) * lineGap
+    let totalH = EdgeDockStripGeometry.totalHeight(count: entries.count)
     let stripContainer = NSView()
     stripContainer.wantsLayer = true
 
     for (i, entry) in entries.enumerated() {
       let lv = EdgeDockLineView(entry: entry, edge: associatedEdge, color: EdgeDockColors.nsColor(at: entry.colorIndex))
-      let yPos = totalH - CGFloat(i + 1) * lineHeight - CGFloat(i) * lineGap
-      lv.frame = NSRect(x: 0, y: yPos, width: 40, height: lineHeight)
+      let yPos = EdgeDockStripGeometry.lineOriginY(index: i, count: entries.count)
+      lv.frame = NSRect(x: 0, y: yPos, width: EdgeDockOverlayWindow.overlayWidth,
+                        height: EdgeDockStripGeometry.lineHeight)
       stripContainer.addSubview(lv)
       lineViews.append(lv)
-
-      let ta = NSTrackingArea(
-        rect: lv.bounds,
-        options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-        owner: self,
-        userInfo: ["lineIndex": i]
-      )
-      lv.addTrackingArea(ta)
-      lineTrackingAreas.append(ta)
     }
 
-    let h = frame.height
-    let stripY = (h - totalH) / 2
-    stripContainer.frame = NSRect(x: 0, y: stripY, width: 40, height: totalH)
+    let stripY = EdgeDockStripGeometry.stripOriginY(screenHeight: frame.height, count: entries.count)
+    stripContainer.frame = NSRect(x: 0, y: stripY, width: EdgeDockOverlayWindow.overlayWidth, height: totalH)
     stripContainer.alphaValue = 0
     container.addSubview(stripContainer)
     self.stripView = stripContainer
-
-    let windowTA = NSTrackingArea(
-      rect: .zero,
-      options: [.mouseMoved, .activeAlways, .inVisibleRect],
-      owner: self,
-      userInfo: nil
-    )
-    container.addTrackingArea(windowTA)
-    lineTrackingAreas.append(windowTA)
 
     barLayer.isHidden = true
     NSAnimationContext.runAnimationGroup { ctx in
       ctx.duration = 0.25
       stripContainer.animator().alphaValue = 1
-    }
-  }
-
-  // MARK: - Mouse Events
-
-  override func mouseDown(with event: NSEvent) {
-    let screenPoint = event.locationInWindow
-    guard let cv = self.contentView else { return }
-    let localPoint = cv.convert(screenPoint, from: nil)
-
-    Logger.debug("Overlay mouseDown: local=\(localPoint) mode=\(currentMode) lines=\(lineViews.count)", module: "EdgeDockUI")
-
-    // Check line items first
-    for lineView in lineViews {
-      let lineLocal = lineView.convert(localPoint, from: cv)
-      if lineView.bounds.contains(lineLocal) {
-        Logger.debug("Overlay: line clicked app=\(lineView.entry.appName)", module: "EdgeDockUI")
-        onLineClicked?(lineView.entry)
-        return
-      }
-    }
-
-    // In bar mode: only trigger when click is precisely on the frosted bar
-    if currentMode == .bar {
-      let barRect = barLayer.frame
-      if barRect.contains(localPoint) {
-        Logger.debug("Overlay: bar clicked", module: "EdgeDockUI")
-        onBarClicked?()
-      }
-      return
-    }
-  }
-
-  override func mouseEntered(with event: NSEvent) {
-    guard currentMode == .lineStrip,
-          let idx = event.trackingArea?.userInfo?["lineIndex"] as? Int,
-          idx < lineViews.count else { return }
-    Logger.debug("mouseEntered: line[\(idx)] app=\(lineViews[idx].entry.appName)", module: "EdgeDockUI")
-    updateHoveredLine(index: idx)
-  }
-
-  override func mouseExited(with event: NSEvent) {
-    guard currentMode == .lineStrip,
-          let idx = event.trackingArea?.userInfo?["lineIndex"] as? Int else { return }
-    Logger.debug("mouseExited: line[\(idx)]", module: "EdgeDockUI")
-    // Only clear hover if this is the currently hovered line
-    // (prevents race condition when moving between adjacent lines)
-    if hoveredLineIndex == idx {
-      updateHoveredLine(index: nil)
-    }
-  }
-
-  override func mouseMoved(with event: NSEvent) {
-    guard currentMode == .lineStrip, let cv = self.contentView else { return }
-    let localPoint = cv.convert(event.locationInWindow, from: nil)
-    var foundIndex: Int?
-    for (i, lv) in lineViews.enumerated() {
-      if lv.bounds.contains(lv.convert(localPoint, from: cv)) { foundIndex = i; break }
-    }
-    if foundIndex != hoveredLineIndex {
-      updateHoveredLine(index: foundIndex)
     }
   }
 
@@ -531,16 +427,35 @@ class EdgeDockOverlayWindow: NSWindow {
     hoveredLineIndex = index
   }
 
-  private func cleanupHoverTracking() {
-    // Remove all tracking areas from line views and content view
-    for lv in lineViews {
-      for ta in lv.trackingAreas { lv.removeTrackingArea(ta) }
-    }
-    if let cv = self.contentView {
-      for ta in cv.trackingAreas { cv.removeTrackingArea(ta) }
-    }
-    lineTrackingAreas.removeAll()
-    hoveredLineIndex = nil
+  // MARK: - Hit Strip (EDGE-HIT-1)
+
+  /// 贴屏幕边缘 1pt 命中条：只有它能被鼠标命中，视觉层全程穿透。
+  /// 高度只覆盖线条条本体（条间间距是死区），纵向由 EdgeDockStripGeometry 映射到具体线条。
+  private func installHitStrip(edge: String, screen: NSScreen, count: Int) {
+    guard count > 0 else { hideHitStrip(); return }
+    let width = EdgeDockStripGeometry.hitWidth
+    let totalH = EdgeDockStripGeometry.totalHeight(count: count)
+    let x = (edge == "left") ? screen.frame.minX : (screen.frame.maxX - width)
+    let y = screen.frame.minY
+      + EdgeDockStripGeometry.stripOriginY(screenHeight: screen.frame.height, count: count)
+    let strip = hitStrip ?? EdgeDockHitStripWindow()
+    hitStrip = strip
+    strip.setCallbacks(
+      onHover: { [weak self] index in self?.updateHoveredLine(index: index) },
+      onClick: { [weak self] index in
+        guard let self, index >= 0, index < self.lineViews.count else { return }
+        let entry = self.lineViews[index].entry
+        Logger.debug("Hit strip click: line[\(index)] app=\(entry.appName)", module: "EdgeDockUI")
+        self.onLineClicked?(entry)
+      }
+    )
+    strip.update(frame: NSRect(x: x, y: y, width: width, height: totalH), count: count)
+    strip.orderFrontRegardless()
+  }
+
+  private func hideHitStrip() {
+    hitStrip?.orderOut(nil)
+    hitStrip?.resetHover()
   }
 }
 
@@ -558,7 +473,7 @@ class EdgeDockLineView: NSView {
 
   init(entry: DockedWindowEntry, edge: String, color: NSColor) {
     self.entry = entry; self.edge = edge; self.color = color
-    super.init(frame: NSRect(x: 0, y: 0, width: 40, height: 58))
+    super.init(frame: NSRect(x: 0, y: 0, width: 40, height: EdgeDockStripGeometry.lineHeight))
     wantsLayer = true; setupViews()
   }
   required init?(coder: NSCoder) { return nil }
@@ -567,7 +482,7 @@ class EdgeDockLineView: NSView {
     let isLeft = (edge == "left")
     let barW: CGFloat = 8; let barH: CGFloat = 44
     let barX: CGFloat = isLeft ? 0 : (40 - barW)
-    let barY = (58 - barH) / 2
+    let barY = (EdgeDockStripGeometry.lineHeight - barH) / 2
 
     barLayer.frame = CGRect(x: barX, y: barY, width: barW, height: barH)
     barLayer.cornerRadius = 2
@@ -582,7 +497,7 @@ class EdgeDockLineView: NSView {
       
       let lockSize: CGFloat = 14
       let lockX = isLeft ? (barW + 3) : (barX - lockSize - 3)
-      let lockY = (58 - lockSize) / 2
+      let lockY = (EdgeDockStripGeometry.lineHeight - lockSize) / 2
       let lockLayer = CALayer()
       lockLayer.frame = CGRect(x: lockX, y: lockY, width: lockSize, height: lockSize)
       
@@ -599,7 +514,7 @@ class EdgeDockLineView: NSView {
       // Icon
       let iconSize: CGFloat = 22
       let iconX: CGFloat = isLeft ? (barW + 2) : (barX - iconSize - 2)
-      let icon = NSView(frame: NSRect(x: iconX, y: (58 - iconSize) / 2, width: iconSize, height: iconSize))
+      let icon = NSView(frame: NSRect(x: iconX, y: (EdgeDockStripGeometry.lineHeight - iconSize) / 2, width: iconSize, height: iconSize))
       icon.wantsLayer = true; icon.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
       icon.layer?.cornerRadius = 5; icon.alphaValue = 0; addSubview(icon); iconView = icon
       if let app = NSRunningApplication(processIdentifier: entry.pid), let url = app.bundleURL {
@@ -616,7 +531,7 @@ class EdgeDockLineView: NSView {
       label.isBordered = false; label.isEditable = false; label.lineBreakMode = .byClipping
       label.sizeToFit()
       let labelX: CGFloat = isLeft ? 30 : -(label.frame.width + 5)
-      label.frame.origin = NSPoint(x: labelX, y: (58 - label.frame.height) / 2)
+      label.frame.origin = NSPoint(x: labelX, y: (EdgeDockStripGeometry.lineHeight - label.frame.height) / 2)
       label.wantsLayer = true; label.layer?.cornerRadius = 6
       label.layer?.borderWidth = 1; label.layer?.borderColor = NSColor.white.withAlphaComponent(0.08).cgColor
       label.alphaValue = 0; addSubview(label); labelView = label
@@ -682,11 +597,11 @@ class EdgeDockLineView: NSView {
     CATransaction.begin(); CATransaction.setAnimationDuration(0.25)
     CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
     if hovered {
-      barLayer.frame = CGRect(x: isLeft ? 0 : (40 - 10), y: (58 - 50) / 2, width: 10, height: 50)
+      barLayer.frame = CGRect(x: isLeft ? 0 : (40 - 10), y: (EdgeDockStripGeometry.lineHeight - 50) / 2, width: 10, height: 50)
       barLayer.shadowColor = color.cgColor; barLayer.shadowRadius = 7; barLayer.shadowOpacity = 0.6
       NSAnimationContext.runAnimationGroup { c in c.duration = 0.2; iconView?.animator().alphaValue = 1; labelView?.animator().alphaValue = 1 }
     } else {
-      barLayer.frame = CGRect(x: isLeft ? 0 : (40 - 8), y: (58 - 44) / 2, width: 8, height: 44)
+      barLayer.frame = CGRect(x: isLeft ? 0 : (40 - 8), y: (EdgeDockStripGeometry.lineHeight - 44) / 2, width: 8, height: 44)
       barLayer.shadowColor = nil; barLayer.shadowRadius = 0; barLayer.shadowOpacity = 0
       NSAnimationContext.runAnimationGroup { c in c.duration = 0.2; iconView?.animator().alphaValue = 0; labelView?.animator().alphaValue = 0 }
     }
@@ -721,3 +636,109 @@ class EdgeDockPeekBorder: NSWindow {
   }
 }
 
+// MARK: - Hit Strip Window (EDGE-HIT-1)
+
+/// 贴屏幕边缘的 1pt 命中条。
+///
+/// 视觉 overlay 全程 ignoresMouseEvents，鼠标事件只由这个小窗口接收：
+/// 因此「只有紧贴屏幕边缘」才能 hover/点击线条；40pt 宽的不可见区域不再吞点击
+/// （点击穿透给下层应用）。1pt 宽窗口的事件投递已用离线探针实测
+/// （mouseEntered / mouseMoved / mouseDown 均正常），见 2026-10-22 决策记录。
+final class EdgeDockHitStripWindow: NSWindow {
+
+  private let hitView: EdgeDockHitStripView
+
+  init() {
+    hitView = EdgeDockHitStripView(frame: .zero)
+    super.init(
+      contentRect: NSRect(x: 0, y: 0, width: EdgeDockStripGeometry.hitWidth, height: 1),
+      styleMask: .borderless,
+      backing: .buffered,
+      defer: false
+    )
+    isOpaque = false
+    backgroundColor = .clear
+    hasShadow = false
+    // 比视觉 overlay（floating+5）高一级：命中永远由贴边条决定，不依赖显示顺序
+    level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 6)
+    ignoresMouseEvents = false
+    acceptsMouseMovedEvents = true
+    collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+    contentView = hitView
+    orderOut(nil)
+  }
+
+  func setCallbacks(onHover: @escaping (Int?) -> Void, onClick: @escaping (Int) -> Void) {
+    hitView.onHover = onHover
+    hitView.onClick = onClick
+  }
+
+  /// 落位并静默复位 hover（重建条带时不得残留旧索引）。
+  func update(frame: NSRect, count: Int) {
+    hitView.lineCount = count
+    hitView.resetHover()
+    setFrame(frame, display: false)
+    hitView.frame = NSRect(origin: .zero, size: frame.size)
+  }
+
+  func resetHover() {
+    hitView.resetHover()
+  }
+}
+
+/// 1pt 宽命中条的视图：把纵向坐标映射成线条索引（几何见 EdgeDockStripGeometry）。
+private final class EdgeDockHitStripView: NSView {
+
+  var lineCount: Int = 0
+  var onHover: ((Int?) -> Void)?
+  var onClick: ((Int) -> Void)?
+  private var hoveredIndex: Int?
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    for area in trackingAreas { removeTrackingArea(area) }
+    addTrackingArea(NSTrackingArea(
+      rect: .zero,
+      options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+      owner: self,
+      userInfo: nil
+    ))
+  }
+
+  override func mouseEntered(with event: NSEvent) {
+    updateHover(at: convert(event.locationInWindow, from: nil))
+  }
+
+  override func mouseMoved(with event: NSEvent) {
+    updateHover(at: convert(event.locationInWindow, from: nil))
+  }
+
+  override func mouseExited(with event: NSEvent) {
+    setHovered(nil)
+  }
+
+  override func mouseDown(with event: NSEvent) {
+    if let index = index(at: convert(event.locationInWindow, from: nil)) {
+      onClick?(index)
+    }
+  }
+
+  /// 重建条带时静默复位（不触发 onHover，避免重建瞬间误 peek）。
+  func resetHover() {
+    hoveredIndex = nil
+  }
+
+  private func updateHover(at point: NSPoint) {
+    setHovered(index(at: point))
+  }
+
+  private func index(at point: NSPoint) -> Int? {
+    EdgeDockStripGeometry.lineIndex(atLocalY: point.y, count: lineCount)
+  }
+
+  private func setHovered(_ index: Int?) {
+    guard index != hoveredIndex else { return }
+    hoveredIndex = index
+    onHover?(index)
+  }
+}

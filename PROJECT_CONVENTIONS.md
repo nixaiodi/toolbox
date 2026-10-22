@@ -15,17 +15,18 @@
 ./build.sh run      # 构建后启动
 ```
 
-`./build.sh` 依次执行 **九道门禁**，任一失败即中断：
+`./build.sh` 依次执行 **十道门禁**，任一失败即中断：
 
 1. 小米互联兼容性（`EdgeDockWindowCompatibility` + 回归用例）
 2. AX 值安全提取（`AXValueHelpers`）
 3. 配色索引分配（`EdgeDockColorIndex`）
-4. 持久化 schema 兼容（旧记录必须可解码）
-5. 窗口策略（撤销区段判定 + 屏外救援落点）
-6. 排列条几何（绘制/命中共用几何）
-7. 截图 SelfTest（82 条用例）
-8. 截图 UI 探针
-9. 全量 `-O` 编译（**0 错误 0 警告**）
+4. EdgeDock 贴边命中几何（`EdgeDockStripGeometry`：1pt 命中条纵向映射）
+5. 持久化 schema 兼容（旧记录必须可解码）
+6. 窗口策略（撤销区段判定 + 屏外救援落点）
+7. 排列条几何（绘制/命中共用几何）
+8. 截图 SelfTest（82 条用例）
+9. 截图 UI 探针
+10. 全量 `-O` 编译（**0 错误 0 警告**）
 
 新增纯逻辑模块时同步加一道门禁（照 `build.sh` 现有模板，6 行）。
 
@@ -100,7 +101,7 @@
 | 深隐藏偏移 / 隐藏透明度 | 20000px / alpha 0.01 | `EdgeDockCoordinator` |
 | 隐藏贴边 settle 重试 | 首轮 0.1s，之后 0.3 / 0.6 / 1.0s | `EdgeDockCoordinator` |
 | 解除吸附滑入动画 | 0.4s，起点 = 屏幕边缘 +300pt | `EdgeDockCoordinator` |
-| 吸附 overlay 宽度 / 磨砂条宽度 | 40pt / 8pt | `EdgeDockView` |
+| 吸附 overlay 宽度 / 磨砂条宽度 / 贴边命中条宽度 | 40pt / 8pt / **1pt**（必须紧贴屏幕边缘，40pt×屏高的不可见区域不接收鼠标） | `EdgeDockView` / `EdgeDockStripGeometry`（EDGE-HIT-1） |
 | 自动隐藏延时 / peek 收回延时 | 2.0s / 0.18s（挂 `.common` modes） | `EdgeDockCoordinator` / `EdgeDockSession` |
 | 屏外救援观察窗 | 显示变化后 +0.3 / 1 / 2 / 4 / 7s | `EdgeDockCoordinator` |
 | Snap 条窗口尺寸 | 440×24pt | `WindowArrangementManager` |
