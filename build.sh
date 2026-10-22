@@ -99,6 +99,18 @@ swiftc \
 "$ACTIVATION_GATE_TEST_BINARY"
 rm -f "$ACTIVATION_GATE_TEST_BINARY"
 
+# Run the EdgeDock window-level contract check（EDGE-MC-1，李工 2026-10-22 报修）。
+# MC 检测把 CGWindowLevel 2...19 一律当 MC 覆盖窗；EdgeDock 的 overlay/命中条若落进
+# 该区间，每次吸附/呼出都会产生假 MC 信号，最坏把 isMCActive 卡死数分钟 →
+# 拖拽吸附整体失效（「再吸附不生效」）。所有 EdgeDock 窗口层级必须 >19。
+WINDOW_LEVELS_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-windowlevels-tests"
+swiftc \
+  "$SRC_DIR/EdgeDock/EdgeDockWindowLevels.swift" \
+  "$TEST_DIR/EdgeDockWindowLevelsTests.swift" \
+  -o "$WINDOW_LEVELS_TEST_BINARY"
+"$WINDOW_LEVELS_TEST_BINARY"
+rm -f "$WINDOW_LEVELS_TEST_BINARY"
+
 # Run the persistence schema check. 旧版本写入的吸附记录必须仍能整份解码
 # （新增字段必须保持 Optional，否则升级后首次启动一个窗口都不恢复）。
 PERSIST_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-persisted-session-tests"

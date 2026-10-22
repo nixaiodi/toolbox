@@ -22,7 +22,7 @@ class EdgeDockPeekOverlay: NSWindow {
     isOpaque = false
     backgroundColor = .clear
     hasShadow = false
-    level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)))
+    level = NSWindow.Level(rawValue: EdgeDockWindowLevels.peekOverlay)
     ignoresMouseEvents = false
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     

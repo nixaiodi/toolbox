@@ -183,7 +183,8 @@ class EdgeDockOverlayWindow: NSWindow {
     isOpaque = false
     backgroundColor = NSColor.black.withAlphaComponent(0.001) // ensures mouse delivery
     hasShadow = false
-    level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 5)
+    // EDGE-MC-1：必须 > 19，避开 MC 覆盖窗判据（2...19）
+    level = NSWindow.Level(rawValue: EdgeDockWindowLevels.overlay)
     isMovableByWindowBackground = false
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
     ignoresMouseEvents = true
@@ -628,7 +629,7 @@ class EdgeDockPeekBorder: NSWindow {
   init(frame: NSRect, color: NSColor) {
     super.init(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
     isOpaque = false; backgroundColor = .clear; hasShadow = false
-    level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)))
+    level = NSWindow.Level(rawValue: EdgeDockWindowLevels.peekBorder)
     ignoresMouseEvents = true; collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     let v = NSView(frame: NSRect(origin: .zero, size: frame.size))
     v.wantsLayer = true; v.layer?.backgroundColor = color.cgColor; v.layer?.cornerRadius = 1.5
@@ -659,8 +660,9 @@ final class EdgeDockHitStripWindow: NSWindow {
     isOpaque = false
     backgroundColor = .clear
     hasShadow = false
-    // 比视觉 overlay（floating+5）高一级：命中永远由贴边条决定，不依赖显示顺序
-    level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 6)
+    // 比视觉 overlay 高一级：命中永远由贴边条决定，不依赖显示顺序
+    // EDGE-MC-1：必须 > 19，避开 MC 覆盖窗判据（2...19）
+    level = NSWindow.Level(rawValue: EdgeDockWindowLevels.hitStrip)
     ignoresMouseEvents = false
     acceptsMouseMovedEvents = true
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
