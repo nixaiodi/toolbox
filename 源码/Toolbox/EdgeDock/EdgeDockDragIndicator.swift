@@ -56,7 +56,7 @@ final class EdgeDockDragIndicator {
     window.isOpaque = false
     window.backgroundColor = .clear
     window.hasShadow = false
-    window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 2)
+    window.level = NSWindow.Level(rawValue: EdgeDockWindowLevels.dragIndicator)
     window.ignoresMouseEvents = true
     window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
 
@@ -265,7 +265,7 @@ final class EdgeDockDragIndicator {
     rippleWin.isOpaque = false
     rippleWin.backgroundColor = .clear
     rippleWin.hasShadow = false
-    rippleWin.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 3)
+    rippleWin.level = NSWindow.Level(rawValue: EdgeDockWindowLevels.ripple)
     rippleWin.ignoresMouseEvents = true
     rippleWin.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
 
