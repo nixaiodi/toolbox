@@ -76,6 +76,18 @@ swiftc \
 "$COLOR_INDEX_TEST_BINARY"
 rm -f "$COLOR_INDEX_TEST_BINARY"
 
+# Run the EdgeDock hit-strip geometry check（EDGE-HIT-1，李工 2026-10-22 报修）。
+# 线条命中区收缩成「贴边 1pt」后，「鼠标纵向落在哪条线上」完全靠这份几何：
+# 几何必须与视觉排版同源，否则会出现「看着点中了却取回别的窗口 / 点空」。
+# 用例覆盖：命中宽度 1pt、index 0 在最上、条间 4pt 间距是死区、条带上下越界不命中。
+STRIP_GEOMETRY_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-stripgeometry-tests"
+swiftc \
+  "$SRC_DIR/EdgeDock/EdgeDockStripGeometry.swift" \
+  "$TEST_DIR/EdgeDockStripGeometryTests.swift" \
+  -o "$STRIP_GEOMETRY_TEST_BINARY"
+"$STRIP_GEOMETRY_TEST_BINARY"
+rm -f "$STRIP_GEOMETRY_TEST_BINARY"
+
 # Run the persistence schema check. 旧版本写入的吸附记录必须仍能整份解码
 # （新增字段必须保持 Optional，否则升级后首次启动一个窗口都不恢复）。
 PERSIST_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-persisted-session-tests"
