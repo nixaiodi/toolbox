@@ -46,6 +46,19 @@ enum EdgeDockActivationGate {
     return now - selfActivation.at >= selfActivationWindow
   }
 
+  /// 用户点击「该应用自己的窗口」引起的激活不触发召回。
+  ///
+  /// EDGE-MULTI-2（2026-10-22 李工报修）：一个应用有多个窗口时（Chrome 多窗口 /
+  /// ADSPower 多开的 SunBrowser 各是独立 pid 但同 bundle），用户点其中一个**可见窗口**
+  /// 会激活该应用 → 激活观察者按 bundle 召回该应用所有已吸附窗口 → 另一个吸附的
+  /// 窗口被一起呼出。判据：激活瞬间光标下的 AX 元素属于该应用（pid 相同）= 用户点的是
+  /// 应用自己的窗口，不召回；光标在 Dock / 别的应用 / 判不出 → 保持原召回行为。
+  static func shouldRecallForCursor(activatedPID: pid_t,
+                                    cursorElementPID: pid_t?) -> Bool {
+    guard let cursorElementPID else { return true }
+    return cursorElementPID != activatedPID
+  }
+
   /// 通知到达后应当保留的标记（调用方据此回写属性）。
   ///
   /// 评审 P2（2026-10-22）：不能「读到就无条件清空」——若标记有效期内先到达的是

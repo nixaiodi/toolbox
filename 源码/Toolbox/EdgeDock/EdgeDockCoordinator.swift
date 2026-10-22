@@ -256,7 +256,20 @@ class EdgeDockCoordinator {
           )
           return
         }
-        self.recallDockedWindows(forBundle: bid)
+        // EDGE-MULTI-2：用户点「该应用自己的窗口」引起的激活不召回。
+        // 否则一个应用多窗口时（Chrome 多窗口 / ADSPower 多开），点一个窗口会把
+        // 其它已吸附窗口一起呼出。光标在 Dock（图标点击）或别处时保持原召回行为。
+        guard EdgeDockActivationGate.shouldRecallForCursor(
+          activatedPID: app.processIdentifier,
+          cursorElementPID: self.cursorElementPID()
+        ) else {
+          Logger.info(
+            "App activation \(bid) came from clicking its own window — recall skipped",
+            module: "EdgeDock"
+          )
+          return
+        }
+        self.recallDockedWindows(forPID: app.processIdentifier)
       }
       appActivationObserver = obs
       Logger.info("App 激活观察者已挂载（有吸附窗，召回启用）", module: "EdgeDock")
@@ -509,22 +522,40 @@ class EdgeDockCoordinator {
     Logger.info("Peeked and locked docked window from MC: \(session.appName)", module: "EdgeDock")
   }
 
-  /// 应用被激活（Dock 图标 / MC / ⌘Tab）时，呼出+锁定该应用所有未锁定的吸附窗口。
+  /// 应用被激活（Dock 图标 / MC / ⌘Tab）时，呼出+锁定该应用实例未锁定的吸附窗口。
+  ///
+  /// EDGE-MULTI-2：召回范围从 bundle 收敛到 **同一 pid**——ADSPower 多开的每个
+  /// SunBrowser 实例是独立进程、共用同一 bundle，按 bundle 召回会把别的实例的
+  /// 吸附窗一起呼出（用户 2026-10-22 报修）；按 pid 才是「这一个应用实例」。
   /// 递归防护：peekAndLockWindow 先置 isLocked 再 activate，本函数触发的
   /// 激活通知到达时会话已全部锁定 → candidates 为空 → 自然 no-op。
-  func recallDockedWindows(forBundle bundleID: String) {
+  func recallDockedWindows(forPID pid: pid_t) {
     assertOnMainThread()
     let candidates = sessions.values.filter {
-      $0.bundleID == bundleID && $0.isSnapped && !$0.isLocked
+      $0.pid == pid && $0.isSnapped && !$0.isLocked
     }
     guard !candidates.isEmpty else { return }
     Logger.info(
-      "App activated with docked windows — recalling \(candidates.count) for \(bundleID)",
+      "App activated with docked windows — recalling \(candidates.count) for pid \(pid)",
       module: "EdgeDock"
     )
     for session in candidates {
       peekAndLockWindow(windowID: session.windowID, pid: session.pid)
     }
+  }
+
+  /// 光标下 AX 元素的 pid（判定「这次激活是不是用户点了该应用自己的窗口」）。
+  /// 只在激活通知回调里调用（低频）；任何一步失败返回 nil，调用方保持原召回行为。
+  private func cursorElementPID() -> pid_t? {
+    let cgLoc = CGWindowHelpers.flippedPointToCG(NSEvent.mouseLocation)
+    var element: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(
+      AXUIElementCreateSystemWide(),
+      Float(cgLoc.x), Float(cgLoc.y), &element
+    ) == .success, let element else { return nil }
+    var pid: pid_t = 0
+    guard AXUIElementGetPid(element, &pid) == .success else { return nil }
+    return pid
   }
 
   /// 悬停吸附窗口缩略图时脉冲对应边缘线条（供 AppDelegate 使用）

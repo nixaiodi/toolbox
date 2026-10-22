@@ -81,6 +81,21 @@ struct EdgeDockActivationGateTests {
       "无标记时保持 nil"
     )
 
+    // 光标元素判据（EDGE-MULTI-2）：点应用自己的窗口不召回
+    let appPID: pid_t = 4242
+    precondition(
+      EdgeDockActivationGate.shouldRecallForCursor(activatedPID: appPID, cursorElementPID: nil),
+      "判不出光标下元素时必须保持原召回行为"
+    )
+    precondition(
+      !EdgeDockActivationGate.shouldRecallForCursor(activatedPID: appPID, cursorElementPID: appPID),
+      "光标在该应用自己的窗口上（点窗口激活）不得召回其它吸附窗（ADSPower 多开核心场景）"
+    )
+    precondition(
+      EdgeDockActivationGate.shouldRecallForCursor(activatedPID: appPID, cursorElementPID: 9999),
+      "光标在别的应用/Dock 上（Dock 图标、⌘Tab）仍应召回"
+    )
+
     print("EDGE_DOCK_ACTIVATION_GATE_OK")
   }
 }
