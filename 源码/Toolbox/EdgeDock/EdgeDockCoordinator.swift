@@ -207,6 +207,19 @@ class EdgeDockCoordinator {
     updateAppActivationObserver()
   }
 
+  /// EDGE-MULTI-1：我们自己 activate 目标应用时留下的标记。
+  /// 激活通知命中它 → 抑制「同 bundle 全部召回」，避免点一条线把其它吸附窗一起呼出。
+  /// 由观察者消费（读取后立即置 nil）；时间窗见 EdgeDockActivationGate。
+  private var selfActivation: EdgeDockActivationGate.SelfActivation?
+
+  /// 标记「这次应用激活是我们自己发的」：激活观察者命中同 bundle 时抑制全量召回。
+  private func markSelfActivation(bundleID: String) {
+    selfActivation = EdgeDockActivationGate.SelfActivation(
+      bundleID: bundleID,
+      at: CFAbsoluteTimeGetCurrent()
+    )
+  }
+
   /// G2（点击零功耗）：didActivateApplication 只在**有吸附窗**时订阅——
   /// 无吸附窗时 A→B 切应用零唤醒；有吸附窗时保留召回（Dock 图标/MC/⌘Tab 覆盖）。
   private var appActivationObserver: Any?
@@ -217,10 +230,33 @@ class EdgeDockCoordinator {
       let obs = NSWorkspace.shared.notificationCenter.addObserver(
         forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
       ) { [weak self] note in
-        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+        guard let self,
+              let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               let bid = app.bundleIdentifier,
               bid != Bundle.main.bundleIdentifier else { return }
-        self?.recallDockedWindows(forBundle: bid)
+        // EDGE-MULTI-1：peekWindow 为了让呼出窗口到最前会 activate 目标应用，
+        // 由此产生的激活通知若照常召回，会把同一应用其它仍在吸附的窗口一起呼出
+        // （李工 2026-10-22 报修：多个 Chrome/ADSPower 窗口吸附后，点一条线弹别的）。
+        // 自己 activate 留下的标记命中时只抑制这一次「回声」，Dock 图标/⌘Tab 不受影响。
+        let pending = self.selfActivation
+        let now = CFAbsoluteTimeGetCurrent()
+        // 按规则回写：同 bundle 才算消费；不同 bundle 未过期时保留给随后的回声
+        // （评审 P2：无条件置 nil 会被无关激活通知提前清掉，缺陷会复现）。
+        self.selfActivation = EdgeDockActivationGate.remainingSelfActivation(
+          after: bid, now: now, selfActivation: pending
+        )
+        guard EdgeDockActivationGate.shouldRecall(
+          onActivationOf: bid,
+          now: now,
+          selfActivation: pending
+        ) else {
+          Logger.info(
+            "App activation \(bid) caused by our own peek — recall suppressed",
+            module: "EdgeDock"
+          )
+          return
+        }
+        self.recallDockedWindows(forBundle: bid)
       }
       appActivationObserver = obs
       Logger.info("App 激活观察者已挂载（有吸附窗，召回启用）", module: "EdgeDock")
@@ -284,6 +320,7 @@ class EdgeDockCoordinator {
     }
     sessions.removeAll()
 
+    selfActivation = nil
     leftOverlay?.hideOverlay()
     rightOverlay?.hideOverlay()
     leftOverlay = nil; rightOverlay = nil
@@ -1692,6 +1729,9 @@ class EdgeDockCoordinator {
     updateOverlayForEdge(session.edge, animated: false)
     savePersistence()
     rebuildEventMonitor()
+    // EDGE-MULTI-1：解除吸附后把恢复的窗口带到最前，同样是我们自己 activate；
+    // 不留标记会把同应用其它仍在吸附的窗口当成「用户切应用」一起呼出。
+    markSelfActivation(bundleID: session.bundleID)
     NSRunningApplication(processIdentifier: session.pid)?.activate()
     let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - undockStart) * 1000)
     Logger.info("Undocked: \(session.appName) (\(session.windowID)) 耗时\(elapsedMs)ms", module: "EdgeDock")
@@ -1942,6 +1982,9 @@ class EdgeDockCoordinator {
     }
 
     // Raise window to front so it's always on top of other peeked windows
+    // EDGE-MULTI-1：这次 activate 是我们自己发的，先留标记让激活观察者不要
+    // 把「同应用其它吸附窗」当成用户切应用而全部召回（否则点一条线弹一排窗口）。
+    markSelfActivation(bundleID: session.bundleID)
     NSRunningApplication(processIdentifier: session.pid)?.activate()
     AXUIElementPerformAction(session.axElement, kAXRaiseAction as CFString)
 

@@ -15,18 +15,19 @@
 ./build.sh run      # 构建后启动
 ```
 
-`./build.sh` 依次执行 **十道门禁**，任一失败即中断：
+`./build.sh` 依次执行 **十一道门禁**，任一失败即中断：
 
 1. 小米互联兼容性（`EdgeDockWindowCompatibility` + 回归用例）
 2. AX 值安全提取（`AXValueHelpers`）
 3. 配色索引分配（`EdgeDockColorIndex`）
 4. EdgeDock 贴边命中几何（`EdgeDockStripGeometry`：1pt 命中条纵向映射）
-5. 持久化 schema 兼容（旧记录必须可解码）
-6. 窗口策略（撤销区段判定 + 屏外救援落点）
-7. 排列条几何（绘制/命中共用几何）
-8. 截图 SelfTest（82 条用例）
-9. 截图 UI 探针
-10. 全量 `-O` 编译（**0 错误 0 警告**）
+5. EdgeDock 激活召回门禁（`EdgeDockActivationGate`：自激活回声不召回同应用其它吸附窗）
+6. 持久化 schema 兼容（旧记录必须可解码）
+7. 窗口策略（撤销区段判定 + 屏外救援落点）
+8. 排列条几何（绘制/命中共用几何）
+9. 截图 SelfTest（82 条用例）
+10. 截图 UI 探针
+11. 全量 `-O` 编译（**0 错误 0 警告**）
 
 新增纯逻辑模块时同步加一道门禁（照 `build.sh` 现有模板，6 行）。
 
