@@ -88,6 +88,17 @@ swiftc \
 "$STRIP_GEOMETRY_TEST_BINARY"
 rm -f "$STRIP_GEOMETRY_TEST_BINARY"
 
+# Run the EdgeDock activation-recall gate check（EDGE-MULTI-1，李工 2026-10-22 报修）。
+# 点一条线会 activate 目标应用，激活通知若照常召回会把同应用其它吸附窗一起呼出；
+# 判据必须门禁化：自激活回声抑制，Dock/⌘Tab 与过期标记照常召回。
+ACTIVATION_GATE_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-activationgate-tests"
+swiftc \
+  "$SRC_DIR/EdgeDock/EdgeDockActivationGate.swift" \
+  "$TEST_DIR/EdgeDockActivationGateTests.swift" \
+  -o "$ACTIVATION_GATE_TEST_BINARY"
+"$ACTIVATION_GATE_TEST_BINARY"
+rm -f "$ACTIVATION_GATE_TEST_BINARY"
+
 # Run the persistence schema check. 旧版本写入的吸附记录必须仍能整份解码
 # （新增字段必须保持 Optional，否则升级后首次启动一个窗口都不恢复）。
 PERSIST_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-persisted-session-tests"
