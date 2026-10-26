@@ -821,6 +821,41 @@ summary::-webkit-details-marker { display: none; }
 /* 双击灰线后窗口回到原位，画面不留空 */
 .stage--dock[data-step="6"] .dockwin.is-gone { opacity: 1; transform: translateX(0); }
 
+/* 「双击」这一拍：线上两圈扩散 */
+.dockdbl {
+  position: absolute;
+  right: 2px;
+  top: 46%;
+  width: 24px;
+  height: 24px;
+  opacity: 0;
+  transition: opacity 300ms var(--ease);
+}
+.dockdbl i {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 1px solid var(--gold);
+  opacity: 0;
+  animation: dblRipple 1.2s var(--ease) infinite;
+}
+.dockdbl i:nth-child(2) { animation-delay: 200ms; }
+.dockdbl b {
+  position: absolute;
+  right: 28px;
+  top: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--gold);
+  white-space: nowrap;
+}
+@keyframes dblRipple {
+  0% { opacity: 0.9; transform: scale(0.5); }
+  100% { opacity: 0; transform: scale(1.8); }
+}
+.stage--dock[data-step="6"] .dockdbl { opacity: 1; }
+.stage--dock[data-step="6"] .dockdbl i { opacity: 1; }
+
 /* ── demo 3: 调度中心增强（悬停 → 红点 → ⌘W → ⌘Q → 另一空间不受影响） ── */
 .mc { position: relative; padding-bottom: 56px; }
 .mc__top { display: flex; align-items: center; gap: 12px; }
@@ -1007,7 +1042,7 @@ summary::-webkit-details-marker { display: none; }
   min-height: 42px;
 }
 .demo__caption b { color: var(--ink); font-weight: 600; }
-.demo__dots { display: flex; gap: 8px; }
+.demo__dots { display: flex; gap: 16px; }
 .demo__dot {
   position: relative;
   width: 8px;
@@ -1019,16 +1054,18 @@ summary::-webkit-details-marker { display: none; }
   cursor: pointer;
   transition: background 300ms var(--ease), transform 300ms var(--ease);
 }
+/* 命中区：纵向撑到 44px 便于手指点，横向只到 24px，避免盖住相邻的步骤点 */
 .demo__dot::after {
   content: "";
   position: absolute;
-  inset: -18px;
+  inset: -18px -6px;
 }
 .demo__dot.is-on { background: var(--ice); transform: scale(1.25); }
 .demo__dot:hover { background: var(--ink-2); }
 .demo__dot:focus-visible { outline: 2px solid var(--ice); outline-offset: 2px; }
 .demo__hint { font-size: 12px; color: var(--ink-3); opacity: 0.7; }
 .stage[data-demo] { cursor: pointer; }
+.stage[data-demo]:focus-visible { outline: 2px solid var(--ice); outline-offset: 4px; border-radius: 24px; }
 
 /* ── section shell ────────────────────────────────────── */
 .section { padding: 96px 0; }
@@ -1198,6 +1235,7 @@ summary::-webkit-details-marker { display: none; }
   .hero__grid { grid-template-columns: 1fr; gap: 48px; }
   .feature__grid,
   .feature--flip .feature__grid { grid-template-columns: 1fr; }
+  .dock__screen { max-width: 520px; margin: 0 auto; }
   .nav__cta { display: none; }
   .hero__title { font-size: 48px; }
   .feature__grid { grid-template-columns: 1fr; gap: 40px; }
