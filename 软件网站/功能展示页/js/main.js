@@ -188,6 +188,17 @@
     }
   };
 
+  var controllers = [];
+
+  function updateDemoVisibility() {
+    var vh = window.innerHeight || 800;
+    controllers.forEach(function (controller) {
+      var rect = controller.scope.getBoundingClientRect();
+      var visible = rect.top < vh * 0.75 && rect.bottom > vh * 0.25;
+      controller.setVisible(visible);
+    });
+  }
+
   function initDemos() {
     var stages = document.querySelectorAll('[data-demo]');
     if (!stages.length) return;
@@ -216,6 +227,8 @@
       var dots = bar.querySelector('.demo__dots');
       var index = 0;
       var timer = null;
+      var hovered = false;
+      var inView = false;
 
       config.steps.forEach(function (step, i) {
         var dot = document.createElement('button');
@@ -225,7 +238,7 @@
         dot.addEventListener('click', function (event) {
           event.stopPropagation();
           show(i);
-          schedule();
+          if (!hovered) schedule();
         });
         dots.appendChild(dot);
       });
@@ -252,6 +265,7 @@
 
       function schedule() {
         window.clearTimeout(timer);
+        if (hovered || !inView || reduceMotion || still) return;
         timer = window.setTimeout(function () {
           show((index + 1) % config.steps.length);
           schedule();
@@ -261,13 +275,23 @@
       function pause() { window.clearTimeout(timer); }
       function resume() { schedule(); }
 
-      scope.addEventListener('mouseenter', pause);
-      scope.addEventListener('mouseleave', resume);
-      scope.addEventListener('focusin', pause);
-      scope.addEventListener('focusout', resume);
+      scope.addEventListener('mouseenter', function () { hovered = true; pause(); });
+      scope.addEventListener('mouseleave', function () { hovered = false; resume(); });
+      scope.addEventListener('focusin', function () { hovered = true; pause(); });
+      scope.addEventListener('focusout', function () { hovered = false; resume(); });
+
       stage.addEventListener('click', function () {
         show((index + 1) % config.steps.length);
-        schedule();
+        // 鼠标还在台上时不恢复自动轮播，松开鼠标再继续
+        if (!hovered) schedule();
+      });
+
+      stage.addEventListener('keydown', function (event) {
+        if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+        event.preventDefault();
+        var next = event.key === 'ArrowRight' ? index + 1 : index - 1;
+        show((next + config.steps.length) % config.steps.length);
+        if (!hovered) schedule();
       });
 
       show(0);
@@ -279,9 +303,27 @@
       if (reduceMotion || still) {
         // 减少动态：保留分步说明，但不做自动轮播
         pause();
-      } else {
-        schedule();
+        return;
       }
+
+      // 只有滚到这一章才从第 1 步开始讲，离开视线就停下
+      controllers.push({
+        scope: scope,
+        show: show,
+        schedule: schedule,
+        pause: pause,
+        isVisible: function () { return inView; },
+        setVisible: function (visible) {
+          if (visible === inView) return;
+          inView = visible;
+          if (visible) {
+            show(0);
+            schedule();
+          } else {
+            pause();
+          }
+        }
+      });
     });
   }
 
@@ -291,5 +333,21 @@
     initNavState();
     initMenu();
     initDemos();
+
+    // 演示台只在进入视线时开播；滚动判断走 rAF 节流，不做逐帧重活
+    var ticking = false;
+    function onScroll() {
+      if (ticking) return;
+      ticking = true;
+      window.requestAnimationFrame(function () {
+        ticking = false;
+        updateDemoVisibility();
+      });
+    }
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll);
+    // 兜底：刷新后停在页面中间、或滚动事件被吞时，靠这个低频检查照样能开播
+    window.setInterval(updateDemoVisibility, 1000);
+    updateDemoVisibility();
   });
 })();

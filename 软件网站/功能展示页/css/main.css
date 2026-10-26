@@ -542,6 +542,7 @@ summary::-webkit-details-marker { display: none; }
 .stage {
   position: relative;
   padding: 16px;
+  min-height: 320px;
   border-radius: 24px;
   border: 1px solid var(--hair);
   background: var(--surface);
@@ -811,15 +812,17 @@ summary::-webkit-details-marker { display: none; }
 .dockcursor svg { width: 14px; fill: currentColor; }
 
 .stage--dock[data-step="1"] .dockcursor { transform: translate(46px, 6px); }
-.stage--dock[data-step="2"] .dockwin { transform: translateX(118%); }
+.stage--dock[data-step="2"] .dockwin { transform: translateX(109%); }
 .stage--dock[data-step="2"] .dockcursor { transform: translate(196px, 6px); }
 .stage--dock[data-step="3"] .dockcursor { transform: translate(206px, 10px); }
 .stage--dock[data-step="4"] .dockcursor { transform: translate(210px, 40px); }
 .stage--dock[data-step="5"] .dockcursor { transform: translate(214px, 40px); }
 .stage--dock[data-step="6"] .dockcursor { transform: translate(216px, 70px); }
+/* 双击灰线后窗口回到原位，画面不留空 */
+.stage--dock[data-step="6"] .dockwin.is-gone { opacity: 1; transform: translateX(0); }
 
 /* ── demo 3: 调度中心增强（悬停 → 红点 → ⌘W → ⌘Q → 另一空间不受影响） ── */
-.mc { position: relative; }
+.mc { position: relative; padding-bottom: 56px; }
 .mc__top { display: flex; align-items: center; gap: 12px; }
 .mc__space {
   display: inline-flex;
@@ -835,7 +838,7 @@ summary::-webkit-details-marker { display: none; }
 .mc__space.is-on { color: var(--ink); background: rgba(90, 200, 250, 0.14); }
 .mc__count { font-size: 12px; color: var(--ink-3); }
 .mc__safe { margin-left: auto; font-size: 12px; color: var(--gold); transition: opacity 400ms var(--ease); }
-.mc__grid { margin-top: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.mc__grid { margin-top: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-height: 176px; }
 .mc__thumb {
   position: relative;
   border-radius: 8px;
@@ -882,7 +885,7 @@ summary::-webkit-details-marker { display: none; }
   position: absolute;
   left: 16px;
   right: 16px;
-  bottom: 48px;
+  bottom: 16px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -986,7 +989,7 @@ summary::-webkit-details-marker { display: none; }
 .cl__cursor svg { width: 14px; fill: currentColor; }
 
 .stage--clean[data-step="2"] .cl__cursor { transform: translate(110px, -40px); }
-.stage--clean[data-step="4"] .cl__seg:nth-child(-n+8) { opacity: 1; }
+.stage--clean[data-step="4"] .cl__seg { opacity: 1; }
 .stage--clean[data-step="5"] .cl__seg { opacity: 1; }
 
 /* ── 演示解说条：字幕 + 步骤点 + 提示 ─────────────────── */
@@ -1001,11 +1004,12 @@ summary::-webkit-details-marker { display: none; }
   font-size: 14px;
   line-height: 1.5;
   color: var(--ink-2);
-  min-height: 21px;
+  min-height: 42px;
 }
 .demo__caption b { color: var(--ink); font-weight: 600; }
 .demo__dots { display: flex; gap: 8px; }
 .demo__dot {
+  position: relative;
   width: 8px;
   height: 8px;
   padding: 0;
@@ -1014,6 +1018,11 @@ summary::-webkit-details-marker { display: none; }
   background: var(--fill-mid);
   cursor: pointer;
   transition: background 300ms var(--ease), transform 300ms var(--ease);
+}
+.demo__dot::after {
+  content: "";
+  position: absolute;
+  inset: -18px;
 }
 .demo__dot.is-on { background: var(--ice); transform: scale(1.25); }
 .demo__dot:hover { background: var(--ink-2); }
@@ -1210,8 +1219,8 @@ summary::-webkit-details-marker { display: none; }
   .tagline { padding: 64px 0; }
   .tagline__line { font-size: 24px; }
   .switch-grid, .perm-grid { grid-template-columns: 1fr; }
+  .demo__caption { min-height: 63px; }
   .local { padding: 24px; }
-  .mc__grid { grid-template-columns: 1fr; }
   .desk { aspect-ratio: 1 / 1; }
   .desk__panel { width: 190px; top: 44px; }
   .desk__peek { display: none; }
