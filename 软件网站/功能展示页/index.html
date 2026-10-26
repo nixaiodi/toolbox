@@ -172,7 +172,7 @@
       </div>
 
       <div class="feature__stage reveal">
-        <div class="stage stage--shot" role="img" aria-label="示意：屏幕上框出一块选区，箭头、数字、文字、气泡和马赛克就地标好，下面是标注工具栏和保存出口。">
+        <div class="stage stage--shot" data-demo="shot" data-step="1" role="img" aria-label="示意：按 ⌥A 唤起截图，拖动框选区域，就地用箭头文字数字标注，最后按 ⌥T 把截图钉在屏幕上。">
           <div class="shot">
             <div class="shot__screen">
               <div class="shot__app">
@@ -188,27 +188,37 @@
                 </div>
               </div>
 
-              <div class="sel">
-                <span class="sel__h sel__h--tl"></span>
-                <span class="sel__h sel__h--tr"></span>
-                <span class="sel__h sel__h--bl"></span>
-                <span class="sel__h sel__h--br"></span>
-                <span class="sel__size mono">240 × 160</span>
+              <span class="shot__veil" data-show="1" data-hide="5"></span>
+              <span class="shot__cursor" data-show="1">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.6v12.8M1.6 8h12.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+              </span>
 
-                <svg class="ann ann--arrow" viewBox="0 0 76 46" aria-hidden="true">
+              <div class="shot__sel" data-show="2" data-hide="5">
+                <span class="sel__h sel__h--tl" data-show="3"></span>
+                <span class="sel__h sel__h--tr" data-show="3"></span>
+                <span class="sel__h sel__h--bl" data-show="3"></span>
+                <span class="sel__h sel__h--br" data-show="3"></span>
+                <span class="sel__size mono" data-show="2">240 × 160</span>
+
+                <svg class="ann ann--arrow" data-show="4" viewBox="0 0 76 46" aria-hidden="true">
                   <path d="M4 40 58 10" class="ann__line"/>
                   <path d="M58 10 44 12M58 10l-3 14" class="ann__head"/>
                 </svg>
-                <span class="ann ann--badge mono">1</span>
-                <span class="ann ann--text">这里对齐</span>
-                <span class="ann ann--bubble">这段改一下</span>
-                <span class="ann ann--mosaic">
+                <span class="ann ann--badge mono" data-show="4">1</span>
+                <span class="ann ann--text" data-show="4">这里对齐</span>
+                <span class="ann ann--bubble" data-show="4">这段改一下</span>
+                <span class="ann ann--mosaic" data-show="4">
                   <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
                 </span>
               </div>
+
+              <div class="shot__pin" data-show="5">
+                <span class="shot__pinbar mono">截图</span>
+                <span class="shot__pinbody"><i></i><i></i></span>
+              </div>
             </div>
 
-            <div class="shot__toolbar">
+            <div class="shot__toolbar" data-show="3" data-hide="5">
               <span class="tool is-on"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.4" y="4.4" width="11.2" height="7.2" rx="1.4"/></svg></span>
               <span class="tool"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.8 12.6 12 3.4M12 3.4H6.6M12 3.4v5.4"/></svg></span>
               <span class="tool"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.4 3.6h9.2M8 3.6v9"/></svg></span>
@@ -222,7 +232,7 @@
               <span class="swatch swatch--warn"></span>
             </div>
 
-            <div class="shot__out">
+            <div class="shot__out" data-show="5">
               <span class="chip">保存 PNG</span>
               <span class="chip">存到截图目录</span>
               <span class="chip">复制</span>
@@ -230,7 +240,11 @@
             </div>
           </div>
         </div>
-        <p class="stage__hint mono">悬停暂停演示</p>
+        <div class="demo__bar">
+          <p class="demo__caption"></p>
+          <div class="demo__dots"></div>
+          <span class="demo__hint mono">悬停暂停</span>
+        </div>
       </div>
     </div>
   </section>
@@ -256,42 +270,43 @@
       </div>
 
       <div class="feature__stage reveal">
-        <div class="stage stage--dock" role="img" aria-label="示意：窗口拖到屏幕右缘收成一条彩色细线，按住 fn 预览，单击呼出并锁定成灰线，双击彻底解除。">
+        <div class="stage stage--dock" data-demo="dock" data-step="1" role="img" aria-label="示意：把窗口拖到屏幕右缘，窗口收成一条彩色细线，按住 fn 悬停预览，单击呼出并锁定，双击彻底解除。">
           <div class="dock">
             <div class="dock__screen">
               <span class="dock__edge"></span>
-              <div class="dockwin">
+              <div class="dockwin" data-show="1" data-hide="3">
                 <span class="dockwin__bar"><i class="dockwin__dot"></i><span class="mono">计划表</span></span>
                 <span class="dockwin__body"><i class="w60"></i><i class="w40"></i><i class="w75"></i></span>
               </div>
-              <div class="dockpeek">
+              <div class="dockpeek" data-show="4" data-hide="5">
                 <span class="dockpeek__bar"><i class="dockpeek__dot"></i><span class="mono">预览</span></span>
                 <span class="dockpeek__body"><i class="w60"></i><i class="w50"></i></span>
               </div>
-              <div class="docklocked">
+              <div class="docklocked" data-show="5" data-hide="6">
                 <span class="docklocked__bar"><i class="docklocked__dot"></i><span class="mono">已锁定</span></span>
                 <span class="docklocked__body"><i class="w70"></i><i class="w45"></i><i class="w60"></i></span>
               </div>
-              <div class="dockline">
-                <span class="dockline__gold"></span>
-                <span class="dockline__grey"></span>
-              </div>
-              <span class="dockping dockping--one"></span>
-              <span class="dockping dockping--two"></span>
-              <span class="dockkey mono">fn</span>
+              <span class="dockline">
+                <span class="dockline__gold" data-show="3" data-hide="5"></span>
+                <span class="dockline__grey" data-show="5" data-hide="6"></span>
+              </span>
+              <span class="dockkey mono" data-show="4" data-hide="5">fn</span>
               <span class="dockcursor">
                 <svg viewBox="0 0 12 16" aria-hidden="true"><path d="M2 1.4 10.2 9.6H6.2l2.2 4.4-1.8.9-2.2-4.5L2 12.6z"/></svg>
               </span>
             </div>
             <ul class="stage__legend">
-              <li><i class="lg-dot lg-dot--gold"></i>拖到边缘</li>
-              <li><i class="lg-dot lg-dot--ice"></i>fn 预览</li>
-              <li><i class="lg-dot lg-dot--grey"></i>单击锁定</li>
-              <li><i class="lg-dot lg-dot--gold"></i>双击解除</li>
+              <li><i class="lg-dot lg-dot--gold"></i>吸附后的彩色细线</li>
+              <li><i class="lg-dot lg-dot--ice"></i>按住 fn 预览</li>
+              <li><i class="lg-dot lg-dot--grey"></i>单击锁定后变灰</li>
             </ul>
           </div>
         </div>
-        <p class="stage__hint mono">悬停暂停演示</p>
+        <div class="demo__bar">
+          <p class="demo__caption"></p>
+          <div class="demo__dots"></div>
+          <span class="demo__hint mono">悬停暂停</span>
+        </div>
       </div>
     </div>
   </section>
@@ -317,27 +332,27 @@
       </div>
 
       <div class="feature__stage reveal">
-        <div class="stage stage--mission" role="img" aria-label="示意：调度中心里悬停缩略图出现红点，按 ⌘W 关闭该窗口、⌘Q 退出该应用，另一个空间的窗口不受影响。">
+        <div class="stage stage--mission" data-demo="mission" data-step="1" role="img" aria-label="示意：调度中心里悬停缩略图出现红点，按 ⌘W 关闭窗口后其余缩略图立刻重排，按 ⌘Q 退出应用，另一个空间的窗口不受影响。">
           <div class="mc">
             <div class="mc__top">
               <span class="mc__space is-on">空间 1<i class="mc__count mono">4</i></span>
               <span class="mc__space">空间 2<i class="mc__count mono">2</i></span>
-              <span class="mc__safe">另一空间未受影响</span>
+              <span class="mc__safe" data-show="6">另一空间未受影响</span>
             </div>
             <div class="mc__grid">
               <div class="mc__thumb">
                 <span class="mc__tbar"><i></i><span class="mono">计划表</span></span>
                 <span class="mc__tbody"><i class="w70"></i><i class="w45"></i><i class="w60"></i></span>
               </div>
-              <div class="mc__thumb mc__thumb--hot">
-                <span class="mc__ring"></span>
-                <span class="mc__reddot"></span>
+              <div class="mc__thumb mc__thumb--hot" data-hide="3">
+                <span class="mc__ring" data-show="1"></span>
+                <span class="mc__reddot" data-show="2"></span>
                 <span class="mc__tbar"><i></i><span class="mono">草稿 2</span></span>
                 <span class="mc__tbody"><i class="w55"></i><i class="w75"></i><i class="w40"></i></span>
               </div>
-              <div class="mc__thumb mc__thumb--quit">
-                <span class="mc__ring"></span>
-                <span class="mc__reddot"></span>
+              <div class="mc__thumb mc__thumb--quit" data-hide="5">
+                <span class="mc__ring" data-show="4"></span>
+                <span class="mc__reddot" data-show="4"></span>
                 <span class="mc__tbar"><i></i><span class="mono">图表</span></span>
                 <span class="mc__tbody"><i class="w60"></i><i class="w35"></i><i class="w70"></i></span>
               </div>
@@ -351,11 +366,15 @@
               <span class="mc__div"></span>
               <span class="key key--q mono">⌘Q</span><span>退出应用</span>
             </div>
-            <div class="mc__toast mc__toast--close"><i class="mc__check"></i><span>已关闭「草稿 2」，其余窗口都在</span></div>
-            <div class="mc__toast mc__toast--quit"><i class="mc__check"></i><span>已退出「图表」，空间 2 未受影响</span></div>
+            <div class="mc__toast mc__toast--close" data-show="3" data-hide="4"><i class="mc__check"></i><span>已关闭「草稿 2」，其余窗口都在</span></div>
+            <div class="mc__toast mc__toast--quit" data-show="5"><i class="mc__check"></i><span>已退出「图表」，空间 2 未受影响</span></div>
           </div>
         </div>
-        <p class="stage__hint mono">悬停暂停演示</p>
+        <div class="demo__bar">
+          <p class="demo__caption"></p>
+          <div class="demo__dots"></div>
+          <span class="demo__hint mono">悬停暂停</span>
+        </div>
       </div>
     </div>
   </section>
@@ -382,7 +401,7 @@
       </div>
 
       <div class="feature__stage reveal">
-        <div class="stage stage--clean" role="img" aria-label="示意：清理模式打开后键盘变暗，同时按住 ⌘ 和 L，进度环走满三秒后解锁，鼠标和指针照常移动。">
+        <div class="stage stage--clean" data-demo="clean" data-step="1" role="img" aria-label="示意：打开清理模式后键盘输入被拦截，同时按住 ⌘ 和 L，三秒进度环走满后解锁。">
           <div class="cl">
             <div class="cl__kb">
               <div class="cl__row">
@@ -392,11 +411,11 @@
                 <span class="cl__k cl__k--w"></span><span class="cl__k"></span><span class="cl__k cl__k--press"></span><span class="cl__k"></span><span class="cl__k"></span><span class="cl__k"></span><span class="cl__k cl__k--w2"></span>
               </div>
               <div class="cl__row">
-                <span class="cl__k cl__k--mods cl__k--cmd">⌘</span><span class="cl__k cl__k--mods">fn</span><span class="cl__k cl__k--mods cl__k--l">L</span><span class="cl__k cl__k--space"></span>
+                <span class="cl__k cl__k--mods cl__k--cmd" data-show="3" data-hide="5">⌘</span><span class="cl__k cl__k--mods">fn</span><span class="cl__k cl__k--mods cl__k--l" data-show="3" data-hide="5">L</span><span class="cl__k cl__k--space"></span>
               </div>
             </div>
-            <span class="cl__veil"></span>
-            <span class="cl__status mono">键盘已锁定</span>
+            <span class="cl__veil" data-show="1" data-hide="5"></span>
+            <span class="cl__status mono" data-show="1" data-hide="5">键盘已锁定</span>
 
             <div class="cl__ring">
               <span class="cl__seg" style="--i:0"></span><span class="cl__seg" style="--i:1"></span><span class="cl__seg" style="--i:2"></span>
@@ -406,13 +425,17 @@
               <span class="cl__hub mono">⌘L</span>
             </div>
 
-            <span class="cl__done">已解锁</span>
+            <span class="cl__done" data-show="5">已解锁</span>
             <span class="cl__cursor">
               <svg viewBox="0 0 12 16" aria-hidden="true"><path d="M2 1.4 10.2 9.6H6.2l2.2 4.4-1.8.9-2.2-4.5L2 12.6z"/></svg>
             </span>
           </div>
         </div>
-        <p class="stage__hint mono">悬停暂停演示</p>
+        <div class="demo__bar">
+          <p class="demo__caption"></p>
+          <div class="demo__dots"></div>
+          <span class="demo__hint mono">悬停暂停</span>
+        </div>
       </div>
     </div>
   </section>

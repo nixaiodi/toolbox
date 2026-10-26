@@ -142,10 +142,154 @@
     });
   }
 
+  /* ── 5. 演示台步进器 ───────────────────────────────── */
+  var DEMOS = {
+    shot: {
+      interval: 2400,
+      steps: [
+        '按 <b>⌥A</b> 唤起截图，屏幕进入框选状态',
+        '拖动鼠标，框出要截下来的那一块',
+        '松手，选区定住，标注工具栏出现',
+        '用箭头、文字、数字在选区里就地标注',
+        '按 <b>⌥T</b> 把截图钉在屏幕上'
+      ]
+    },
+    dock: {
+      interval: 2200,
+      steps: [
+        '拖住窗口标题栏，往屏幕右缘拖',
+        '拖到边缘，窗口贴着屏幕边',
+        '松手，窗口收成一条彩色细线',
+        '按住 <b>fn</b> 悬停细线，窗口预览出来',
+        '单击细线，窗口呼出并锁定，线变灰',
+        '双击灰线，彻底解除吸附'
+      ]
+    },
+    mission: {
+      interval: 2200,
+      steps: [
+        '在调度中心里，鼠标停在一个缩略图上',
+        '左上角冒出红点，这一格已经在待命',
+        '按 <b>⌘W</b>，这个窗口被关掉，其余缩略图立刻重排',
+        '换个缩略图，按 <b>⌘Q</b> 连应用一起退出',
+        '应用退出了，提示告诉你刚刚发生了什么',
+        '空间 2 的窗口一个都没动'
+      ]
+    },
+    clean: {
+      interval: 2200,
+      steps: [
+        '打开清理模式，键盘输入被拦下来',
+        '鼠标和触控板照常，可以放心擦',
+        '同时按住 <b>⌘</b> 和 <b>L</b>',
+        '三秒进度环走满',
+        '解锁完成，键盘恢复'
+      ]
+    }
+  };
+
+  function initDemos() {
+    var stages = document.querySelectorAll('[data-demo]');
+    if (!stages.length) return;
+
+    // 调试/深链：?step=3&still=1 可固定在某一步（例如用来截图核对）
+    var params = new URLSearchParams(window.location.search);
+    var forcedStep = parseInt(params.get('step'), 10);
+    var still = params.get('still') === '1';
+
+    if (still) {
+      // 静态核对用：关掉过渡，直接落到最终状态（截图、逐帧比对时用）
+      var freeze = document.createElement('style');
+      freeze.textContent = '*, *::before, *::after { transition-duration: 0.001ms !important; animation-duration: 0.001ms !important; }';
+      document.head.appendChild(freeze);
+    }
+
+    Array.prototype.forEach.call(stages, function (stage) {
+      var key = stage.getAttribute('data-demo');
+      var config = DEMOS[key];
+      if (!config) return;
+
+      var scope = stage.closest('.feature__stage') || stage.parentNode;
+      var bar = scope.querySelector('.demo__bar');
+      if (!bar) return;
+      var caption = bar.querySelector('.demo__caption');
+      var dots = bar.querySelector('.demo__dots');
+      var index = 0;
+      var timer = null;
+
+      config.steps.forEach(function (step, i) {
+        var dot = document.createElement('button');
+        dot.type = 'button';
+        dot.className = 'demo__dot';
+        dot.setAttribute('aria-label', '第 ' + (i + 1) + ' 步：' + step.replace(/<[^>]+>/g, ''));
+        dot.addEventListener('click', function (event) {
+          event.stopPropagation();
+          show(i);
+          schedule();
+        });
+        dots.appendChild(dot);
+      });
+
+      var dotList = Array.prototype.slice.call(dots.children);
+
+      function show(i) {
+        index = i;
+        var step = i + 1;
+        stage.setAttribute('data-step', String(step));
+        caption.innerHTML = config.steps[i];
+        dotList.forEach(function (dot, di) {
+          dot.classList.toggle('is-on', di === i);
+        });
+        // 阈值显隐：到达 show 步才出现，到达 hide 步就消失
+        var marked = stage.querySelectorAll('[data-show], [data-hide]');
+        Array.prototype.forEach.call(marked, function (el) {
+          var show = parseInt(el.getAttribute('data-show'), 10);
+          var hide = parseInt(el.getAttribute('data-hide'), 10);
+          if (!isNaN(show)) el.classList.toggle('is-on', step >= show);
+          if (!isNaN(hide)) el.classList.toggle('is-gone', step >= hide);
+        });
+      }
+
+      function schedule() {
+        window.clearTimeout(timer);
+        timer = window.setTimeout(function () {
+          show((index + 1) % config.steps.length);
+          schedule();
+        }, config.interval);
+      }
+
+      function pause() { window.clearTimeout(timer); }
+      function resume() { schedule(); }
+
+      scope.addEventListener('mouseenter', pause);
+      scope.addEventListener('mouseleave', resume);
+      scope.addEventListener('focusin', pause);
+      scope.addEventListener('focusout', resume);
+      stage.addEventListener('click', function () {
+        show((index + 1) % config.steps.length);
+        schedule();
+      });
+
+      show(0);
+      if (!isNaN(forcedStep) && forcedStep >= 1 && forcedStep <= config.steps.length) {
+        show(forcedStep - 1);
+        pause();
+        return;
+      }
+      if (reduceMotion || still) {
+        // 减少动态：保留分步说明，但不做自动轮播
+        pause();
+      } else {
+        schedule();
+      }
+    });
+  }
+
   ready(function () {
     initReveal();
     initTagline();
     initNavState();
     initMenu();
+    initDemos();
   });
 })();
