@@ -1042,7 +1042,7 @@ summary::-webkit-details-marker { display: none; }
   min-height: 42px;
 }
 .demo__caption b { color: var(--ink); font-weight: 600; }
-.demo__dots { display: flex; gap: 16px; }
+.demo__dots { display: flex; gap: 24px; }
 .demo__dot {
   position: relative;
   width: 8px;
@@ -1058,7 +1058,7 @@ summary::-webkit-details-marker { display: none; }
 .demo__dot::after {
   content: "";
   position: absolute;
-  inset: -18px -6px;
+  inset: -18px -8px;
 }
 .demo__dot.is-on { background: var(--ice); transform: scale(1.25); }
 .demo__dot:hover { background: var(--ink-2); }
