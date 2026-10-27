@@ -1,11 +1,11 @@
 # AGENTS.md — 智能体入口（本仓库）
 
 > 任何智能体（包括并行运行的多个实例）动手前，按顺序读：
-> **本文件 → `PROJECT_CONVENTIONS.md`（宪法）→ `产品优化清单.md`（任务来源）**。
-> 冲突时优先级：宪法 > 产品优化清单 > 本文件。
-> 目录导航与旧路径对照见 `目录说明.md`。
+> **本文件 → `PROJECT_CONVENTIONS.md`（宪法）**。
+> 冲突时优先级：宪法 > 本文件。
 > 当前基线：**v2.1.2**（源 `源码/Toolbox/Info.plist`）；更早版本以产物内 Info.plist 为准。
-> **MC 红点/快捷键基准 = v2.1.2（李工 2026-09-23：完美解决版）**，目标真源 `文档/产品目标/MC红点与快捷键目标.md`。
+> **MC 红点/快捷键基准 = v2.1.2（李工 2026-09-23：完美解决版）**。
+> 本仓库只入库源码与开发规则；文档、任务清单、网站只在本地维护，不入库。
 
 ---
 
@@ -17,14 +17,14 @@ macOS 菜单栏工具「工具箱」。纯本地、事件驱动、极低能耗�
 |---|---|---|
 | EdgeDock 边缘吸附 | `源码/Toolbox/EdgeDock/` | 招牌功能：拖到屏幕边缘隐藏成线、悬停预览、点击取回、⌃⌥ 钉住、热插拔迁移 |
 | 窗口排列 | `源码/Toolbox/Core/` + `源码/Toolbox/Overlay/` | 拖窗口到屏幕顶部 → 左半屏/全屏/右半屏（120s 内同区段再 Snap 即撤销） |
-| Mission Control 增强 | `源码/Toolbox/Core/MissionControlDetector` 等 | 悬停缩略图关闭/最小化/最大化，⌘Q/⌘W；**目标真源见 `文档/产品目标/MC红点与快捷键目标.md`（五条验收，允许推倒重写）** |
+| Mission Control 增强 | `源码/Toolbox/Core/MissionControlDetector` 等 | 悬停缩略图关闭/最小化/最大化，⌘Q/⌘W |
 | 截图（原「轻截图」并入） | `源码/Toolbox/Screenshot/` | 区域/贴图 + 标注 + 剪贴板导出，最大子系统 |
 | 清理模式 | `源码/Toolbox/Core/CleaningModeController` | 锁键盘，长按 ⌘L 解锁 |
 
 > **已删除模块（2026-10-19，用户裁定）：剪切板历史（原 ⌥V 全量记录）**。原因：常驻监听/轮询与
 > 「不为剪贴板付任何功耗」冲突，且私有 API 推送桥在 macOS 27 上会弄坏本进程剪贴板读取（漏记/停更）。
 > 删除范围：代码、⌥V 热键、设置 tab、推送桥与看门狗、存储迁移；**历史数据仍留在原数据目录，未删除**。
-> 决策记录：`文档/决策记录/2026-10-19-剪切板模块整删-为零功耗与可靠性.md`。**不要再把该模块加回来。**
+> 决策记录只在本地维护（`文档/` 不入库）。**不要再把该模块加回来。**
 
 目标环境：Apple Silicon / macOS 14.2+ / Xcode Command Line Tools（无 Xcode 工程，`swiftc` 直编）。
 
@@ -46,7 +46,7 @@ macOS 菜单栏工具「工具箱」。纯本地、事件驱动、极低能耗�
 ## 3. 一个任务怎么做（并行安全流程）
 
 ```bash
-# 1) 领任务：产品优化清单.md 里挑一张卡（一卡 = 一个智能体 = 一个分支）
+# 1) 领任务：由李工直接指派（一任务 = 一个智能体 = 一个分支）
 # 2) 建隔离工作区（不要直接在 main 上开发）
 git worktree add .worktrees/<任务号> -b task/<任务号>
 cd .worktrees/<任务号>
@@ -55,7 +55,7 @@ cd .worktrees/<任务号>
 # 4) ./build.sh 全绿 + 逐条自检验收标准
 # 5) 提交（每任务一个 commit）
 git commit -m "[任务号] 一句话变更"
-# 6) 回到主工作区合并，并在产品优化清单里更新该卡状态
+# 6) 回到主工作区合并，并向李工回报任务完成
 ```
 
 规则：
@@ -63,7 +63,7 @@ git commit -m "[任务号] 一句话变更"
 - **共享文件**（下列）改动前必须在任务卡里写明：
   `build.sh`、`源码/Toolbox/Info.plist`、`源码/Toolbox/App/AppDelegate.swift`、`源码/Toolbox/EdgeDock/EdgeDockCoordinator.swift`。
 - 未完成的实验不要留在工作区：要么提交到自己的分支，要么丢弃。
-- 不 push（本仓库无远端，单机）；不要改主版本号 `CFBundleShortVersionString`。
+- push 到 GitHub（私有仓库 `nixaiodi/toolbox`）前必须 `./build.sh` 全绿；不要改主版本号 `CFBundleShortVersionString`。
 - **多智能体必须错开模型**（李工 2026-09-28 指令）：同一团队里各角色（产品/开发/测试/评审）**不得全部使用同一个模型**——同一模型并发极易触发限流超限，导致成员启动失败或中途断掉。建团队时逐个指定不同 provider/model（如 `jiyuan/deepseek-flash`、`sensenova/deepseek-v4-flash`、`senseaudio/glm-5.3-flash`），并在任务卡里记下各角色所用模型。
 
 ---
@@ -80,15 +80,13 @@ git commit -m "[任务号] 一句话变更"
 | 设置与界面 | `源码/Toolbox/UI/**`、`源码/Toolbox/Services/**`、`源码/Toolbox/Models/**` | 设置项改动要同步 `AppSettings` |
 | 通用工具 | `源码/Toolbox/Utils/**` | **共享**：`AXValueHelpers` / `WindowBackingScale` 是全项目依赖 |
 | 测试 | `源码/Tests/**` | 一模块一文件，别改别人的用例 |
-| 决策/评估文档 | `文档/**` | 踩坑写决策记录，评估写评估报告 |
-| 官网 | `软件网站/官网/**` | 与构建无关 |
-| 构建脚本 / 入口规范 | 根目录 `build.sh`、`AGENTS.md`、`PROJECT_CONVENTIONS.md`、`产品优化清单.md`、`目录说明.md` | 共享，改动需在任务卡写明 |
+| 构建脚本 / 入口规范 | 根目录 `build.sh`、`AGENTS.md`、`PROJECT_CONVENTIONS.md` | 共享，改动需在任务卡写明 |
 
 ---
 
 ## 5. 前人踩过的坑（改动前先看这几条）
 
-1. **小米互联（`com.xiaomi.hyperConnect`）**：peek 只能单次 jump、隐藏只能 directVisual、解除吸附必须单次写最终坐标。绕过即主线程卡死数秒。策略集中在 `EdgeDockWindowCompatibility.swift`，有门禁保护。详见 `文档/决策记录/2026-08-21-小米互联解除吸附卡死.md`。
+1. **小米互联（`com.xiaomi.hyperConnect`）**：peek 只能单次 jump、隐藏只能 directVisual、解除吸附必须单次写最终坐标。绕过即主线程卡死数秒。策略集中在 `EdgeDockWindowCompatibility.swift`，有门禁保护。
 2. **CF 类型的 `as!` 不会崩，但会静默返回零值**（`AXValueGetValue` 失败 → `(0,0)`）。一律走 `AXValueHelpers`。
 3. **透明覆盖窗必须 `hasShadow = false`**：否则 1x 外接屏可见中性灰硬边阴影。
 4. **跨屏后 `layer.contentsScale` 不会自动更新**：必须调 `WindowBackingScale.apply(_:for:)`。
@@ -105,19 +103,18 @@ git commit -m "[任务号] 一句话变更"
 | 文件 | 作用 | 何时更新 |
 |---|---|---|
 | `PROJECT_CONVENTIONS.md` | 宪法：红线、发布流程、并行规范、关键常量 | 出现新约定/新红线时 |
-| `产品优化清单.md` | **唯一任务来源**：任务卡 + 状态 | 每个任务开始/结束时更新该卡状态 |
 | `AGENTS.md`（本文件） | 智能体入口与避坑速查 | 新增全局坑或流程/路径变化时 |
-| `目录说明.md` | 中文目录导航 + 旧路径对照 | 目录结构调整时 |
-| `文档/决策记录/YYYY-MM-DD-一句话标题.md` | 踩坑记录 | 每次踩坑立即写 |
 
-完成定义（DoD）：`./build.sh` 全绿 + 验收标准逐条有证据 + 无新增 `as!`/`try!`/`fatalError` + 不新增权限/私有 API 使用点 + 记账（提交信息 + 清单状态 + 必要时的决策记录）。
+踩坑记录、任务清单、目录说明只在本地维护，不入库；踩坑仍按规范当天写进本地 `文档/决策记录/`。
+
+完成定义（DoD）：`./build.sh` 全绿 + 验收标准逐条有证据 + 无新增 `as!`/`try!`/`fatalError` + 不新增权限/私有 API 使用点 + 记账（提交信息 + 必要时的决策记录）。
 **⚠ 用户报修/改功能类任务：修完必须 `./build.sh run` 启动新版本交付用户真机测试**——只汇报「已修复」不启动 = 任务未完成。
 
 ---
 
 ## 7. 环境事实
 
-- **无 git remote**（单机单点）；不要执行 push。
+- **远端**：GitHub 私有仓库 `nixaiodi/toolbox`（只留 main 分支与源码+规则）；push 前本地 `./build.sh` 全绿。
 - 装机：`ditto 安装包/当前版本/工具箱.app /Applications/工具箱.app`；旧包在 `安装包/历史备份/`。
 - 运行日志：`~/Library/Logs/Toolbox/debug.log`（Release 只记 INFO 及以上）。
 - 权限：辅助功能 + 屏幕录制；换签名身份会丢权限。
