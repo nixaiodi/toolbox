@@ -14,6 +14,15 @@
 //   合成事件带 eventSourceUserData 标记，回到自己的 tap 时原样放行（防自噬）。
 //   横向/斜向滚轮（罕见）不平滑，走 v8 立即翻转路径；触控板始终原样放行。
 //
+// v9.2（2026-11-02）用户真机反馈「下滑没问题，往上滑会瞬间停住甚至反向跳」：
+//   ④ 补上手势相位（对标 Mos ScrollPhase 的 Tracking / Momentum 两段式）：此前合成
+//      事件只带 isContinuous=1、相位留空，应用把每帧都当成「无手势归属」的瞬时滚动，
+//      手势永不结束 → 到达页面边界时弹性回弹停在伸展态，反向滚动先被回弹拽回去
+//      （看起来就是卡一下 + 往反方向跳）。现由 ScrollGesturePhaseSequencer 编排：
+//      跟随 1/2/4、惯性 1/2/3；输入停 180ms 转惯性、新输入收惯性开新手势、
+//      引擎收尾时把手势收干净（纯逻辑，门禁 SCROLL_GESTURE_PHASE_OK 钉死）。
+//   ⑤ 斜向滚轮（走立即翻转）前若平滑手势在途，先清平滑状态，避免双路混合。
+//
 // v9.1（2026-11-02）用户真机反馈「快滚内容反而变少、不随滑速动态调整」+「怎么又多了
 // 一个平滑开关」：
 //   ① 恢复速度自适应加速：v8 是透传，macOS 对滚轮事件自带的滚动加速生效；v9 拦截
@@ -102,6 +111,10 @@ final class ScrollWheelFlipper {
 
   /// 未达发布阈值的补帧残量（像素）：累积到 smoothPostThreshold 再发，停表前冲掉
   private var smoothPending: Double = 0
+
+  /// 手势相位编排（v9.2）：给合成事件补 Tracking/Momentum 相位边界。
+  /// 没有相位时应用视手势永不结束 → 页面边界弹性回弹卡死 + 反向跳（真机复现）
+  private var phaseSequencer = ScrollGesturePhaseSequencer()
 
   /// tap 被系统禁用后自动复活的日志节流（避免异常机型刷屏）
   private var reviveLogCount = 0
@@ -408,6 +421,9 @@ final class ScrollWheelFlipper {
         // 吞掉原始离散事件，改由补帧事件按刷新率输出连续滚动
         return nil
       }
+      // 斜向滚轮（罕见）降级走立即翻转：若平滑手势还在途，先清干净，
+      // 否则「合成连续流 + 原始离散流」两路混合会让应用手感错乱
+      if pxX != 0, pxY != 0 { resetSmoothing() }
     }
 
     flipEvent(event, delta1: delta1, delta2: delta2,
@@ -503,7 +519,7 @@ final class ScrollWheelFlipper {
     timer.resume()
   }
 
-  /// 一帧：向引擎要补帧量 → 发布合成连续事件；排空即停表（R1）。
+  /// 一帧：向引擎要补帧量 → 编排手势相位 → 逐条发布合成连续事件；排空即停表（R1）。
   /// 帧量 <0.5px 时累积进残量，攒够再发；停表前把残量一次冲掉（不丢内容）。
   private func smoothTick() {
     let now = DispatchTime.now().uptimeNanoseconds
@@ -527,16 +543,37 @@ final class ScrollWheelFlipper {
       }
       smoothPending = 0
     }
+    // 距上一次真实输入多久：决定本帧属于「跟随」还是「惯性」
+    let inputAge: Double = smoothLastIngestUptime == 0
+      ? .infinity
+      : Double(now &- smoothLastIngestUptime) / 1_000_000_000
+    // 收尾这一帧按「跟随进行中 → 结束」处理：不在最后一帧开惯性再马上关掉
+    let frames = phaseSequencer.frames(
+      dy: outgoing,
+      inputAge: needed ? inputAge : 0,
+      needed: needed
+    )
     smoothLock.unlock()
 
-    if let outgoing { postSmoothEvent(dy: outgoing) }
+    for f in frames { publish(f) }
     if !needed {
       stopSmoothTimer()
     }
   }
 
-  /// 发布一帧合成连续滚动事件（像素单位、isContinuous=1、带自噬标记）。
-  private func postSmoothEvent(dy: Double) {
+  /// 按相位编排结果发布：带量帧 / 只带相位的零位移边界帧
+  private func publish(_ frame: ScrollGesturePhaseSequencer.Frame) {
+    switch frame {
+    case let .frame(dy, scrollPhase, momentumPhase):
+      postSmoothEvent(dy: dy, scrollPhase: scrollPhase, momentumPhase: momentumPhase)
+    case let .phase(scrollPhase, momentumPhase):
+      postSmoothEvent(dy: 0, scrollPhase: scrollPhase, momentumPhase: momentumPhase)
+    }
+  }
+
+  /// 发布一帧合成连续滚动事件（像素单位、isContinuous=1、带手势相位、带自噬标记）。
+  /// 相位（v9.2）是应用判断「手势开始/结束」的唯一依据：缺相位 → 边界弹性回弹卡死。
+  private func postSmoothEvent(dy: Double, scrollPhase: Double, momentumPhase: Double) {
     let wheel = Int32(max(-32000, min(32000, dy.rounded())))
     guard let event = CGEvent(
       scrollWheelEvent2Source: nil,
@@ -548,6 +585,8 @@ final class ScrollWheelFlipper {
     ) else { return }
     event.setDoubleValueField(.scrollWheelEventPointDeltaAxis1, value: dy)
     event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+    event.setDoubleValueField(.scrollWheelEventScrollPhase, value: scrollPhase)
+    event.setDoubleValueField(.scrollWheelEventMomentumPhase, value: momentumPhase)
     event.setIntegerValueField(.eventSourceUserData, value: Self.syntheticMarker)
     event.post(tap: .cghidEventTap)
   }
@@ -570,6 +609,7 @@ final class ScrollWheelFlipper {
     smoothEngine.reset()
     smoothLastIngestUptime = 0
     smoothPending = 0
+    phaseSequencer.reset()
     smoothLock.unlock()
     stopSmoothTimer()
   }

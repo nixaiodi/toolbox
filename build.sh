@@ -167,6 +167,19 @@ swiftc \
 "$SCROLL_SMOOTH_TEST_BINARY"
 rm -f "$SCROLL_SMOOTH_TEST_BINARY"
 
+# Run the scroll-gesture-phase gate（SCROLL-2 v9.2）。手势相位编排决定应用眼中的
+# 「手势开始/结束」边界：序列错了 = 页面边界弹性回弹卡死、反向滚动被拽回（真机
+# 复现的「上滑卡死 + 反向跳」）。门禁钉死：首帧必须 began(1)、后续 changed(2)、
+# 停输入 180ms 必须转惯性（4 结束跟随 + 1 开始惯性）、新输入必须收惯性(3)开新手势(1)、
+# 引擎收尾必须把手势收干净（跟随 4 / 惯性 3）、空闲收尾零事件、reset 后重新 began。
+SCROLL_GESTURE_PHASE_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-scrollphase-tests"
+swiftc \
+  "$SRC_DIR/Core/ScrollGesturePhase.swift" \
+  "$TEST_DIR/ScrollGesturePhaseTests.swift" \
+  -o "$SCROLL_GESTURE_PHASE_TEST_BINARY"
+"$SCROLL_GESTURE_PHASE_TEST_BINARY"
+rm -f "$SCROLL_GESTURE_PHASE_TEST_BINARY"
+
 # ============================================================
 # 截图模块回归门禁（F3，原轻截图 SelfTest 并入）：
 # 82 个像素级/坐标语义用例（外接屏基准、渲染方向、橡皮擦时序、序号回收等
