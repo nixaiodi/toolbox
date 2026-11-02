@@ -62,6 +62,10 @@ struct ScrollSmoothingEngine {
   /// 60Hz 下每帧步长忽大忽小 = 用户说的「快速滑动卡顿感」。取 0.35 让增益在
   /// 3–4 个事件（约 40–60ms）内平滑爬到顶，速度曲线连续。
   static let gainRise: Double = 0.45
+  /// 间隔平滑系数（v9.4）：事件间隔先做 EMA（0.65 旧 + 0.35 新）再查增益曲线。
+  /// 鼠标事件间隔本身抖动（8/20/9/25ms），用单次间隔算增益 → 增益逐事件抖动
+  /// → 输出速度发抖；平滑后增益只随趋势变化。
+  static let intervalSmoothing: Double = 0.35
 
   // MARK: - 大缓冲缓释（v9.3，数值契约，门禁钉死）
 
@@ -83,6 +87,8 @@ struct ScrollSmoothingEngine {
   private var engaged: Bool = false
   /// 当前生效的加速增益（EMA 后的值，v9.3）：逐事件爬升，避免速度阶跳
   private(set) var currentGain: Double = 1.0
+  /// 平滑后的事件间隔（v9.4，EMA）：nil = 尚无样本/已因独立慢滚清空
+  private var smoothedInterval: Double?
   /// 引擎产出帧的序号（诊断用）
   private(set) var frameSerial: Int64 = 0
 
@@ -107,10 +113,29 @@ struct ScrollSmoothingEngine {
     idleSeconds = 0
     engaged = true
     let wasAsleep = buffer.magnitude < Self.deadZone
+    // 间隔先做 EMA 平滑（v9.4）：鼠标事件间隔天然抖动（8/20/9/25ms 这种），
+    // 直接拿最后一段算增益 → 增益逐事件抖 → 输出速度发抖（"不够细腻"）。
+    // 独立慢滚（间隔 ≥ slowInterval）不算进来，清掉平滑状态直接按 1.0。
+    var gainInterval = interval
+    if let raw = interval {
+      if raw >= Self.slowInterval {
+        smoothedInterval = nil
+        gainInterval = raw
+      } else if let prev = smoothedInterval {
+        let smoothed = prev + (raw - prev) * Self.intervalSmoothing
+        smoothedInterval = smoothed
+        gainInterval = smoothed
+      } else {
+        smoothedInterval = raw
+        gainInterval = raw
+      }
+    } else {
+      smoothedInterval = nil
+    }
     // 增益 EMA（v9.3）：目标增益一步跳 3 倍会让缓冲阶跳 → 输出速度毛刺（卡顿感）。
     // 同一次快速滚动内逐事件爬升；间隔 ≥ slowInterval 视为新的独立滚动，
     // 增益回落到 1.0 重新爬（单独一格慢滚绝不带着快甩的放大）。
-    let target = Self.gain(forInterval: interval)
+    let target = Self.gain(forInterval: gainInterval)
     if target <= 1.0 {
       currentGain = 1.0
     } else if interval.map({ $0 >= Self.slowInterval }) == true {
@@ -161,6 +186,7 @@ struct ScrollSmoothingEngine {
       lastDirection = 0
       engaged = false
       currentGain = 1.0                // 会话结束：增益复位，下次从头爬
+      smoothedInterval = nil           // 间隔平滑状态同样清空
     }
     return nil
   }
@@ -178,6 +204,7 @@ struct ScrollSmoothingEngine {
     idleSeconds = 0
     engaged = false
     currentGain = 1.0
+    smoothedInterval = nil
     frameSerial = 0
   }
 
@@ -188,12 +215,14 @@ struct ScrollSmoothingEngine {
     // 等效 τ 随缓冲量放大（v9.3）：快甩后的大缓冲用更长的 τ 排出，速度曲线连续，
     // 不会「一步一大跳」；缓冲回落到 stretchBuffer 以下时 τ 自动收回 45ms，
     // 尾部依旧干脆。总量契约不变（消费永远等于缓冲减少量）。
+    // v9.4：放大曲线改用 smoothstep，τ 在阈值处斜率连续，收尾不再出现折角。
     let stretch: Double
     if buffer.magnitude <= Self.stretchBuffer {
       stretch = 1.0
     } else {
-      let extra = (buffer.magnitude - Self.stretchBuffer) / Self.stretchBuffer
-      stretch = min(Self.timeConstantStretchMax, 1.0 + extra)
+      let t = min(1.0, (buffer.magnitude - Self.stretchBuffer) / Self.stretchBuffer)
+      let s = t * t * (3 - 2 * t)
+      stretch = 1.0 + (Self.timeConstantStretchMax - 1.0) * s
     }
     let approach = 1 - exp(-dt / (Self.timeConstant * stretch))
     var delta = buffer.magnitude * approach

@@ -13,6 +13,8 @@
 // 8. 增益平滑与大缓冲缓释契约（v9.3）：增益逐事件爬升且不越过 maxGain、独立慢滚
 //    不继承前一次快甩的放大；大缓冲时等效 τ 拉长（峰值速度下降）、总量仍精确排空、
 //    帧率无关性不因缓释而破坏
+// 9. 间隔平滑契约（v9.4）：事件间隔抖动（20ms/60ms 交替）时增益仍须单调收敛到顶，
+//    不得随单次间隔上下跳（那是用户感知的「速度发颤」）
 
 import Foundation
 
@@ -36,6 +38,7 @@ struct ScrollSmoothingEngineTests {
     testSlowClickDoesNotInheritFastGain()
     testStretchReducesPeakVelocity()
     testStretchKeepsTotalExact()
+    testIntervalSmoothingDampsJitter()
     print("SCROLL_SMOOTHING_ENGINE_OK")
   }
 
@@ -304,6 +307,37 @@ struct ScrollSmoothingEngineTests {
     }
     precondition(abs(consumed - total) < 0.5,
       "缓释后总量必须精确排空：got \(consumed), want \(total)")
+  }
+
+  // 18. 间隔抖动下增益必须单调收敛：20ms/60ms 交替时不得随单次间隔上下跳
+  private static func testIntervalSmoothingDampsJitter() {
+    var e = ScrollSmoothingEngine()
+    let intervals = [0.020, 0.060, 0.020, 0.060]
+    var gains: [Double] = []
+    for iv in intervals {
+      e.ingest(pixels: 10, sinceLast: iv)
+      gains.append(e.currentGain)
+    }
+    for i in 1..<gains.count {
+      precondition(gains[i] >= gains[i-1] - 1e-9,
+        "间隔抖动时增益不得回落（回落 = 速度发颤）：\(gains)")
+    }
+    precondition(gains.last! > 2.8,
+      "抖动间隔下增益仍须爬到接近上限：got \(gains.last!)")
+    precondition(gains.allSatisfy { $0 <= ScrollSmoothingEngine.maxGain },
+      "增益任何时候不得越过 maxGain")
+
+    // 对照：若不做间隔平滑（直接用原始间隔），同样输入会让增益回落抖动
+    var raw = ScrollSmoothingEngine()
+    var rawGains: [Double] = []
+    // 只喂同一串间隔但每次清空平滑状态，模拟「无间隔平滑」的行为
+    for iv in intervals {
+      raw.reset()
+      raw.ingest(pixels: 10, sinceLast: iv)
+      rawGains.append(ScrollSmoothingEngine.gain(forInterval: iv))
+    }
+    precondition(rawGains.max()! - rawGains.min()! > 0.3,
+      "对照组前提：原始间隔查表本身有明显起伏（说明平滑确实在起作用）")
   }
 }
 
