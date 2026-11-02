@@ -56,7 +56,20 @@ struct ScrollSmoothingEngine {
   static let fastInterval: Double = 0.025
   /// 最大增益（倍）：快甩时入库量放大的上限。对标 macOS 滚轮加速在高速端的
   /// 放大倍数（约 2–3 倍），取 3.0；嫌快滚太冲调小、嫌不够再调大。
-  static let maxGain: Double = 3.0
+  static let maxGain: Double = 3.2
+  /// 增益爬升系数（v9.3）：每个真实事件向目标增益收敛的比例（EMA）。
+  /// 1.0 = 一步到顶（v9.1 的老行为）：快甩第一格就 ×3，缓冲阶跳 → 输出速度毛刺，
+  /// 60Hz 下每帧步长忽大忽小 = 用户说的「快速滑动卡顿感」。取 0.35 让增益在
+  /// 3–4 个事件（约 40–60ms）内平滑爬到顶，速度曲线连续。
+  static let gainRise: Double = 0.45
+
+  // MARK: - 大缓冲缓释（v9.3，数值契约，门禁钉死）
+
+  /// 触发放大的缓冲量（像素）：≥ 此值开始拉长等效 τ，模拟自然惯性滑行。
+  static let stretchBuffer: Double = 240
+  /// 等效 τ 放大上限：0.045 × 2.2 ≈ 99ms。快甩峰值缓冲 ~900px 时首帧速度
+  /// 从 20px/ms 降到 ~9px/ms，避免「一步一大跳」的顿挫（总量契约不变）。
+  static let timeConstantStretchMax: Double = 2.2
 
   // MARK: - 状态
 
@@ -68,6 +81,8 @@ struct ScrollSmoothingEngine {
   private var idleSeconds: Double = 0
   /// 是否处于活跃滚动会话（排空后的宽限期也算；宽限结束即休眠）
   private var engaged: Bool = false
+  /// 当前生效的加速增益（EMA 后的值，v9.3）：逐事件爬升，避免速度阶跳
+  private(set) var currentGain: Double = 1.0
   /// 引擎产出帧的序号（诊断用）
   private(set) var frameSerial: Int64 = 0
 
@@ -92,7 +107,19 @@ struct ScrollSmoothingEngine {
     idleSeconds = 0
     engaged = true
     let wasAsleep = buffer.magnitude < Self.deadZone
-    let gained = pixels * Self.gain(forInterval: interval)
+    // 增益 EMA（v9.3）：目标增益一步跳 3 倍会让缓冲阶跳 → 输出速度毛刺（卡顿感）。
+    // 同一次快速滚动内逐事件爬升；间隔 ≥ slowInterval 视为新的独立滚动，
+    // 增益回落到 1.0 重新爬（单独一格慢滚绝不带着快甩的放大）。
+    let target = Self.gain(forInterval: interval)
+    if target <= 1.0 {
+      currentGain = 1.0
+    } else if interval.map({ $0 >= Self.slowInterval }) == true {
+      currentGain = target
+    } else {
+      currentGain = min(Self.maxGain,
+        currentGain + (target - currentGain) * Self.gainRise)
+    }
+    let gained = pixels * currentGain
     buffer = min(max(buffer + gained, -Self.bufferLimit), Self.bufferLimit)
     return wasAsleep
   }
@@ -133,6 +160,7 @@ struct ScrollSmoothingEngine {
     if idleSeconds >= Self.settleGrace {
       lastDirection = 0
       engaged = false
+      currentGain = 1.0                // 会话结束：增益复位，下次从头爬
     }
     return nil
   }
@@ -149,14 +177,25 @@ struct ScrollSmoothingEngine {
     lastDirection = 0
     idleSeconds = 0
     engaged = false
+    currentGain = 1.0
     frameSerial = 0
   }
 
   // MARK: - 内部
 
-  /// 出帧：指数逼近 + 排空收尾。
+  /// 出帧：指数逼近 + 大缓冲缓释 + 排空收尾。
   private mutating func emitFrame(dt: Double) -> Double {
-    let approach = 1 - exp(-dt / Self.timeConstant)
+    // 等效 τ 随缓冲量放大（v9.3）：快甩后的大缓冲用更长的 τ 排出，速度曲线连续，
+    // 不会「一步一大跳」；缓冲回落到 stretchBuffer 以下时 τ 自动收回 45ms，
+    // 尾部依旧干脆。总量契约不变（消费永远等于缓冲减少量）。
+    let stretch: Double
+    if buffer.magnitude <= Self.stretchBuffer {
+      stretch = 1.0
+    } else {
+      let extra = (buffer.magnitude - Self.stretchBuffer) / Self.stretchBuffer
+      stretch = min(Self.timeConstantStretchMax, 1.0 + extra)
+    }
+    let approach = 1 - exp(-dt / (Self.timeConstant * stretch))
     var delta = buffer.magnitude * approach
     if delta < Self.deadZone { delta = Self.deadZone }    // 保证推进，不死等
     delta = min(delta, buffer.magnitude)

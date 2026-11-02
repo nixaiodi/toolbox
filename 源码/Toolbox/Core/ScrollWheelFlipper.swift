@@ -14,6 +14,14 @@
 //   合成事件带 eventSourceUserData 标记，回到自己的 tap 时原样放行（防自噬）。
 //   横向/斜向滚轮（罕见）不平滑，走 v8 立即翻转路径；触控板始终原样放行。
 //
+// v9.3（2026-11-02）用户真机反馈「快滚还有卡顿感」：
+//   ⑥ 投递频率提到显示刷新率的 2 倍（60Hz 屏 → 120 次/秒，夹在 90–180Hz）：
+//      定时器与垂直同步天然不同相位，每个显示帧只吃一坨大事件时，事件落在 vsync
+//      前后会造成「一顿一冲」的抖动；把每帧量切成 2 份，抖动幅度减半。
+//   ⑦ 引擎侧增益 EMA（40ms 内爬到顶，不再一步 ×3）+ 大缓冲缓释（τ 随缓冲拉长
+//      到 2.2 倍，模拟自然惯性），把「每格一个速度尖峰」抹平；两项都只改数值
+//      契约，总量精确排空不变（门禁钉死）。
+//
 // v9.2（2026-11-02）用户真机反馈「下滑没问题，往上滑会瞬间停住甚至反向跳」：
 //   ④ 补上手势相位（对标 Mos ScrollPhase 的 Tracking / Momentum 两段式）：此前合成
 //      事件只带 isContinuous=1、相位留空，应用把每帧都当成「无手势归属」的瞬时滚动，
@@ -138,9 +146,12 @@ final class ScrollWheelFlipper {
     self.settingsService = settingsService
     self._isEnabled = settingsService.enableScrollWheelFlip
     self._smoothEnabled = settingsService.enableScrollSmooth
-    // 主线程取一次刷新率（ProMotion 120Hz / 普通 60Hz），回调线程不再碰 AppKit
+    // 主线程取一次刷新率（ProMotion 120Hz / 普通 60Hz），回调线程不再碰 AppKit。
+    // v9.3：投递频率取 2× 刷新率（60Hz 屏 → 120 次/秒，120Hz 屏 → 240 次/秒，
+    // 夹在 90–180）。定时器与垂直同步不同相位，每个显示帧只吃到一坨大事件时，
+    // 事件落在 vsync 前后会造成「一跳一停」的抖动；把每帧量切成 2 份后抖动幅度减半。
     let fps = Double(NSScreen.main?.maximumFramesPerSecond ?? 60)
-    self.smoothFrameRate = max(60, min(120, fps))
+    self.smoothFrameRate = max(90, min(180, fps * 2))
 
     settingsService.$enableScrollWheelFlip
       .receive(on: DispatchQueue.main)
@@ -193,7 +204,7 @@ final class ScrollWheelFlipper {
     }
     createTap()
     let ok = currentTap() != nil
-    Logger.info("ScrollWheelFlipper: 就绪（v9 专用线程，掩码仅 scrollWheel，平滑=\(isSmoothEnabled)，tap=\(ok)）", module: "ScrollFlip")
+    Logger.info("ScrollWheelFlipper: 就绪（v9.3 专用线程，掩码仅 scrollWheel，平滑=\(isSmoothEnabled)/\(Int(smoothFrameRate))Hz，tap=\(ok)）", module: "ScrollFlip")
     return ok
   }
 

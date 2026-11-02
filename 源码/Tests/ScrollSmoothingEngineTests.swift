@@ -10,6 +10,9 @@
 // 6. 帧方向契约：输出符号必须与缓冲方向一致，绝不反向输出
 // 7. 加速曲线契约（v9.1）：慢滚增益 1.0、快甩 maxGain、区间中点 smoothstep(0.5)=0.5、
 //    nil/异常间隔不放大；增益作用于入库且排空总量分毫不差；反向同样按增益重定向
+// 8. 增益平滑与大缓冲缓释契约（v9.3）：增益逐事件爬升且不越过 maxGain、独立慢滚
+//    不继承前一次快甩的放大；大缓冲时等效 τ 拉长（峰值速度下降）、总量仍精确排空、
+//    帧率无关性不因缓释而破坏
 
 import Foundation
 
@@ -29,6 +32,10 @@ struct ScrollSmoothingEngineTests {
     testGainCurve()
     testGainIngestAndDrain()
     testReverseWithGain()
+    testGainRampsGradually()
+    testSlowClickDoesNotInheritFastGain()
+    testStretchReducesPeakVelocity()
+    testStretchKeepsTotalExact()
     print("SCROLL_SMOOTHING_ENGINE_OK")
   }
 
@@ -179,34 +186,124 @@ struct ScrollSmoothingEngineTests {
     precondition(ScrollSmoothingEngine.maxGain > 1.0, "maxGain 必须大于 1（否则加速失效）")
   }
 
-  // 12. 增益入库 + 排空：快甩三连 10px×3 倍 = 90px，排空必须分毫不差
+  // 12. 增益入库 + 排空：快甩连击按 EMA 逐级放大，排空必须分毫不差
   private static func testGainIngestAndDrain() {
     var e = ScrollSmoothingEngine()
+    // EMA 期望序列：g1 = 1+(max-1)*rise，之后 g_{n+1} = g_n + (max-g_n)*rise
+    var expectedSum = 0.0
+    var g = 1.0
+    for _ in 0..<3 {
+      g = g + (ScrollSmoothingEngine.maxGain - g) * ScrollSmoothingEngine.gainRise
+      expectedSum += 10 * g
+    }
     e.ingest(pixels: 10, sinceLast: 0.010)
     e.ingest(pixels: 10, sinceLast: 0.010)
     e.ingest(pixels: 10, sinceLast: 0.010)
-    let want = 30 * ScrollSmoothingEngine.maxGain
-    precondition(abs(e.testBuffer - want) < 1e-9,
-      "快甩三连必须按 \(ScrollSmoothingEngine.maxGain) 倍入库：got \(e.testBuffer), want \(want)")
+    precondition(abs(e.testBuffer - expectedSum) < 1e-9,
+      "快甩连击必须按增益 EMA 入库：got \(e.testBuffer), want \(expectedSum)")
     var consumed = 0.0
     var guardFrames = 0
     while e.needsDrive, guardFrames < 1200 {
       if let f = e.step(dt: 1.0 / 60.0) { consumed += f }
       guardFrames += 1
     }
-    precondition(abs(consumed - want) < 0.5, "加速后的总量必须完整排空：got \(consumed), want \(want)")
+    precondition(abs(consumed - expectedSum) < 0.5,
+      "加速后的总量必须完整排空：got \(consumed), want \(expectedSum)")
   }
 
   // 13. 反向时同样按增益重定向（旧余量立即作废）
   private static func testReverseWithGain() {
     var e = ScrollSmoothingEngine()
+    let g1 = 1.0 + (ScrollSmoothingEngine.maxGain - 1.0) * ScrollSmoothingEngine.gainRise
     e.ingest(pixels: 10, sinceLast: 0.010)
-    precondition(abs(e.testBuffer - 10 * ScrollSmoothingEngine.maxGain) < 1e-9,
-      "快甩正向入库必须放大")
+    precondition(abs(e.testBuffer - 10 * g1) < 1e-9,
+      "快甩正向入库必须放大：got \(e.testBuffer)")
+    let g2 = g1 + (ScrollSmoothingEngine.maxGain - g1) * ScrollSmoothingEngine.gainRise
     e.ingest(pixels: -4, sinceLast: 0.010)
-    let want = -4 * ScrollSmoothingEngine.maxGain
+    let want = -4 * g2
     precondition(abs(e.testBuffer - want) < 1e-9,
       "反向快甩必须清旧余量后按增益重定向：got \(e.testBuffer), want \(want)")
+  }
+
+  // 14. 增益必须逐事件爬升，且任何时候不得越过 maxGain
+  private static func testGainRampsGradually() {
+    var e = ScrollSmoothingEngine()
+    var last = e.currentGain
+    precondition(last == 1.0, "初始增益必须是 1.0")
+    for _ in 0..<6 {
+      e.ingest(pixels: 10, sinceLast: 0.010)
+      let now = e.currentGain
+      precondition(now >= last, "增益必须单调爬升：\(last) → \(now)")
+      precondition(now <= ScrollSmoothingEngine.maxGain, "增益不得越过 maxGain")
+      last = now
+    }
+    precondition(last > 2.8, "连续快甩 6 个事件后增益必须接近上限：got \(last)")
+  }
+
+  // 15. 独立慢滚不得继承前一次快甩的放大（增益立即回 1.0）
+  private static func testSlowClickDoesNotInheritFastGain() {
+    var e = ScrollSmoothingEngine()
+    for _ in 0..<5 { e.ingest(pixels: 10, sinceLast: 0.010) }
+    precondition(e.currentGain > 2.5, "前置条件：快甩后增益已爬高")
+    let before = e.testBuffer
+    e.ingest(pixels: 10, sinceLast: ScrollSmoothingEngine.slowInterval + 0.05)
+    precondition(e.currentGain == 1.0, "独立慢滚必须把增益复位到 1.0：got \(e.currentGain)")
+    precondition(abs(e.testBuffer - (before + 10)) < 1e-9,
+      "独立慢滚一格只能入库 10px（不得被快甩增益放大）")
+  }
+
+  // 16. 大缓冲缓释：首帧速度必须明显低于固定 τ，小缓冲不受影响
+  private static func testStretchReducesPeakVelocity() {
+    var e = ScrollSmoothingEngine()
+    e.ingest(pixels: 900, sinceLast: 0.010)
+    let buffer0 = e.testBuffer
+    precondition(buffer0 > ScrollSmoothingEngine.stretchBuffer * 2,
+      "前置条件：快甩后缓冲必须远超缓释阈值")
+    let dt = 1.0 / 60.0
+    let first = e.step(dt: dt)!
+    let fixedTauFirst = buffer0 * (1 - exp(-dt / ScrollSmoothingEngine.timeConstant))
+    precondition(first < fixedTauFirst * 0.7,
+      "大缓冲首帧速度必须明显下降（缓释生效）：got \(first), 固定τ would be \(fixedTauFirst)")
+
+    // 小缓冲（≤ 阈值）必须仍然走基准 τ，慢滚手感不变
+    var small = ScrollSmoothingEngine()
+    small.ingest(pixels: ScrollSmoothingEngine.stretchBuffer)
+    let want = ScrollSmoothingEngine.stretchBuffer * (1 - exp(-dt / ScrollSmoothingEngine.timeConstant))
+    let got = small.step(dt: dt)!
+    precondition(abs(got - want) < 0.01,
+      "缓冲未超阈值时不得拉长 τ：got \(got), want \(want)")
+  }
+
+  // 17. 缓释不得破坏总量精确性，也不得破坏帧率无关性
+  private static func testStretchKeepsTotalExact() {
+    func drain(hz: Double, seconds: Double) -> (consumed: Double, remaining: Double) {
+      var e = ScrollSmoothingEngine()
+      e.ingest(pixels: 900, sinceLast: 0.010)
+      let dt = 1.0 / hz
+      var consumed = 0.0
+      let frames = Int(seconds * hz)
+      for _ in 0..<frames {
+        if let f = e.step(dt: dt) { consumed += f }
+      }
+      return (consumed, e.testBuffer)
+    }
+    let r60 = drain(hz: 60, seconds: 0.30)
+    let r120 = drain(hz: 120, seconds: 0.30)
+    precondition(abs(r60.remaining - r120.remaining) < max(5.0, r60.remaining * 0.05),
+      "缓释状态下 60/120Hz 的进度必须一致：60Hz 剩 \(r60.remaining), 120Hz 剩 \(r120.remaining)")
+
+    // 完整排空：总量必须分毫不差
+    var e = ScrollSmoothingEngine()
+    e.ingest(pixels: 900, sinceLast: 0.010)
+    let total = e.testBuffer
+    var consumed = 0.0
+    var frames = 0
+    while e.needsDrive, frames < 2000 {
+      if let f = e.step(dt: 1.0 / 60.0) { consumed += f }
+      frames += 1
+    }
+    precondition(abs(consumed - total) < 0.5,
+      "缓释后总量必须精确排空：got \(consumed), want \(total)")
   }
 }
 
