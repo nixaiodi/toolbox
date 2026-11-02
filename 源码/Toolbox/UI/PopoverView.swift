@@ -209,18 +209,8 @@ struct PopoverView: View {
       .padding(.horizontal, 20)
       .padding(.vertical, 14)
 
-      // SCROLL-2：平滑滚轮只在翻转开启时才有意义，跟随展示（第二行，避免挤爆 340pt 宽度）
-      if settingsService.enableScrollWheelFlip {
-        HStack(spacing: 10) {
-          settingToggle(label: "平滑滚轮", isOn: $settingsService.enableScrollSmooth)
-          Text("滚轮更顺滑，触控板不受影响")
-            .font(.system(size: 10))
-            .foregroundColor(.white.opacity(0.5))
-          Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 20)
-        .padding(.bottom, 14)
-      }
+      // SCROLL-2 v9.1：平滑与加速是翻转的一部分，不设独立开关（跟随「翻转滚轮」）。
+      // 诊断逃生门走设置键 enableScrollSmooth（无 UI，defaults write 可关）。
 
       Divider()
         .background(Color.white.opacity(0.08))

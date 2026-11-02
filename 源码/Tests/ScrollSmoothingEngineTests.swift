@@ -8,6 +8,8 @@
 // 4. 排空收尾契约：小尾巴一次补完；宽限 250ms 内保持驱动，超时宣告休眠
 // 5. reset 必须清空全部状态；异常 dt 必须被钳制
 // 6. 帧方向契约：输出符号必须与缓冲方向一致，绝不反向输出
+// 7. 加速曲线契约（v9.1）：慢滚增益 1.0、快甩 maxGain、区间中点 smoothstep(0.5)=0.5、
+//    nil/异常间隔不放大；增益作用于入库且排空总量分毫不差；反向同样按增益重定向
 
 import Foundation
 
@@ -24,6 +26,9 @@ struct ScrollSmoothingEngineTests {
     testReset()
     testDtClamp()
     testOutputSignMatchesBuffer()
+    testGainCurve()
+    testGainIngestAndDrain()
+    testReverseWithGain()
     print("SCROLL_SMOOTHING_ENGINE_OK")
   }
 
@@ -150,6 +155,58 @@ struct ScrollSmoothingEngineTests {
       }
       guardFrames += 1
     }
+  }
+
+  // 11. 加速曲线（v9.1）：慢滚不放大、快甩到顶、中间 smoothstep、异常值不放大
+  private static func testGainCurve() {
+    precondition(ScrollSmoothingEngine.gain(forInterval: 5) == 1.0, "慢滚（间隔≥120ms）必须不放大")
+    precondition(ScrollSmoothingEngine.gain(forInterval: 0.20) == 1.0, "0.20s 间隔必须不放大")
+    precondition(ScrollSmoothingEngine.gain(forInterval: nil) == 1.0, "首事件（无间隔）不得放大")
+    precondition(ScrollSmoothingEngine.gain(forInterval: .nan) == 1.0, "NaN 间隔不得放大")
+    precondition(ScrollSmoothingEngine.gain(forInterval: -1) == 1.0, "负间隔不得放大")
+    precondition(ScrollSmoothingEngine.gain(forInterval: 0.010) == ScrollSmoothingEngine.maxGain,
+      "快甩（间隔≤25ms）必须到 maxGain")
+    // 区间中点：t=0.5 → smoothstep(0.5)=0.5 → gain = 1 + (maxGain-1)*0.5
+    let mid = (ScrollSmoothingEngine.slowInterval + ScrollSmoothingEngine.fastInterval) / 2
+    let want = 1 + (ScrollSmoothingEngine.maxGain - 1) * 0.5
+    precondition(abs(ScrollSmoothingEngine.gain(forInterval: mid) - want) < 1e-9,
+      "区间中点增益必须等于 smoothstep(0.5)：got \(ScrollSmoothingEngine.gain(forInterval: mid)), want \(want)")
+    // 单调：间隔越小增益越大（越快越放大）
+    let a = ScrollSmoothingEngine.gain(forInterval: 0.100)
+    let b = ScrollSmoothingEngine.gain(forInterval: 0.080)
+    let c = ScrollSmoothingEngine.gain(forInterval: 0.060)
+    precondition(a < b && b < c, "增益必须随间隔收窄单调上升：\(a) < \(b) < \(c)")
+    precondition(ScrollSmoothingEngine.maxGain > 1.0, "maxGain 必须大于 1（否则加速失效）")
+  }
+
+  // 12. 增益入库 + 排空：快甩三连 10px×3 倍 = 90px，排空必须分毫不差
+  private static func testGainIngestAndDrain() {
+    var e = ScrollSmoothingEngine()
+    e.ingest(pixels: 10, sinceLast: 0.010)
+    e.ingest(pixels: 10, sinceLast: 0.010)
+    e.ingest(pixels: 10, sinceLast: 0.010)
+    let want = 30 * ScrollSmoothingEngine.maxGain
+    precondition(abs(e.testBuffer - want) < 1e-9,
+      "快甩三连必须按 \(ScrollSmoothingEngine.maxGain) 倍入库：got \(e.testBuffer), want \(want)")
+    var consumed = 0.0
+    var guardFrames = 0
+    while e.needsDrive, guardFrames < 1200 {
+      if let f = e.step(dt: 1.0 / 60.0) { consumed += f }
+      guardFrames += 1
+    }
+    precondition(abs(consumed - want) < 0.5, "加速后的总量必须完整排空：got \(consumed), want \(want)")
+  }
+
+  // 13. 反向时同样按增益重定向（旧余量立即作废）
+  private static func testReverseWithGain() {
+    var e = ScrollSmoothingEngine()
+    e.ingest(pixels: 10, sinceLast: 0.010)
+    precondition(abs(e.testBuffer - 10 * ScrollSmoothingEngine.maxGain) < 1e-9,
+      "快甩正向入库必须放大")
+    e.ingest(pixels: -4, sinceLast: 0.010)
+    let want = -4 * ScrollSmoothingEngine.maxGain
+    precondition(abs(e.testBuffer - want) < 1e-9,
+      "反向快甩必须清旧余量后按增益重定向：got \(e.testBuffer), want \(want)")
   }
 }
 

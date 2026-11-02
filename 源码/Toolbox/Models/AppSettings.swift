@@ -19,7 +19,9 @@ enum AppSettings {
   static let enableEdgeDock = "enableEdgeDock"
   /// 鼠标滚轮方向翻转开关
   static let enableScrollWheelFlip = "enableScrollWheelFlip"
-  /// 滚轮平滑开关（仅作用于翻转路径的外接鼠标滚轮；触控板始终原生）
+  /// 滚轮平滑开关：**无 UI 开关**（v9.1 起平滑+加速是翻转的一部分，跟随上方开关）。
+  /// 仅作诊断逃生门：defaults write com.toolbox.app enableScrollSmooth -bool false
+  /// 可退回 v8 的立即翻转手感；仅作用于翻转路径的外接鼠标滚轮，触控板始终原生。
   static let enableScrollSmooth = "enableScrollSmooth"
 
   /// 工具箱统一数据根目录（空字符串 = 默认 ~/Library/Application Support/Toolbox）。

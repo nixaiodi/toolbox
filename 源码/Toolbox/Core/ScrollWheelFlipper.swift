@@ -14,6 +14,17 @@
 //   合成事件带 eventSourceUserData 标记，回到自己的 tap 时原样放行（防自噬）。
 //   横向/斜向滚轮（罕见）不平滑，走 v8 立即翻转路径；触控板始终原样放行。
 //
+// v9.1（2026-11-02）用户真机反馈「快滚内容反而变少、不随滑速动态调整」+「怎么又多了
+// 一个平滑开关」：
+//   ① 恢复速度自适应加速：v8 是透传，macOS 对滚轮事件自带的滚动加速生效；v9 拦截
+//      事件自产像素流后这一层被丢掉——快甩最多比原来少走约 3 倍内容，且输出节奏
+//      与甩速无关。现在把真实事件间隔喂进引擎，按 Mac Mouse Fix 式「频率→增益」
+//      曲线放大入库量：慢滚 1.0、快甩（≤25ms 间隔）3.0、中间 smoothstep。
+//   ② 修帧残量丢失：此前每帧 <0.5px 的补帧量被直接丢弃（缓冲已扣减却没发布），
+//      改为累积到 0.5px 再发、停表前把残量冲掉——总量分毫不差。
+//   ③ 收掉「平滑滚轮」独立开关：平滑是翻转的一部分，跟随「翻转滚轮」开关即可；
+//      设置键 enableScrollSmooth 保留作诊断逃生门（无 UI，defaults 可关）。
+//
 // v8（2026-10-29）用户报修「滑一下卡一下、偶尔不生效（往下滚内容往上跑）」：
 // 旧写回只翻 DeltaAxis、指望系统重算 FixedPt/Point，但小米/罗技平滑滚轮连续
 // 滚动会发「Delta=0 只带 FixedPt/Point」的事件 → 整批漏翻、平滑流被切断 → 卡顿。
@@ -82,6 +93,15 @@ final class ScrollWheelFlipper {
 
   /// 合成平滑事件的标记值（"TOOL_SMO"）：回到自己的 tap 必须原样放行
   private static let syntheticMarker: Int64 = 0x544F_4F4C_5F534D4F
+
+  /// 单帧发布阈值（像素）：低于此值的帧先累积，攒够再发（避免小尾巴被丢掉）
+  private static let smoothPostThreshold: Double = 0.5
+
+  /// 上一真实滚轮事件的时刻（uptime 纳秒）：用于事件间隔 → 加速增益；0 表示本会话首事件
+  private var smoothLastIngestUptime: UInt64 = 0
+
+  /// 未达发布阈值的补帧残量（像素）：累积到 smoothPostThreshold 再发，停表前冲掉
+  private var smoothPending: Double = 0
 
   /// tap 被系统禁用后自动复活的日志节流（避免异常机型刷屏）
   private var reviveLogCount = 0
@@ -441,8 +461,20 @@ final class ScrollWheelFlipper {
   /// - Returns: 是否已接管（false 仅当输入非法）
   private func feedSmoothing(pixels: Double) -> Bool {
     guard pixels != 0, pixels.isFinite else { return false }
+    let now = DispatchTime.now().uptimeNanoseconds
     smoothLock.lock()
-    _ = smoothEngine.ingest(pixels: pixels)
+    // 事件间隔 → 加速增益（v9.1）：慢滚 1.0、快甩 3.0、中间 smoothstep。
+    // 0 表示本会话首事件，按慢滚处理；间隔超过 2×宽限说明中间断档过，
+    // 视为新会话首事件，避免停顿后的第一下被误放大。
+    var interval: Double? = nil
+    if smoothLastIngestUptime != 0 {
+      let gap = Double(now &- smoothLastIngestUptime) / 1_000_000_000
+      if gap < ScrollSmoothingEngine.settleGrace * 2 {
+        interval = gap
+      }
+    }
+    smoothLastIngestUptime = now
+    _ = smoothEngine.ingest(pixels: pixels, sinceLast: interval)
     smoothLock.unlock()
     ensureSmoothTimer()
     return true
@@ -472,6 +504,7 @@ final class ScrollWheelFlipper {
   }
 
   /// 一帧：向引擎要补帧量 → 发布合成连续事件；排空即停表（R1）。
+  /// 帧量 <0.5px 时累积进残量，攒够再发；停表前把残量一次冲掉（不丢内容）。
   private func smoothTick() {
     let now = DispatchTime.now().uptimeNanoseconds
     smoothLock.lock()
@@ -479,11 +512,24 @@ final class ScrollWheelFlipper {
     smoothLastTick = now
     let frame = smoothEngine.step(dt: dt)
     let needed = smoothEngine.needsDrive
+    var outgoing: Double? = nil
+    if let frame {
+      smoothPending += frame
+      if abs(smoothPending) >= Self.smoothPostThreshold {
+        outgoing = smoothPending
+        smoothPending = 0
+      }
+    }
+    if !needed {
+      // 停表前把残量冲掉：这一小截也是用户滚出来的内容，不能丢
+      if outgoing == nil, abs(smoothPending) >= 0.05 {
+        outgoing = smoothPending
+      }
+      smoothPending = 0
+    }
     smoothLock.unlock()
 
-    if let value = frame, abs(value) >= 0.5 {
-      postSmoothEvent(dy: value)
-    }
+    if let outgoing { postSmoothEvent(dy: outgoing) }
     if !needed {
       stopSmoothTimer()
     }
@@ -513,6 +559,7 @@ final class ScrollWheelFlipper {
     smoothTimer = nil
     smoothQueue = nil
     smoothLastTick = 0
+    smoothLastIngestUptime = 0
     smoothLock.unlock()
     timer?.cancel()
   }
@@ -521,6 +568,8 @@ final class ScrollWheelFlipper {
   private func resetSmoothing() {
     smoothLock.lock()
     smoothEngine.reset()
+    smoothLastIngestUptime = 0
+    smoothPending = 0
     smoothLock.unlock()
     stopSmoothTimer()
   }
