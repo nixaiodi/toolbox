@@ -58,6 +58,14 @@ class SettingsService: ObservableObject {
     }
   }
 
+  /// 滚轮平滑（默认 true）：外接鼠标滚轮的离散刻度改为连续补帧，
+  /// 只在滚动进行时调度，停止滚动即休眠（R1 低功耗）。
+  @Published var enableScrollSmooth: Bool {
+    didSet {
+      UserDefaults.standard.set(enableScrollSmooth, forKey: AppSettings.enableScrollSmooth)
+    }
+  }
+
   // MARK: - 清理模式（F2）
 
   /// 清理模式：键盘锁定运行时状态。
@@ -90,6 +98,7 @@ class SettingsService: ObservableObject {
     self.isPaused = UserDefaults.standard.object(forKey: AppSettings.isPaused) as? Bool ?? false
     self.enableEdgeDock = UserDefaults.standard.object(forKey: AppSettings.enableEdgeDock) as? Bool ?? true
     self.enableScrollWheelFlip = UserDefaults.standard.object(forKey: AppSettings.enableScrollWheelFlip) as? Bool ?? false
+    self.enableScrollSmooth = UserDefaults.standard.object(forKey: AppSettings.enableScrollSmooth) as? Bool ?? true
     self.toolboxStorageRoot = UserDefaults.standard.string(forKey: AppSettings.toolboxStorageRoot) ?? ""
     self.enableScreenshot = UserDefaults.standard.object(forKey: AppSettings.enableScreenshot) as? Bool ?? true
     // A-2：启动时对已有数据目录补一次 700（旧版创建的可能是 755）

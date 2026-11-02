@@ -155,6 +155,18 @@ swiftc \
 "$SCROLL_FLIP_TEST_BINARY"
 rm -f "$SCROLL_FLIP_TEST_BINARY"
 
+# Run the scroll-smoothing engine gate（SCROLL-2）。平滑引擎是纯数学的，但数值
+# 契约错了 = 滚动手感崩（不跟手 / 越过目标 / 反向抖 / 帧率不同手感不同），故必须
+# 门禁化：同向累积、反向零迟滞、指数逼近系数、不越过目标、60/120Hz 帧率无关、
+# 小尾巴一次补完、250ms 宽限后休眠、reset 清零、异常 dt 钳制、输出方向一致。
+SCROLL_SMOOTH_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-scrollsmooth-tests"
+swiftc \
+  "$SRC_DIR/Core/ScrollSmoothingEngine.swift" \
+  "$TEST_DIR/ScrollSmoothingEngineTests.swift" \
+  -o "$SCROLL_SMOOTH_TEST_BINARY"
+"$SCROLL_SMOOTH_TEST_BINARY"
+rm -f "$SCROLL_SMOOTH_TEST_BINARY"
+
 # ============================================================
 # 截图模块回归门禁（F3，原轻截图 SelfTest 并入）：
 # 82 个像素级/坐标语义用例（外接屏基准、渲染方向、橡皮擦时序、序号回收等

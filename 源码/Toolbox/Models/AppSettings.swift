@@ -19,6 +19,8 @@ enum AppSettings {
   static let enableEdgeDock = "enableEdgeDock"
   /// 鼠标滚轮方向翻转开关
   static let enableScrollWheelFlip = "enableScrollWheelFlip"
+  /// 滚轮平滑开关（仅作用于翻转路径的外接鼠标滚轮；触控板始终原生）
+  static let enableScrollSmooth = "enableScrollSmooth"
 
   /// 工具箱统一数据根目录（空字符串 = 默认 ~/Library/Application Support/Toolbox）。
   /// 派生：Screenshots（截图保存目录）。

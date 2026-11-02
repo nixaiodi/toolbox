@@ -1,7 +1,18 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
 // ScrollWheelFlipper.swift
-// 鼠标滚轮方向翻转器（2026-10-29 v8：统一三组字段全翻，消除平滑滚轮卡顿/漏翻）
+// 鼠标滚轮方向翻转器（SCROLL-2 v9：翻转 + 平滑补帧）
+//
+// v9（2026-11-02）用户报修「滑动不流畅，快滚慢滚都难受」：
+// v8 之后方向已经对了，但「离散刻度直接写回」这门手艺的天花板就是不平滑——
+// 滚轮一次一格，系统按行跳，快速滚是一跳一跳、慢滚是一格一格。
+// 对标 Mos（ScrollPoster + 插值）/ Mac Mouse Fix（反旋转重发布）：
+//   真实滚轮事件**不再透传**，改为喂进平滑引擎（ScrollSmoothingEngine）积分成
+//   连续目标，由仅滚动期间运行的补帧定时器按屏幕刷新率逐帧逼近并**发布
+//   合成连续事件**（isContinuous=1，与触控板同通道）。停止滚动 → 缓冲排空 →
+//   定时器取消，回到零调度（R1：不滚动时零 CPU 零唤醒）。
+//   合成事件带 eventSourceUserData 标记，回到自己的 tap 时原样放行（防自噬）。
+//   横向/斜向滚轮（罕见）不平滑，走 v8 立即翻转路径；触控板始终原样放行。
 //
 // v8（2026-10-29）用户报修「滑一下卡一下、偶尔不生效（往下滚内容往上跑）」：
 // 旧写回只翻 DeltaAxis、指望系统重算 FixedPt/Point，但小米/罗技平滑滚轮连续
@@ -23,13 +34,14 @@
 //   - uninstall()/重建才 CFRunLoopStop（线程安全，可从任意线程调）+ 世代号防旧线程回写；
 //   - install() 发现 tap 在但被禁用（系统静默禁用）→ 当场 enable，失败即重建。
 // 红线不变：掩码只挂 scrollWheel（绝不挂 mouseMoved）；触控板 continuous=1 早退；
-// 空闲零 Timer 零唤醒（tap 是被动端口）。
+// 空闲零 Timer 零唤醒（tap 是被动端口；平滑补帧定时器只在滚动期间存在）。
 
+import AppKit
 import Combine
 import CoreGraphics
 import Foundation
 
-/// 鼠标滚轮方向翻转器（专用线程 + 常驻 tap）
+/// 鼠标滚轮方向翻转器（专用线程 + 常驻 tap + 滚动期平滑补帧）
 final class ScrollWheelFlipper {
 
   private let settingsService: SettingsService
@@ -51,6 +63,26 @@ final class ScrollWheelFlipper {
   /// 判定状态（信息不足沿用上次，门禁 ScrollFlipDecisionTests 钉死）
   private var decisionState = ScrollFlipDecisionState()
 
+  // MARK: - 平滑（SCROLL-2）
+
+  /// 平滑是否开启（跟随设置；关闭即退回 v8 立即翻转）
+  private var _smoothEnabled: Bool = false
+
+  /// 平滑引擎状态（tap 线程 ingest、补帧队列 step，故单独加锁）
+  private var smoothEngine = ScrollSmoothingEngine()
+  private let smoothLock = NSLock()
+  /// 补帧定时器：只在滚动期间存在，缓冲排空即取消（R1 零常驻）
+  private var smoothTimer: DispatchSourceTimer?
+  /// 补帧队列（仅持有引用便于释放；事件处理全部走定时器）
+  private var smoothQueue: DispatchQueue?
+  /// 上一帧时间戳（uptime 纳秒），用于帧间隔 dt
+  private var smoothLastTick: UInt64 = 0
+  /// 目标刷新率（init 时在主线程取一次，避免回调线程读 AppKit）
+  private let smoothFrameRate: Double
+
+  /// 合成平滑事件的标记值（"TOOL_SMO"）：回到自己的 tap 必须原样放行
+  private static let syntheticMarker: Int64 = 0x544F_4F4C_5F534D4F
+
   /// tap 被系统禁用后自动复活的日志节流（避免异常机型刷屏）
   private var reviveLogCount = 0
 
@@ -62,9 +94,21 @@ final class ScrollWheelFlipper {
     return _isEnabled
   }
 
+  /// 平滑开关（锁保护，回调线程会读）
+  private var isSmoothEnabled: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return _smoothEnabled
+  }
+
   init(settingsService: SettingsService) {
     self.settingsService = settingsService
     self._isEnabled = settingsService.enableScrollWheelFlip
+    self._smoothEnabled = settingsService.enableScrollSmooth
+    // 主线程取一次刷新率（ProMotion 120Hz / 普通 60Hz），回调线程不再碰 AppKit
+    let fps = Double(NSScreen.main?.maximumFramesPerSecond ?? 60)
+    self.smoothFrameRate = max(60, min(120, fps))
+
     settingsService.$enableScrollWheelFlip
       .receive(on: DispatchQueue.main)
       .sink { [weak self] newValue in
@@ -73,6 +117,18 @@ final class ScrollWheelFlipper {
         self._isEnabled = newValue
         self.lock.unlock()
         self.updateState()
+      }
+      .store(in: &cancellables)
+
+    settingsService.$enableScrollSmooth
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] newValue in
+        guard let self else { return }
+        self.lock.lock()
+        self._smoothEnabled = newValue
+        self.lock.unlock()
+        if !newValue { self.resetSmoothing() }
+        Logger.info("ScrollWheelFlipper: 平滑滚动 \(newValue ? "开启" : "关闭")", module: "ScrollFlip")
       }
       .store(in: &cancellables)
   }
@@ -104,11 +160,12 @@ final class ScrollWheelFlipper {
     }
     createTap()
     let ok = currentTap() != nil
-    Logger.info("ScrollWheelFlipper: 就绪（v7 专用线程，掩码仅 scrollWheel，tap=\(ok)）", module: "ScrollFlip")
+    Logger.info("ScrollWheelFlipper: 就绪（v9 专用线程，掩码仅 scrollWheel，平滑=\(isSmoothEnabled)，tap=\(ok)）", module: "ScrollFlip")
     return ok
   }
 
   func uninstall() {
+    resetSmoothing()
     destroyTap()
     Logger.info("ScrollWheelFlipper uninstalled", module: "ScrollFlip")
   }
@@ -117,12 +174,14 @@ final class ScrollWheelFlipper {
     if isEnabled {
       _ = install()
     } else {
+      resetSmoothing()
       uninstall()
     }
   }
 
   /// 权限丢失/睡眠：只停用 tap，**不销毁线程**（v6 的 destroy 会永久杀死回调线程）
   func suspend() {
+    resetSmoothing()
     let t = currentTap()
     if let t {
       CGEvent.tapEnable(tap: t, enable: false)
@@ -286,12 +345,18 @@ final class ScrollWheelFlipper {
     return handle(type: type, event: event)
   }
 
-  // MARK: - 事件处理（判定 + 字段写回）
+  // MARK: - 事件处理（判定 + 平滑接管 / 立即翻转）
 
   private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
-    guard type == .scrollWheel, isEnabled else {
+    guard type == .scrollWheel else {
       return Unmanaged.passUnretained(event)
     }
+    // 本进程发布的平滑补帧事件：原样放行（防 tap 自噬死循环）
+    if event.getIntegerValueField(.eventSourceUserData) == Self.syntheticMarker {
+      return Unmanaged.passUnretained(event)
+    }
+    guard isEnabled else { return Unmanaged.passUnretained(event) }
+
     // v8 判定（门禁 ScrollFlipDecisionTests 钉死同一份逻辑）：
     // 有滚动量（三组字段任一轴非零）就翻，全零放行；continuous=1（触控板）放行。
     // 不再赌 continuous 标志——平滑滚轮 Delta=0 只带 FixedPt/Point 的事件也翻。
@@ -310,12 +375,33 @@ final class ScrollWheelFlipper {
       state: &decisionState
     )
     if kind != .mouse {
+      // 触控板接管：清掉平滑残留，避免鼠标尾巴与触控板两路叠加
+      if isSmoothEnabled { resetSmoothing() }
       return Unmanaged.passUnretained(event)
     }
+
+    // SCROLL-2 平滑路径：仅竖直滚轮（横向/斜向滚轮罕见，直接走立即翻转）
+    if isSmoothEnabled {
+      let pxY = Self.pixelDelta(point: point1, fixed: fixed1, lines: delta1)
+      let pxX = Self.pixelDelta(point: point2, fixed: fixed2, lines: delta2)
+      if pxX == 0, pxY != 0, feedSmoothing(pixels: -pxY) {
+        // 吞掉原始离散事件，改由补帧事件按刷新率输出连续滚动
+        return nil
+      }
+    }
+
     flipEvent(event, delta1: delta1, delta2: delta2,
               fixed1: fixed1, fixed2: fixed2,
               point1: point1, point2: point2)
     return Unmanaged.passUnretained(event)
+  }
+
+  /// 事件滚动量的像素表示：点(像素) → 定点(像素) → 行×行高。
+  /// 平滑引擎按像素积分；行高取 macOS 默认 10pt/行。
+  private static func pixelDelta(point: Double, fixed: Double, lines: Int64) -> Double {
+    if point != 0 { return point }
+    if fixed != 0 { return fixed }
+    return Double(lines) * 10
   }
 
   /// v8 字段写回：三组（Delta / FixedPt / Point）同号全翻，保证平滑流完整、
@@ -344,5 +430,98 @@ final class ScrollWheelFlipper {
     if point2 != 0 {
       event.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: -point2)
     }
+  }
+
+  // MARK: - 平滑补帧（SCROLL-2）
+
+  /// 把一次真实滚轮量（已翻转）喂进引擎；确保补帧定时器在跑。
+  /// ⚠ ingest 的返回值是「是否从休眠唤醒」（诊断用），不是「是否接受」——
+  /// 同一次滚动的第 2 个事件起它必然为 false，若据此回退会变成双路滚动。
+  /// - Parameter pixels: 像素量（符号即方向）
+  /// - Returns: 是否已接管（false 仅当输入非法）
+  private func feedSmoothing(pixels: Double) -> Bool {
+    guard pixels != 0, pixels.isFinite else { return false }
+    smoothLock.lock()
+    _ = smoothEngine.ingest(pixels: pixels)
+    smoothLock.unlock()
+    ensureSmoothTimer()
+    return true
+  }
+
+  /// 启动补帧定时器（幂等）。只在滚动期间存在，`smoothTick` 排空后自行取消。
+  private func ensureSmoothTimer() {
+    smoothLock.lock()
+    guard smoothTimer == nil else {
+      smoothLock.unlock()
+      return
+    }
+    let queue = DispatchQueue(label: "com.toolbox.scrollflip.smooth", qos: .userInteractive)
+    let timer = DispatchSource.makeTimerSource(queue: queue)
+    smoothQueue = queue
+    smoothLastTick = DispatchTime.now().uptimeNanoseconds
+    smoothTimer = timer
+    let interval = 1.0 / smoothFrameRate
+    smoothLock.unlock()
+
+    timer.schedule(deadline: .now() + interval, repeating: interval,
+                   leeway: .microseconds(300))
+    timer.setEventHandler { [weak self] in
+      self?.smoothTick()
+    }
+    timer.resume()
+  }
+
+  /// 一帧：向引擎要补帧量 → 发布合成连续事件；排空即停表（R1）。
+  private func smoothTick() {
+    let now = DispatchTime.now().uptimeNanoseconds
+    smoothLock.lock()
+    let dt = smoothLastTick == 0 ? 0 : Double(now &- smoothLastTick) / 1_000_000_000
+    smoothLastTick = now
+    let frame = smoothEngine.step(dt: dt)
+    let needed = smoothEngine.needsDrive
+    smoothLock.unlock()
+
+    if let value = frame, abs(value) >= 0.5 {
+      postSmoothEvent(dy: value)
+    }
+    if !needed {
+      stopSmoothTimer()
+    }
+  }
+
+  /// 发布一帧合成连续滚动事件（像素单位、isContinuous=1、带自噬标记）。
+  private func postSmoothEvent(dy: Double) {
+    let wheel = Int32(max(-32000, min(32000, dy.rounded())))
+    guard let event = CGEvent(
+      scrollWheelEvent2Source: nil,
+      units: .pixel,
+      wheelCount: 1,
+      wheel1: wheel,
+      wheel2: 0,
+      wheel3: 0
+    ) else { return }
+    event.setDoubleValueField(.scrollWheelEventPointDeltaAxis1, value: dy)
+    event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+    event.setIntegerValueField(.eventSourceUserData, value: Self.syntheticMarker)
+    event.post(tap: .cghidEventTap)
+  }
+
+  /// 停表：取消定时器并释放队列引用（下一次滚动由事件重新拉起）。
+  private func stopSmoothTimer() {
+    smoothLock.lock()
+    let timer = smoothTimer
+    smoothTimer = nil
+    smoothQueue = nil
+    smoothLastTick = 0
+    smoothLock.unlock()
+    timer?.cancel()
+  }
+
+  /// 清空平滑状态并停表（开关关闭 / 睡眠 / 触控板接管 / 卸载）。
+  private func resetSmoothing() {
+    smoothLock.lock()
+    smoothEngine.reset()
+    smoothLock.unlock()
+    stopSmoothTimer()
   }
 }
