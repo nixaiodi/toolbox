@@ -1,7 +1,13 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
 // ScrollWheelFlipper.swift
-// 鼠标滚轮方向翻转器（2026-10-19 v7：tap 生命周期修正）
+// 鼠标滚轮方向翻转器（2026-10-29 v8：统一三组字段全翻，消除平滑滚轮卡顿/漏翻）
+//
+// v8（2026-10-29）用户报修「滑一下卡一下、偶尔不生效（往下滚内容往上跑）」：
+// 旧写回只翻 DeltaAxis、指望系统重算 FixedPt/Point，但小米/罗技平滑滚轮连续
+// 滚动会发「Delta=0 只带 FixedPt/Point」的事件 → 整批漏翻、平滑流被切断 → 卡顿。
+// v8 改为：判定按「有滚动量就翻」（不赌 continuous），写回三组同号全翻，
+// 平滑流完整、方向绝不漏。见 ScrollFlipDecision.swift（v8 逻辑门禁钉死）。
 //
 // v6（2026-10-15）把 tap 挂到 DispatchQueue 的 RunLoop 上，并用 destroyTap() 里
 // 排队的 block 去 CFRunLoopStop——**串行队列线程一旦进入 CFRunLoopRun 就永远回不来**，
@@ -22,10 +28,6 @@
 import Combine
 import CoreGraphics
 import Foundation
-
-/// 字段写回策略开关（真机 A/B：false = 只翻 DeltaAxis（LinearMouse 语义）；
-/// true = v5 三组全写语义）。手感不佳把这里改 true 重编即可回退。
-private let scrollFlipWriteAllFields = false
 
 /// 鼠标滚轮方向翻转器（专用线程 + 常驻 tap）
 final class ScrollWheelFlipper {
@@ -290,74 +292,57 @@ final class ScrollWheelFlipper {
     guard type == .scrollWheel, isEnabled else {
       return Unmanaged.passUnretained(event)
     }
-    // v5.1 判定（门禁 ScrollFlipDecisionTests 钉死同一份逻辑）：
-    // continuous=1 放行（触控板）；continuous=0 一律鼠标（无论 phase 值）
+    // v8 判定（门禁 ScrollFlipDecisionTests 钉死同一份逻辑）：
+    // 有滚动量（三组字段任一轴非零）就翻，全零放行；continuous=1（触控板）放行。
+    // 不再赌 continuous 标志——平滑滚轮 Delta=0 只带 FixedPt/Point 的事件也翻。
+    let delta1 = event.getIntegerValueField(.scrollWheelEventDeltaAxis1)
+    let delta2 = event.getIntegerValueField(.scrollWheelEventDeltaAxis2)
+    let fixed1 = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1)
+    let fixed2 = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2)
+    let point1 = event.getDoubleValueField(.scrollWheelEventPointDeltaAxis1)
+    let point2 = event.getDoubleValueField(.scrollWheelEventPointDeltaAxis2)
+    let hasScrollAmount = (delta1 != 0 || delta2 != 0)
+      || (fixed1 != 0 || fixed2 != 0)
+      || (point1 != 0 || point2 != 0)
     let kind = ScrollFlipDecision.classify(
       continuous: event.getIntegerValueField(.scrollWheelEventIsContinuous) == 1,
-      momentumPhase: event.getDoubleValueField(.scrollWheelEventMomentumPhase),
-      scrollPhase: event.getDoubleValueField(.scrollWheelEventScrollPhase),
+      hasScrollAmount: hasScrollAmount,
       state: &decisionState
     )
     if kind != .mouse {
       return Unmanaged.passUnretained(event)
     }
-    flipEvent(event)
+    flipEvent(event, delta1: delta1, delta2: delta2,
+              fixed1: fixed1, fixed2: fixed2,
+              point1: point1, point2: point2)
     return Unmanaged.passUnretained(event)
   }
 
-  /// v6 字段写回（两种语义，编译开关 scrollFlipWriteAllFields 切换）：
-  /// - false（LinearMouse 语义，默认）：只翻 DeltaAxis1/2，系统按内部系数重算
-  ///   FixedPt/Point——消除 v5 三组全写的双重翻转/平滑打架风险
-  /// - true（v5 全写语义，回退用）：先读全所有字段，再按 Delta → FixedPt → Point 顺序写回
-  private func flipEvent(_ event: CGEvent) {
-    if scrollFlipWriteAllFields {
-      let delta1 = event.getIntegerValueField(.scrollWheelEventDeltaAxis1)
-      let delta2 = event.getIntegerValueField(.scrollWheelEventDeltaAxis2)
-      let fixed1 = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1)
-      let fixed2 = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2)
-      let point1 = event.getDoubleValueField(.scrollWheelEventPointDeltaAxis1)
-      let point2 = event.getDoubleValueField(.scrollWheelEventPointDeltaAxis2)
+  /// v8 字段写回：三组（Delta / FixedPt / Point）同号全翻，保证平滑流完整、
+  /// 方向绝不漏。已读全的字段直接写回（不重复读），按 Delta → FixedPt → Point
+  /// 顺序写（Scroll Reverser 坑：先设 Delta 会令 macOS 按 8x 系数重算 Point、
+  /// 丢平滑滚动，故顺序固定）。全零轴不写（写 -0 无意义）。
+  private func flipEvent(_ event: CGEvent,
+                         delta1: Int64, delta2: Int64,
+                         fixed1: Double, fixed2: Double,
+                         point1: Double, point2: Double) {
+    if delta1 != 0 {
       event.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: -delta1)
-      if delta2 != 0 {
-        event.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: -delta2)
-      }
+    }
+    if delta2 != 0 {
+      event.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: -delta2)
+    }
+    if fixed1 != 0 {
       event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: -fixed1)
-      if fixed2 != 0 {
-        event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: -fixed2)
-      }
+    }
+    if fixed2 != 0 {
+      event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: -fixed2)
+    }
+    if point1 != 0 {
       event.setDoubleValueField(.scrollWheelEventPointDeltaAxis1, value: -point1)
-      if point2 != 0 {
-        event.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: -point2)
-      }
-    } else {
-      let delta1 = event.getIntegerValueField(.scrollWheelEventDeltaAxis1)
-      let delta2 = event.getIntegerValueField(.scrollWheelEventDeltaAxis2)
-      if delta1 != 0 || delta2 != 0 {
-        event.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: -delta1)
-        if delta2 != 0 {
-          event.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: -delta2)
-        }
-      } else {
-        // 兜底（2026-10-19）：部分平滑滚轮驱动会发「Delta 全零、只带 FixedPt/Point」
-        // 的事件，只翻 Delta 等于整批漏翻（与 2026-10-09「方向不生效」同类症状）。
-        // 仅当 Delta 全零时才翻这两组，不会与系统按 Delta 重算的路径双重翻转。
-        let fixed1 = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1)
-        let fixed2 = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2)
-        let point1 = event.getDoubleValueField(.scrollWheelEventPointDeltaAxis1)
-        let point2 = event.getDoubleValueField(.scrollWheelEventPointDeltaAxis2)
-        if fixed1 != 0 || fixed2 != 0 {
-          event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: -fixed1)
-          if fixed2 != 0 {
-            event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: -fixed2)
-          }
-        }
-        if point1 != 0 || point2 != 0 {
-          event.setDoubleValueField(.scrollWheelEventPointDeltaAxis1, value: -point1)
-          if point2 != 0 {
-            event.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: -point2)
-          }
-        }
-      }
+    }
+    if point2 != 0 {
+      event.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: -point2)
     }
   }
 }
