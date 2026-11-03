@@ -22,9 +22,10 @@
 //      现在每帧恰好一个事件、对齐 vsync；显示链接只在滚动期间 start，排空即
 //      invalidate（R1：非交互期零唤醒，没有常驻 timer/link）。
 //      极端情况下拿不到屏幕/创建失败 → 退回 3× 刷新率自由定时器（过采样兜底）。
-//   ⑪ 合成事件优先直投滚动目标进程（CGEventPostToPid，对标 Mos）：跳过 window
-//      server 的二次路由/命中测试，投递延迟抖动更小；真实事件没带 PID 时维持
-//      全局投递（.cghidEventTap）不变。
+//   ⑪（已回退，v9.5.1）曾试过直投目标进程（CGEventPostToPid）：我们新建的合成
+//      事件没有光标位置（location=(0,0)），目标进程按位置做窗口命中测试会直接
+//      丢弃 → 真机复现「鼠标滚动整体失效、触控板正常」。改回全局投递
+//      （.cghidEventTap）——直投只有在克隆原事件保留 location 时才成立（Mos 做法）。
 //
 // v9.4（2026-11-02）用户真机反馈「已经在可接受范围，能不能再细腻一点」：
 //   ⑧ 投递频率 2× → 3× 刷新率（60Hz 屏 → 180 次/秒，夹在 90–240），每份更细，
@@ -205,10 +206,10 @@ final class ScrollWheelFlipper {
   private var smoothLastTick: UInt64 = 0
   /// 目标刷新率（init 时在主线程取一次，避免回调线程读 AppKit）
   private let smoothFrameRate: Double
-  /// 合成事件的直投目标进程（v9.5）：真实滚动事件带上时优先直投，0 = 走全局投递
-  private var smoothTargetPID: pid_t = 0
-  /// 直投 PID 只记录一次日志（取证用，避免刷屏）
-  private var smoothPidLogged = false
+  // ⚠ 直投目标进程（CGEventPostToPid）在 v9.5.0 试过并已回退：新建的合成事件不带
+  // 光标位置（location=(0,0)），目标进程按位置做窗口命中测试会直接丢弃事件，
+  // 且 PID 会跨会话残留（真机复现：滚动整体失效）。除非改成克隆原事件保留
+  // location（Mos 的做法），否则一律走全局投递。
 
   /// 合成平滑事件的标记值（"TOOL_SMO"）：回到自己的 tap 必须原样放行
   private static let syntheticMarker: Int64 = 0x544F_4F4C_5F534D4F
@@ -309,7 +310,7 @@ final class ScrollWheelFlipper {
     }
     createTap()
     let ok = currentTap() != nil
-    Logger.info("ScrollWheelFlipper: 就绪（v9.5 专用线程，掩码仅 scrollWheel，平滑=\(isSmoothEnabled)/兜底\(Int(smoothFrameRate))Hz，tap=\(ok)）", module: "ScrollFlip")
+    Logger.info("ScrollWheelFlipper: 就绪（v9.5.1 专用线程，掩码仅 scrollWheel，平滑=\(isSmoothEnabled)/兜底\(Int(smoothFrameRate))Hz，tap=\(ok)）", module: "ScrollFlip")
     return ok
   }
 
@@ -533,9 +534,7 @@ final class ScrollWheelFlipper {
     if isSmoothEnabled {
       let pxY = Self.pixelDelta(point: point1, fixed: fixed1, lines: delta1)
       let pxX = Self.pixelDelta(point: point2, fixed: fixed2, lines: delta2)
-      // 真实事件的目标进程（带标注时非 0）：合成事件优先直投它（v9.5）
-      let targetPID = pid_t(event.getIntegerValueField(.eventTargetUnixProcessID))
-      if pxX == 0, pxY != 0, feedSmoothing(pixels: -pxY, targetPID: targetPID) {
+      if pxX == 0, pxY != 0, feedSmoothing(pixels: -pxY) {
         // 吞掉原始离散事件，改由补帧事件按刷新率输出连续滚动
         return nil
       }
@@ -591,14 +590,11 @@ final class ScrollWheelFlipper {
   /// 把一次真实滚轮量（已翻转）喂进引擎；确保补帧驱动在跑。
   /// ⚠ ingest 的返回值是「是否从休眠唤醒」（诊断用），不是「是否接受」——
   /// 同一次滚动的第 2 个事件起它必然为 false，若据此回退会变成双路滚动。
-  /// - Parameters:
-  ///   - pixels: 像素量（符号即方向）
-  ///   - targetPID: 该真实事件的目标进程（带标注时非 0，用于合成事件直投）
+  /// - Parameter pixels: 像素量（符号即方向）
   /// - Returns: 是否已接管（false 仅当输入非法）
-  private func feedSmoothing(pixels: Double, targetPID: pid_t) -> Bool {
+  private func feedSmoothing(pixels: Double) -> Bool {
     guard pixels != 0, pixels.isFinite else { return false }
     let now = DispatchTime.now().uptimeNanoseconds
-    var pidToLog: pid_t = 0
     smoothLock.lock()
     // 事件间隔 → 加速增益（v9.1）：慢滚 1.0、快甩 maxGain、中间 smoothstep。
     // 0 表示本会话首事件，按慢滚处理；间隔超过 2×宽限说明中间断档过，
@@ -611,18 +607,8 @@ final class ScrollWheelFlipper {
       }
     }
     smoothLastIngestUptime = now
-    if targetPID != 0 {
-      smoothTargetPID = targetPID
-      if !smoothPidLogged {
-        smoothPidLogged = true
-        pidToLog = targetPID
-      }
-    }
     _ = smoothEngine.ingest(pixels: pixels, sinceLast: interval)
     smoothLock.unlock()
-    if pidToLog != 0 {
-      Logger.info("ScrollFlip: 合成事件直投目标进程 pid=\(pidToLog)", module: "ScrollFlip")
-    }
     ensureSmoothDriver()
     return true
   }
@@ -719,14 +705,9 @@ final class ScrollWheelFlipper {
     event.setDoubleValueField(.scrollWheelEventScrollPhase, value: scrollPhase)
     event.setDoubleValueField(.scrollWheelEventMomentumPhase, value: momentumPhase)
     event.setIntegerValueField(.eventSourceUserData, value: Self.syntheticMarker)
-    smoothLock.lock()
-    let pid = smoothTargetPID
-    smoothLock.unlock()
-    if pid != 0 {
-      event.postToPid(pid)
-    } else {
-      event.post(tap: .cghidEventTap)
-    }
+    // 全局投递：由 window server 按当前光标位置做命中测试（v9.5.0 直投目标进程的
+    // 方案因合成事件无 location 被应用丢弃，已回退，见属性区注释）
+    event.post(tap: .cghidEventTap)
   }
 
   /// 停止补帧驱动（下一次滚动由真实事件重新拉起；停后零回调零唤醒）。
@@ -745,7 +726,6 @@ final class ScrollWheelFlipper {
     smoothLastIngestUptime = 0
     smoothPending = 0
     phaseSequencer.reset()
-    smoothTargetPID = 0
     smoothLock.unlock()
     stopSmoothDriver()
   }
