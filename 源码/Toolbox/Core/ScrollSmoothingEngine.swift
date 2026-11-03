@@ -59,12 +59,14 @@ struct ScrollSmoothingEngine {
   /// 最大增益（倍）：快甩时入库量放大的上限。对标 macOS 滚轮加速在高速端的
   /// 放大倍数（约 2–3 倍），取 3.0；嫌快滚太冲调小、嫌不够再调大。
   static let maxGain: Double = 3.2
-  /// 慢端基准增益（v9.6，数值契约，门禁钉死）：慢滚一格的放大倍数。
+  /// 慢端基准增益（v9.6 / v9.6.1，数值契约，门禁钉死）：慢滚一格的放大倍数。
   /// macOS 官方加速在慢端已经收敛（慢滚 1 行 ≈ 11px，一格就是一格），用户反馈
-  /// 「慢速档每格再走多一点」→ 把慢端基准从 1.0 提到 1.35（每格 +35%），
-  /// 快速段仍到 maxGain 不变。首事件/异常间隔（无间隔、NaN、负值）同样按本基准
-  /// 入库：宁可给慢端的默认力度，也不放大到快端。
-  static let slowEndGain: Double = 1.35
+  /// 「慢速档每格再走多一点」。
+  /// v9.6.1 定 1.10：同轮修掉了发布层丢量（splitForPublish 残差回补），慢端本身
+  /// 就回到 100%，再 +10% 正是用户要的「再高一点点」；1.35 叠在守恒修复上会变成
+  /// +71%，过冲。快速段仍到 maxGain 不变。首事件/异常间隔（无间隔、NaN、负值）
+  /// 同样按本基准入库：宁可给慢端的默认力度，也不放大到快端。
+  static let slowEndGain: Double = 1.10
   /// 增益爬升系数（v9.3）：每个真实事件向目标增益收敛的比例（EMA）。
   /// 1.0 = 一步到顶（v9.1 的老行为）：快甩第一格就 ×3，缓冲阶跳 → 输出速度毛刺，
   /// 60Hz 下每帧步长忽大忽小 = 用户说的「快速滑动卡顿感」。取 0.35 让增益在
@@ -169,6 +171,20 @@ struct ScrollSmoothingEngine {
     let t = (Self.slowInterval - interval) / (Self.slowInterval - Self.fastInterval)
     let s = t * t * (3 - 2 * t)        // smoothstep：端点导数为零，过渡不突兀
     return Self.slowEndGain + (Self.maxGain - Self.slowEndGain) * s
+  }
+
+  // MARK: - 发布量拆分（v9.6.1，数值契约，门禁钉死）
+
+  /// 把待发布量拆成「整数像素实际送出」与「亚像素残差」。
+  /// CGEvent 的 PointDeltaAxis1 是整数字段：直接写带小数的量会被截断，且截断掉的部分
+  /// 随发布消失 → 慢滚一格只产出几帧，累计丢掉约 20%（真机实测：10 格应 130px，
+  /// 实际只滚出 ~100px，这正是用户反馈「慢的时候距离不够」的根因之一）。
+  /// 处理：只送整数，余数由宿主回补进下一帧的待发布量，保证累计送出严格等于引擎
+  /// 累计产出。非有限值一律按 0 处理（不得把 NaN 灌进待发布量）。
+  static func splitForPublish(_ value: Double) -> (delivered: Double, residue: Double) {
+    guard value.isFinite else { return (0, 0) }
+    let delivered = value.rounded(.towardZero)
+    return (delivered, value - delivered)
   }
 
   // MARK: - 帧驱动（显示链接回调线程调用）

@@ -310,7 +310,7 @@ final class ScrollWheelFlipper {
     }
     createTap()
     let ok = currentTap() != nil
-    Logger.info("ScrollWheelFlipper: 就绪（v9.6 专用线程，掩码仅 scrollWheel，平滑=\(isSmoothEnabled)/兜底\(Int(smoothFrameRate))Hz，tap=\(ok)）", module: "ScrollFlip")
+    Logger.info("ScrollWheelFlipper: 就绪（v9.6.1 专用线程，掩码仅 scrollWheel，平滑=\(isSmoothEnabled)/兜底\(Int(smoothFrameRate))Hz，tap=\(ok)）", module: "ScrollFlip")
     return ok
   }
 
@@ -636,6 +636,8 @@ final class ScrollWheelFlipper {
 
   /// 一帧：向引擎要补帧量 → 编排手势相位 → 逐条发布合成连续事件；排空即停表（R1）。
   /// 帧量 <0.5px 时累积进残量，攒够再发；停表前把残量一次冲掉（不丢内容）。
+  /// v9.6.1：发布只送整数像素，亚像素余数回补进待发布量（见 splitForPublish），
+  /// 否则每帧被整数字段截断的小数会累计丢量（慢滚一格丢约 20%）。
   private func smoothTick() {
     let now = DispatchTime.now().uptimeNanoseconds
     smoothLock.lock()
@@ -646,15 +648,23 @@ final class ScrollWheelFlipper {
     var outgoing: Double? = nil
     if let frame {
       smoothPending += frame
-      if abs(smoothPending) >= Self.smoothPostThreshold {
-        outgoing = smoothPending
-        smoothPending = 0
+    }
+    // 残差回补：够阈值就拆成「整数送出 + 余数留在 pending」，保证累计守恒。
+    if abs(smoothPending) >= Self.smoothPostThreshold {
+      let (delivered, residue) = ScrollSmoothingEngine.splitForPublish(smoothPending)
+      if delivered != 0 {
+        outgoing = delivered
+        smoothPending = residue
       }
     }
     if !needed {
-      // 停表前把残量冲掉：这一小截也是用户滚出来的内容，不能丢
-      if outgoing == nil, abs(smoothPending) >= 0.05 {
-        outgoing = smoothPending
+      // 停表前把残量冲掉：够 1px 的必须送完；不足 1px 的亚像素尾巴物理上报不出去
+      if outgoing == nil, abs(smoothPending) >= 1 {
+        let (delivered, residue) = ScrollSmoothingEngine.splitForPublish(smoothPending)
+        if delivered != 0 {
+          outgoing = delivered
+          smoothPending = residue
+        }
       }
       smoothPending = 0
     }

@@ -8,8 +8,8 @@
 // 4. 排空收尾契约：小尾巴一次补完；宽限 250ms 内保持驱动，超时宣告休眠
 // 5. reset 必须清空全部状态；异常 dt 必须被钳制
 // 6. 帧方向契约：输出符号必须与缓冲方向一致，绝不反向输出
-// 7. 加速曲线契约（v9.1 / v9.6）：慢滚增益 = 慢端基准 slowEndGain（1.35，v9.6 慢速档
-//    每格 +35%）、快甩 maxGain、区间中点在 smoothstep(0.5)=0.5 处、nil/异常间隔按
+// 7. 加速曲线契约（v9.1 / v9.6 / v9.6.1）：慢滚增益 = 慢端基准 slowEndGain（1.10；
+//    v9.6.1 在修掉发布层丢量后重新定标：慢端本身回到 100%，再 +10% 即「再高一点点」）、快甩 maxGain、区间中点在 smoothstep(0.5)=0.5 处、nil/异常间隔按
 //    slowEndGain；增益作用于入库且排空总量分毫不差；反向同样按增益重定向
 // 8. 增益平滑与大缓冲缓释契约（v9.3 / v9.6）：增益从 slowEndGain 逐事件爬升且不越过
 //    maxGain、独立慢滚回落到 slowEndGain（不继承前一次快甩的放大）；大缓冲时等效 τ
@@ -40,6 +40,7 @@ struct ScrollSmoothingEngineTests {
     testStretchReducesPeakVelocity()
     testStretchKeepsTotalExact()
     testIntervalSmoothingDampsJitter()
+    testPublishSplitConservesTotal()
     print("SCROLL_SMOOTHING_ENGINE_OK")
   }
 
@@ -181,7 +182,7 @@ struct ScrollSmoothingEngineTests {
   private static func testGainCurve() {
     let slow = ScrollSmoothingEngine.slowEndGain
     precondition(ScrollSmoothingEngine.gain(forInterval: 5) == slow,
-      "慢滚（间隔≥120ms）必须按慢端基准 slowEndGain（v9.6 每格 +35%）")
+      "慢滚（间隔≥120ms）必须按慢端基准 slowEndGain（v9.6.1 每格 +10%）")
     precondition(ScrollSmoothingEngine.gain(forInterval: 0.20) == slow, "0.20s 间隔必须按慢端基准")
     precondition(ScrollSmoothingEngine.gain(forInterval: nil) == slow,
       "首事件（无间隔）按慢端基准入库（v9.6）")
@@ -359,6 +360,31 @@ struct ScrollSmoothingEngineTests {
     precondition(rawGains.max()! - rawGains.min()! > 0.3,
       "对照组前提：原始间隔查表本身有明显起伏（说明平滑确实在起作用）")
   }
+
+  // 19. 发布拆分契约（v9.6.1）：整数像素送出 + 亚像素残差回补，累计严格守恒。
+  //     CGEvent 的 PointDelta 是整数字段，不拆分会把每帧小数截断丢掉（慢滚一格 ~20%）。
+  static func testPublishSplitConservesTotal() {
+    let inputs: [Double] = [1.7, 2.3, 0.4, 3.9, 0.15, 5.05, -2.65, -0.8, 12.34, 0.06]
+    var pending = 0.0
+    var sent = 0.0
+    for v in inputs {
+      pending += v
+      let (delivered, residue) = ScrollSmoothingEngine.splitForPublish(pending)
+      sent += delivered
+      pending = residue
+      precondition(abs(pending) < 1, "残差必须恒小于 1px：got \(pending)")
+      precondition(delivered == delivered.rounded(.towardZero), "送出量必须是整数像素")
+    }
+    let input = inputs.reduce(0, +)
+    precondition(abs(sent + pending - input) < 1e-9,
+      "拆分后累计送出 + 残差必须等于输入总量：got \(sent + pending), want \(input)")
+    // 非有限值不得进入待发布量
+    let nan = ScrollSmoothingEngine.splitForPublish(.nan)
+    precondition(nan.delivered == 0 && nan.residue == 0, "NaN 必须按 0 处理")
+    let inf = ScrollSmoothingEngine.splitForPublish(.infinity)
+    precondition(inf.delivered == 0 && inf.residue == 0, "∞ 必须按 0 处理")
+  }
+
 }
 
 // MARK: - 门禁专用只读口
