@@ -14,6 +14,18 @@
 //   合成事件带 eventSourceUserData 标记，回到自己的 tap 时原样放行（防自噬）。
 //   横向/斜向滚轮（罕见）不平滑，走 v8 立即翻转路径；触控板始终原样放行。
 //
+// v9.5（2026-11-03）用户真机用了一天仍觉「不够连贯」，明确允许为体验放宽功耗：
+//   ⑩ 补帧驱动改为**垂直同步对齐**（CADisplayLink，macOS 14+，挂在光标所在屏）：
+//      前几版最大的残余不连贯来自「自由跑的 DispatchSourceTimer 与显示器刷新不同
+//      相位」——应用渲染节拍和我们的投递节拍错位，某些帧拿到 0 个事件、某些帧拿到
+//      2 个，画面就是一顿一冲。Mos 顺滑的根本正在于它由 CVDisplayLink 按刷新率驱动。
+//      现在每帧恰好一个事件、对齐 vsync；显示链接只在滚动期间 start，排空即
+//      invalidate（R1：非交互期零唤醒，没有常驻 timer/link）。
+//      极端情况下拿不到屏幕/创建失败 → 退回 3× 刷新率自由定时器（过采样兜底）。
+//   ⑪ 合成事件优先直投滚动目标进程（CGEventPostToPid，对标 Mos）：跳过 window
+//      server 的二次路由/命中测试，投递延迟抖动更小；真实事件没带 PID 时维持
+//      全局投递（.cghidEventTap）不变。
+//
 // v9.4（2026-11-02）用户真机反馈「已经在可接受范围，能不能再细腻一点」：
 //   ⑧ 投递频率 2× → 3× 刷新率（60Hz 屏 → 180 次/秒，夹在 90–240），每份更细，
 //      vsync 落点误差的幅度进一步缩小。
@@ -68,12 +80,93 @@
 //   - uninstall()/重建才 CFRunLoopStop（线程安全，可从任意线程调）+ 世代号防旧线程回写；
 //   - install() 发现 tap 在但被禁用（系统静默禁用）→ 当场 enable，失败即重建。
 // 红线不变：掩码只挂 scrollWheel（绝不挂 mouseMoved）；触控板 continuous=1 早退；
-// 空闲零 Timer 零唤醒（tap 是被动端口；平滑补帧定时器只在滚动期间存在）。
+// 空闲零 Timer 零唤醒（tap 是被动端口；补帧显示链接/定时器只在滚动期间存在）。
 
 import AppKit
 import Combine
 import CoreGraphics
 import Foundation
+import QuartzCore
+
+/// 垂直同步补帧驱动（v9.5）：把补帧回调对齐到显示器刷新（CADisplayLink）。
+/// 自由定时器与 vsync 天然不同相位——应用渲染节拍与投递节拍错位时，某些帧拿到
+/// 0 个事件、下一帧拿到 2 个，视觉上就是「不连贯」。显示链接由屏幕刷新驱动，
+/// 每次回调恰好一帧量（Mos 用 CVDisplayLink 达到同样效果）。
+/// 生命周期：只在滚动期间 start，排空即 invalidate（R1：不滚动时零唤醒零回调）。
+/// 兜底：拿不到屏幕/创建失败时退回自由定时器（按 3× 刷新率过采样）。
+fileprivate final class SmoothFrameDriver: NSObject {
+
+  /// 每帧回调（垂直同步路径在主线程；兜底路径在私有串行队列）
+  var onTick: (() -> Void)?
+
+  /// 兜底定时器的刷新率（Hz）
+  private let fallbackRate: Double
+
+  private var link: CADisplayLink?
+  private var fallbackTimer: DispatchSourceTimer?
+  private let fallbackQueue = DispatchQueue(label: "com.toolbox.scrollflip.smooth",
+                                            qos: .userInteractive)
+
+  init(fallbackRate: Double) {
+    self.fallbackRate = max(60, fallbackRate)
+  }
+
+  var isRunning: Bool { link != nil || fallbackTimer != nil }
+
+  /// 启动。CADisplayLink 必须在主线程挂到主 RunLoop，故内部派发到主队列；
+  /// completion 回传「是否用上垂直同步」（false = 走了定时器兜底）。
+  func start(completion: ((Bool) -> Void)? = nil) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self, !self.isRunning else { return }
+      if let screen = Self.scrollScreen() {
+        let link = screen.displayLink(target: self, selector: #selector(self.tick(_:)))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+        completion?(true)
+        return
+      }
+      self.startFallbackTimer()
+      completion?(false)
+    }
+  }
+
+  /// 停止（任意线程可调；invalidate 派发回主线程，避免跨 RunLoop 释放）。
+  func stop() {
+    let current = link
+    link = nil
+    if let current {
+      if Thread.isMainThread {
+        current.invalidate()
+      } else {
+        DispatchQueue.main.async { current.invalidate() }
+      }
+    }
+    fallbackTimer?.cancel()
+    fallbackTimer = nil
+  }
+
+  @objc private func tick(_ link: CADisplayLink) {
+    onTick?()
+  }
+
+  private func startFallbackTimer() {
+    let interval = 1.0 / fallbackRate
+    let timer = DispatchSource.makeTimerSource(queue: fallbackQueue)
+    timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .microseconds(300))
+    timer.setEventHandler { [weak self] in self?.onTick?() }
+    timer.resume()
+    fallbackTimer = timer
+  }
+
+  /// 取鼠标所在屏（滚动发生在哪块屏就用哪块的刷新率）；取不到退回主屏
+  private static func scrollScreen() -> NSScreen? {
+    let mouse = NSEvent.mouseLocation
+    if let hit = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) {
+      return hit
+    }
+    return NSScreen.main ?? NSScreen.screens.first
+  }
+}
 
 /// 鼠标滚轮方向翻转器（专用线程 + 常驻 tap + 滚动期平滑补帧）
 final class ScrollWheelFlipper {
@@ -102,17 +195,20 @@ final class ScrollWheelFlipper {
   /// 平滑是否开启（跟随设置；关闭即退回 v8 立即翻转）
   private var _smoothEnabled: Bool = false
 
-  /// 平滑引擎状态（tap 线程 ingest、补帧队列 step，故单独加锁）
+  /// 平滑引擎状态（tap 线程 ingest、补帧驱动 step，故单独加锁）
   private var smoothEngine = ScrollSmoothingEngine()
   private let smoothLock = NSLock()
-  /// 补帧定时器：只在滚动期间存在，缓冲排空即取消（R1 零常驻）
-  private var smoothTimer: DispatchSourceTimer?
-  /// 补帧队列（仅持有引用便于释放；事件处理全部走定时器）
-  private var smoothQueue: DispatchQueue?
+  /// 补帧驱动（v9.5）：优先垂直同步（CADisplayLink），失败兜底自由定时器。
+  /// 只在滚动期间运行，缓冲排空即停（R1 零常驻）
+  private var smoothDriver: SmoothFrameDriver?
   /// 上一帧时间戳（uptime 纳秒），用于帧间隔 dt
   private var smoothLastTick: UInt64 = 0
   /// 目标刷新率（init 时在主线程取一次，避免回调线程读 AppKit）
   private let smoothFrameRate: Double
+  /// 合成事件的直投目标进程（v9.5）：真实滚动事件带上时优先直投，0 = 走全局投递
+  private var smoothTargetPID: pid_t = 0
+  /// 直投 PID 只记录一次日志（取证用，避免刷屏）
+  private var smoothPidLogged = false
 
   /// 合成平滑事件的标记值（"TOOL_SMO"）：回到自己的 tap 必须原样放行
   private static let syntheticMarker: Int64 = 0x544F_4F4C_5F534D4F
@@ -153,12 +249,14 @@ final class ScrollWheelFlipper {
     self._isEnabled = settingsService.enableScrollWheelFlip
     self._smoothEnabled = settingsService.enableScrollSmooth
     // 主线程取一次刷新率（ProMotion 120Hz / 普通 60Hz），回调线程不再碰 AppKit。
-    // v9.3：投递频率取 2× 刷新率；v9.4 提到 3×（60Hz 屏 → 180 次/秒，120Hz 屏 →
-    // 360 次/秒，夹在 90–240）。定时器与垂直同步天然不同相位，每个显示帧只吃到
-    // 一坨大事件时，事件落在 vsync 前后会造成「一跳一停」；切得越细，这种落点误差
-    // 的幅度越小（3 份 ≈ 每份 1/3 帧量）。
+    // v9.5：正常路径由 CADisplayLink 按屏幕刷新驱动（每帧一个事件、对齐 vsync）；
+    // 这里算的是**兜底自由定时器**的过采样频率（3× 刷新率，夹在 90–240），
+    // 只在拿不到屏幕/创建失败时使用。
     let fps = Double(NSScreen.main?.maximumFramesPerSecond ?? 60)
     self.smoothFrameRate = max(90, min(240, fps * 3))
+    let driver = SmoothFrameDriver(fallbackRate: smoothFrameRate)
+    driver.onTick = { [weak self] in self?.smoothTick() }
+    self.smoothDriver = driver
 
     settingsService.$enableScrollWheelFlip
       .receive(on: DispatchQueue.main)
@@ -211,7 +309,7 @@ final class ScrollWheelFlipper {
     }
     createTap()
     let ok = currentTap() != nil
-    Logger.info("ScrollWheelFlipper: 就绪（v9.4 专用线程，掩码仅 scrollWheel，平滑=\(isSmoothEnabled)/\(Int(smoothFrameRate))Hz，tap=\(ok)）", module: "ScrollFlip")
+    Logger.info("ScrollWheelFlipper: 就绪（v9.5 专用线程，掩码仅 scrollWheel，平滑=\(isSmoothEnabled)/兜底\(Int(smoothFrameRate))Hz，tap=\(ok)）", module: "ScrollFlip")
     return ok
   }
 
@@ -435,7 +533,9 @@ final class ScrollWheelFlipper {
     if isSmoothEnabled {
       let pxY = Self.pixelDelta(point: point1, fixed: fixed1, lines: delta1)
       let pxX = Self.pixelDelta(point: point2, fixed: fixed2, lines: delta2)
-      if pxX == 0, pxY != 0, feedSmoothing(pixels: -pxY) {
+      // 真实事件的目标进程（带标注时非 0）：合成事件优先直投它（v9.5）
+      let targetPID = pid_t(event.getIntegerValueField(.eventTargetUnixProcessID))
+      if pxX == 0, pxY != 0, feedSmoothing(pixels: -pxY, targetPID: targetPID) {
         // 吞掉原始离散事件，改由补帧事件按刷新率输出连续滚动
         return nil
       }
@@ -488,16 +588,19 @@ final class ScrollWheelFlipper {
 
   // MARK: - 平滑补帧（SCROLL-2）
 
-  /// 把一次真实滚轮量（已翻转）喂进引擎；确保补帧定时器在跑。
+  /// 把一次真实滚轮量（已翻转）喂进引擎；确保补帧驱动在跑。
   /// ⚠ ingest 的返回值是「是否从休眠唤醒」（诊断用），不是「是否接受」——
   /// 同一次滚动的第 2 个事件起它必然为 false，若据此回退会变成双路滚动。
-  /// - Parameter pixels: 像素量（符号即方向）
+  /// - Parameters:
+  ///   - pixels: 像素量（符号即方向）
+  ///   - targetPID: 该真实事件的目标进程（带标注时非 0，用于合成事件直投）
   /// - Returns: 是否已接管（false 仅当输入非法）
-  private func feedSmoothing(pixels: Double) -> Bool {
+  private func feedSmoothing(pixels: Double, targetPID: pid_t) -> Bool {
     guard pixels != 0, pixels.isFinite else { return false }
     let now = DispatchTime.now().uptimeNanoseconds
+    var pidToLog: pid_t = 0
     smoothLock.lock()
-    // 事件间隔 → 加速增益（v9.1）：慢滚 1.0、快甩 3.0、中间 smoothstep。
+    // 事件间隔 → 加速增益（v9.1）：慢滚 1.0、快甩 maxGain、中间 smoothstep。
     // 0 表示本会话首事件，按慢滚处理；间隔超过 2×宽限说明中间断档过，
     // 视为新会话首事件，避免停顿后的第一下被误放大。
     var interval: Double? = nil
@@ -508,33 +611,41 @@ final class ScrollWheelFlipper {
       }
     }
     smoothLastIngestUptime = now
+    if targetPID != 0 {
+      smoothTargetPID = targetPID
+      if !smoothPidLogged {
+        smoothPidLogged = true
+        pidToLog = targetPID
+      }
+    }
     _ = smoothEngine.ingest(pixels: pixels, sinceLast: interval)
     smoothLock.unlock()
-    ensureSmoothTimer()
+    if pidToLog != 0 {
+      Logger.info("ScrollFlip: 合成事件直投目标进程 pid=\(pidToLog)", module: "ScrollFlip")
+    }
+    ensureSmoothDriver()
     return true
   }
 
-  /// 启动补帧定时器（幂等）。只在滚动期间存在，`smoothTick` 排空后自行取消。
-  private func ensureSmoothTimer() {
+  /// 启动补帧驱动（幂等）：优先垂直同步（CADisplayLink，每帧一个事件），
+  /// 拿不到屏幕/创建失败退回自由定时器。只在滚动期间运行，排空即停（R1 零常驻）。
+  private func ensureSmoothDriver() {
+    guard let driver = smoothDriver else { return }
     smoothLock.lock()
-    guard smoothTimer == nil else {
-      smoothLock.unlock()
-      return
+    let running = driver.isRunning
+    if !running {
+      smoothLastTick = DispatchTime.now().uptimeNanoseconds   // 首帧 dt 从此刻起算
     }
-    let queue = DispatchQueue(label: "com.toolbox.scrollflip.smooth", qos: .userInteractive)
-    let timer = DispatchSource.makeTimerSource(queue: queue)
-    smoothQueue = queue
-    smoothLastTick = DispatchTime.now().uptimeNanoseconds
-    smoothTimer = timer
-    let interval = 1.0 / smoothFrameRate
     smoothLock.unlock()
-
-    timer.schedule(deadline: .now() + interval, repeating: interval,
-                   leeway: .microseconds(300))
-    timer.setEventHandler { [weak self] in
-      self?.smoothTick()
+    guard !running else { return }
+    let rate = smoothFrameRate
+    driver.start { vsync in
+      if vsync {
+        Logger.info("ScrollFlip: 补帧驱动启动（垂直同步，每帧一个事件）", module: "ScrollFlip")
+      } else {
+        Logger.info("ScrollFlip: 补帧驱动启动（定时器兜底 \(Int(rate))Hz）", module: "ScrollFlip")
+      }
     }
-    timer.resume()
   }
 
   /// 一帧：向引擎要补帧量 → 编排手势相位 → 逐条发布合成连续事件；排空即停表（R1）。
@@ -575,7 +686,7 @@ final class ScrollWheelFlipper {
 
     for f in frames { publish(f) }
     if !needed {
-      stopSmoothTimer()
+      stopSmoothDriver()
     }
   }
 
@@ -591,6 +702,8 @@ final class ScrollWheelFlipper {
 
   /// 发布一帧合成连续滚动事件（像素单位、isContinuous=1、带手势相位、带自噬标记）。
   /// 相位（v9.2）是应用判断「手势开始/结束」的唯一依据：缺相位 → 边界弹性回弹卡死。
+  /// v9.5：已知目标进程时直投（跳过 window server 的二次路由/命中测试），
+  /// 否则维持全局投递（.cghidEventTap）。
   private func postSmoothEvent(dy: Double, scrollPhase: Double, momentumPhase: Double) {
     let wheel = Int32(max(-32000, min(32000, dy.rounded())))
     guard let event = CGEvent(
@@ -606,29 +719,34 @@ final class ScrollWheelFlipper {
     event.setDoubleValueField(.scrollWheelEventScrollPhase, value: scrollPhase)
     event.setDoubleValueField(.scrollWheelEventMomentumPhase, value: momentumPhase)
     event.setIntegerValueField(.eventSourceUserData, value: Self.syntheticMarker)
-    event.post(tap: .cghidEventTap)
+    smoothLock.lock()
+    let pid = smoothTargetPID
+    smoothLock.unlock()
+    if pid != 0 {
+      event.postToPid(pid)
+    } else {
+      event.post(tap: .cghidEventTap)
+    }
   }
 
-  /// 停表：取消定时器并释放队列引用（下一次滚动由事件重新拉起）。
-  private func stopSmoothTimer() {
+  /// 停止补帧驱动（下一次滚动由真实事件重新拉起；停后零回调零唤醒）。
+  private func stopSmoothDriver() {
     smoothLock.lock()
-    let timer = smoothTimer
-    smoothTimer = nil
-    smoothQueue = nil
     smoothLastTick = 0
     smoothLastIngestUptime = 0
     smoothLock.unlock()
-    timer?.cancel()
+    smoothDriver?.stop()
   }
 
-  /// 清空平滑状态并停表（开关关闭 / 睡眠 / 触控板接管 / 卸载）。
+  /// 清空平滑状态并停驱动（开关关闭 / 睡眠 / 触控板接管 / 卸载）。
   private func resetSmoothing() {
     smoothLock.lock()
     smoothEngine.reset()
     smoothLastIngestUptime = 0
     smoothPending = 0
     phaseSequencer.reset()
+    smoothTargetPID = 0
     smoothLock.unlock()
-    stopSmoothTimer()
+    stopSmoothDriver()
   }
 }
