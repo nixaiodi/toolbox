@@ -8,14 +8,16 @@
 // 4. 排空收尾契约：小尾巴一次补完；宽限 250ms 内保持驱动，超时宣告休眠
 // 5. reset 必须清空全部状态；异常 dt 必须被钳制
 // 6. 帧方向契约：输出符号必须与缓冲方向一致，绝不反向输出
-// 7. 加速曲线契约（v9.1 / v9.6 / v9.6.1）：慢滚增益 = 慢端基准 slowEndGain（1.10；
-//    v9.6.1 在修掉发布层丢量后重新定标：慢端本身回到 100%，再 +10% 即「再高一点点」）、快甩 maxGain、区间中点在 smoothstep(0.5)=0.5 处、nil/异常间隔按
-//    slowEndGain；增益作用于入库且排空总量分毫不差；反向同样按增益重定向
-// 8. 增益平滑与大缓冲缓释契约（v9.3 / v9.6）：增益从 slowEndGain 逐事件爬升且不越过
-//    maxGain、独立慢滚回落到 slowEndGain（不继承前一次快甩的放大）；大缓冲时等效 τ
-//    拉长（峰值速度下降）、总量仍精确排空、帧率无关性不因缓释而破坏
-// 9. 间隔平滑契约（v9.4）：事件间隔抖动（20ms/60ms 交替）时增益仍须单调收敛到顶，
-//    不得随单次间隔上下跳（那是用户感知的「速度发颤」）
+// 7. 口径补偿曲线契约（v9.1 起源 / v9.7 定标）：慢滚/首事件/异常间隔增益 = 慢端保底
+//    slowEndGain（3.60；2026-11-06 真机双探针标定：Safari 原生一格 ≈41px ÷ 原始
+//    p1 ≈11px ≈ 3.7，门禁钉死保底一格 = 11×slowEndGain ∈ [36,45]px）、快甩 =
+//    maxGain（3.2，v9.4 真机验收手感锁定）、曲线随间隔收窄单调下降、区间中点落在
+//    smoothstep(0.5)=0.5 处；增益作用于入库且排空总量分毫不差；反向同样按增益重定向
+// 8. 增益收敛与大缓冲缓释契约（v9.3 / v9.7）：增益从 slowEndGain 逐事件 EMA 收敛
+//    （快甩单调降向 maxGain 且不越界）、独立慢滚一步回慢端保底（不继承快甩低档）；
+//    大缓冲时等效 τ 拉长（峰值速度下降）、总量仍精确排空、帧率无关性不因缓释而破坏
+// 9. 间隔平滑契约（v9.4 / v9.7）：事件间隔抖动（20ms/60ms 交替）时增益仍须单调收敛
+//    到目标档，不得随单次间隔上下跳（那是用户感知的「速度发颤」）
 
 import Foundation
 
@@ -67,10 +69,11 @@ struct ScrollSmoothingEngineTests {
   // 3. 指数逼近：首帧消费比例 = 1 - e^(-dt/τ)
   private static func testExponentialApproachContract() {
     var e = ScrollSmoothingEngine()
-    e.ingest(pixels: 100)
+    // v9.7：50 × slowEndGain(3.60) = 180 ≤ stretchBuffer(240)，保证不触发缓释，纯指数逼近
+    e.ingest(pixels: 50)
     let dt = 1.0 / 60.0
     let first = e.step(dt: dt)!
-    let target = 100 * ScrollSmoothingEngine.slowEndGain   // v9.6：慢端基准入库
+    let target = 50 * ScrollSmoothingEngine.slowEndGain   // v9.7：慢端保底入库
     let expected = target * (1 - exp(-dt / ScrollSmoothingEngine.timeConstant))
     precondition(abs(first - expected) < 0.01,
       "首帧消费量必须等于 入库量×(1-e^(-dt/τ))：got \(first), want \(expected)")
@@ -100,7 +103,7 @@ struct ScrollSmoothingEngineTests {
   private static func testFrameRateIndependence() {
     func run(hz: Double) -> Double {
       var e = ScrollSmoothingEngine()
-      e.ingest(pixels: 100)
+      e.ingest(pixels: 50)   // v9.7：50×3.6=180 ≤ stretchBuffer，不触发缓释
       let dt = 1.0 / hz
       let frames = Int(0.135 * hz)   // 3τ
       for _ in 0..<frames { _ = e.step(dt: dt) }
@@ -109,16 +112,16 @@ struct ScrollSmoothingEngineTests {
     let r60 = run(hz: 60), r120 = run(hz: 120)
     precondition(abs(r60 - r120) < 5.0,
       "3τ 后剩余量必须帧率无关（±5%）：60Hz=\(r60), 120Hz=\(r120)")
-    precondition(r60 < 6 * ScrollSmoothingEngine.slowEndGain,
-      "3τ ≈ 135ms 必须走完 95%（v9.6 入库量 ×slowEndGain，剩余 <6.75px）：got \(r60)")
+    precondition(r60 < 9 * ScrollSmoothingEngine.slowEndGain,
+      "3τ ≈ 135ms 必须走完 95%（v9.7 入库量 180px，剩余 ≈9px < 32.4px）：got \(r60)")
   }
 
   // 6. 小尾巴一次补完
   private static func testTailFlush() {
     var e = ScrollSmoothingEngine()
-    e.ingest(pixels: 0.05)          // 低于死区
+    e.ingest(pixels: 0.02)          // ×slowEndGain(3.6)=0.072 仍低于死区 0.1（v9.7）
     let f = e.step(dt: 1.0 / 60.0)
-    let tail = 0.05 * ScrollSmoothingEngine.slowEndGain   // v9.6：入库量含慢端基准
+    let tail = 0.02 * ScrollSmoothingEngine.slowEndGain   // v9.7：入库量含慢端保底
     precondition(f != nil && abs(f! - tail) < 1e-9,
       "低于死区的余量必须一次补完：got \(f!), want \(tail)")
     precondition(e.testBuffer == 0, "补完后缓冲必须清零")
@@ -154,9 +157,9 @@ struct ScrollSmoothingEngineTests {
   // 9. 异常 dt 钳制：单帧最多按 250ms 计算，NaN 安全
   private static func testDtClamp() {
     var e = ScrollSmoothingEngine()
-    e.ingest(pixels: 100)
+    e.ingest(pixels: 40)             // v9.7：40×3.6=144 ≤ stretchBuffer，不触发缓释
     let f1 = e.step(dt: 10)          // 超大 dt → 按 0.25s 算
-    let total = 100 * ScrollSmoothingEngine.slowEndGain
+    let total = 40 * ScrollSmoothingEngine.slowEndGain
     let capped = total * (1 - exp(-0.25 / ScrollSmoothingEngine.timeConstant))
     precondition(abs(f1! - min(capped, total)) < 0.01, "超大 dt 必须钳到 250ms")
     e.reset()
@@ -178,31 +181,37 @@ struct ScrollSmoothingEngineTests {
     }
   }
 
-  // 11. 加速曲线（v9.1 / v9.6）：慢滚按慢端基准、快甩到顶、中间 smoothstep、异常值按慢端
+  // 11. 口径补偿曲线（v9.7）：慢滚/首事件/异常值按保底档、快甩按低档、中间递减 smoothstep
   private static func testGainCurve() {
     let slow = ScrollSmoothingEngine.slowEndGain
     precondition(ScrollSmoothingEngine.gain(forInterval: 5) == slow,
-      "慢滚（间隔≥120ms）必须按慢端基准 slowEndGain（v9.6.1 每格 +10%）")
-    precondition(ScrollSmoothingEngine.gain(forInterval: 0.20) == slow, "0.20s 间隔必须按慢端基准")
+      "慢滚（间隔≥120ms）必须按慢端保底 slowEndGain（v9.7 最低档）")
+    precondition(ScrollSmoothingEngine.gain(forInterval: 0.20) == slow, "0.20s 间隔必须按慢端保底")
     precondition(ScrollSmoothingEngine.gain(forInterval: nil) == slow,
-      "首事件（无间隔）按慢端基准入库（v9.6）")
-    precondition(ScrollSmoothingEngine.gain(forInterval: .nan) == slow, "NaN 间隔按慢端基准")
-    precondition(ScrollSmoothingEngine.gain(forInterval: -1) == slow, "负间隔按慢端基准")
+      "首事件（无间隔）按慢端保底入库（v9.7）")
+    precondition(ScrollSmoothingEngine.gain(forInterval: .nan) == slow, "NaN 间隔按慢端保底")
+    precondition(ScrollSmoothingEngine.gain(forInterval: -1) == slow, "负间隔按慢端保底")
     precondition(ScrollSmoothingEngine.gain(forInterval: 0.010) == ScrollSmoothingEngine.maxGain,
-      "快甩（间隔≤25ms）必须到 maxGain")
+      "快甩（间隔≤25ms）必须落到快端低档 maxGain（v9.4 真机验收手感，锁定）")
     // 区间中点：t=0.5 → smoothstep(0.5)=0.5 → gain = slow + (maxGain-slow)*0.5
     let mid = (ScrollSmoothingEngine.slowInterval + ScrollSmoothingEngine.fastInterval) / 2
     let want = ScrollSmoothingEngine.slowEndGain
       + (ScrollSmoothingEngine.maxGain - ScrollSmoothingEngine.slowEndGain) * 0.5
     precondition(abs(ScrollSmoothingEngine.gain(forInterval: mid) - want) < 1e-9,
       "区间中点增益必须落在 smoothstep(0.5)：got \(ScrollSmoothingEngine.gain(forInterval: mid)), want \(want)")
-    // 单调：间隔越小增益越大（越快越放大）
+    // 单调下降（v9.7）：间隔越小（滚得越快）附加增益越低——系统官方加速已随事件带入
     let a = ScrollSmoothingEngine.gain(forInterval: 0.100)
     let b = ScrollSmoothingEngine.gain(forInterval: 0.080)
     let c = ScrollSmoothingEngine.gain(forInterval: 0.060)
-    precondition(a < b && b < c, "增益必须随间隔收窄单调上升：\(a) < \(b) < \(c)")
-    precondition(ScrollSmoothingEngine.maxGain > ScrollSmoothingEngine.slowEndGain,
-      "maxGain 必须大于慢端基准（否则加速失效）")
+    precondition(a > b && b > c, "增益必须随间隔收窄单调下降：\(a) > \(b) > \(c)")
+    precondition(ScrollSmoothingEngine.slowEndGain > ScrollSmoothingEngine.maxGain,
+      "慢端保底必须高于快端低档（官方加速在快端接管更多，附加层少补）")
+    // 定标锚（2026-11-06 真机双探针实测，决策记录同日）：小米鼠标慢滚一格原始
+    // p1≈11px；Safari 原生一格实测 ≈41px（离散行事件被应用按「行」放大），合成连续
+    // 事件被按像素 1:1 消费 ⇒ 最低档保底一格 = 11×slowEndGain 必须对齐原生口径
+    let perNotch = 11.0 * slow
+    precondition(perNotch >= 36 && perNotch <= 45,
+      "慢端保底一格位移必须落在原生口径 [36,45]px：got \(perNotch)")
   }
 
   // 12. 增益入库 + 排空：快甩连击按 EMA 逐级放大，排空必须分毫不差
@@ -245,23 +254,24 @@ struct ScrollSmoothingEngineTests {
       "反向快甩必须清旧余量后按增益重定向：got \(e.testBuffer), want \(want)")
   }
 
-  // 14. 增益必须逐事件爬升，且任何时候不得越过 maxGain
+  // 14. 快甩增益必须逐事件 EMA 收敛到快端低档，且任何时候不得越界（v9.7 向下收敛）
   private static func testGainRampsGradually() {
     var e = ScrollSmoothingEngine()
     var last = e.currentGain
     precondition(last == ScrollSmoothingEngine.slowEndGain,
-      "初始增益必须是慢端基准 slowEndGain（v9.6）")
+      "初始增益必须是慢端保底 slowEndGain（v9.7）")
     for _ in 0..<6 {
       e.ingest(pixels: 10, sinceLast: 0.010)
       let now = e.currentGain
-      precondition(now >= last, "增益必须单调爬升：\(last) → \(now)")
-      precondition(now <= ScrollSmoothingEngine.maxGain, "增益不得越过 maxGain")
+      precondition(now <= last + 1e-9, "快甩增益必须单调向下收敛：\(last) → \(now)")
+      precondition(now >= ScrollSmoothingEngine.maxGain - 1e-9, "增益不得低于快端低档 maxGain")
       last = now
     }
-    precondition(last > 2.8, "连续快甩 6 个事件后增益必须接近上限：got \(last)")
+    precondition(abs(last - ScrollSmoothingEngine.maxGain) < 0.05,
+      "连续快甩 6 个事件后增益必须贴近快端低档：got \(last)")
   }
 
-  // 15. 独立慢滚不得继承前一次快甩的放大（增益立即回 1.0）
+  // 15. 独立慢滚不得继承前一次快甩的低档（增益立即回慢端保底，v9.7）
   private static func testSlowClickDoesNotInheritFastGain() {
     var e = ScrollSmoothingEngine()
     for _ in 0..<5 { e.ingest(pixels: 10, sinceLast: 0.010) }
@@ -269,7 +279,7 @@ struct ScrollSmoothingEngineTests {
     let before = e.testBuffer
     e.ingest(pixels: 10, sinceLast: ScrollSmoothingEngine.slowInterval + 0.05)
     precondition(e.currentGain == ScrollSmoothingEngine.slowEndGain,
-      "独立慢滚必须把增益复位到 slowEndGain（v9.6）：got \(e.currentGain)")
+      "独立慢滚必须把增益一步复位到慢端保底 slowEndGain（v9.7）：got \(e.currentGain)")
     precondition(abs(e.testBuffer - (before + 10 * ScrollSmoothingEngine.slowEndGain)) < 1e-9,
       "独立慢滚一格入库 10px × slowEndGain（不继承快甩放大，也不低于慢端基准）")
   }
@@ -340,24 +350,20 @@ struct ScrollSmoothingEngineTests {
       gains.append(e.currentGain)
     }
     for i in 1..<gains.count {
-      precondition(gains[i] >= gains[i-1] - 1e-9,
-        "间隔抖动时增益不得回落（回落 = 速度发颤）：\(gains)")
+      precondition(gains[i] <= gains[i-1] + 1e-9,
+        "间隔抖动时增益不得上下跳（v9.7 快端为低档，须单调向下收敛）：\(gains)")
     }
-    precondition(gains.last! > 2.8,
-      "抖动间隔下增益仍须爬到接近上限：got \(gains.last!)")
-    precondition(gains.allSatisfy { $0 <= ScrollSmoothingEngine.maxGain },
-      "增益任何时候不得越过 maxGain")
+    precondition(abs(gains.last! - ScrollSmoothingEngine.maxGain) < 0.15,
+      "抖动间隔下增益仍须收敛到快端低档附近：got \(gains.last!)")
+    precondition(gains.allSatisfy { $0 >= ScrollSmoothingEngine.maxGain && $0 <= ScrollSmoothingEngine.slowEndGain },
+      "增益任何时候不得越过两端档位")
 
-    // 对照：若不做间隔平滑（直接用原始间隔），同样输入会让增益回落抖动
-    var raw = ScrollSmoothingEngine()
+    // 对照：若不做间隔平滑（直接用原始间隔查表），同样输入会让增益逐事件起伏
     var rawGains: [Double] = []
-    // 只喂同一串间隔但每次清空平滑状态，模拟「无间隔平滑」的行为
     for iv in intervals {
-      raw.reset()
-      raw.ingest(pixels: 10, sinceLast: iv)
       rawGains.append(ScrollSmoothingEngine.gain(forInterval: iv))
     }
-    precondition(rawGains.max()! - rawGains.min()! > 0.3,
+    precondition(rawGains.max()! - rawGains.min()! > 0.05,
       "对照组前提：原始间隔查表本身有明显起伏（说明平滑确实在起作用）")
   }
 

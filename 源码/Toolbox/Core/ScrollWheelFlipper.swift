@@ -3,6 +3,17 @@
 // ScrollWheelFlipper.swift
 // 鼠标滚轮方向翻转器（SCROLL-2 v9：翻转 + 平滑补帧）
 //
+// v9.7（2026-11-06）用户真机反馈「非常慢地滚动轮，屏幕内容几乎不会动」：
+//   ⑫ 慢端口径保底（最低档保底位移）：真机双探针实测（Cocoa 独占窗口 + Safari AX
+//      读数，2026-11-06 决策记录）——原生离散行事件被应用按「行」解释再放大
+//      （Safari 一格实测 ≈41px ≈3 行），而我们的合成连续事件被按像素 1:1 消费；
+//      原始事件慢滚一格 p1 仅 ≈11px，旧 slowEndGain=1.10 只送 ≈12px/格 =
+//      Safari 原生的 1/3.4，这就是「几乎不动」的根因（v9.6 的 +35% 微调定标自
+//      「原生慢端≈11px」的错误假设）。现 slowEndGain=3.60：最低档一格 ≈40px ≈
+//      原生口径；快端 maxGain=3.2 是 v9.4 真机验收手感，锁定不动——增益曲线改为
+//      慢端保底→快端低档单调下降（系统官方加速已随事件带入，快端附加层少补）。
+//      引擎逻辑细节见 ScrollSmoothingEngine（门禁 ScrollSmoothingEngineTests 钉死）。
+//
 // v9（2026-11-02）用户报修「滑动不流畅，快滚慢滚都难受」：
 // v8 之后方向已经对了，但「离散刻度直接写回」这门手艺的天花板就是不平滑——
 // 滚轮一次一格，系统按行跳，快速滚是一跳一跳、慢滚是一格一格。
@@ -310,7 +321,7 @@ final class ScrollWheelFlipper {
     }
     createTap()
     let ok = currentTap() != nil
-    Logger.info("ScrollWheelFlipper: 就绪（v9.6.1 专用线程，掩码仅 scrollWheel，平滑=\(isSmoothEnabled)/兜底\(Int(smoothFrameRate))Hz，tap=\(ok)）", module: "ScrollFlip")
+    Logger.info("ScrollWheelFlipper: 就绪（v9.7 专用线程，掩码仅 scrollWheel，平滑=\(isSmoothEnabled)/兜底\(Int(smoothFrameRate))Hz，tap=\(ok)）", module: "ScrollFlip")
     return ok
   }
 

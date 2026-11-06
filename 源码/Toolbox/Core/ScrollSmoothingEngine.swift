@@ -16,12 +16,15 @@
 // 手感设计（时间基，帧率无关，ProMotion 120Hz 与 60Hz 手感一致）：
 //   - 指数逼近：每帧消费剩余量的 1 - e^(-dt/τ)，τ=45ms → 约 135ms 走完 95%，
 //     快速连滚时缓冲持续补充不丢内容，慢滚单格也丝滑走完。
-//   - 速度自适应加速（v9.1）：v9 拦截事件自产像素流后，macOS 对滚轮事件自带的
-//     「滚动加速」被丢掉——快甩时内容反而比透传时走得少，且输出节奏与甩速无关。
-//     现按真实事件间隔恢复加速曲线（对标 Mac Mouse Fix 的「点击频率→增速」）：
-//     慢滚（间隔≥slowInterval）按慢端基准 slowEndGain 入库（v9.6：用户反馈慢滚每格
-//     走得不够远，慢端一格基准 +35%）；快甩（间隔≤fastInterval）增益 maxGain；中间
-//     smoothstep 平滑过渡。增益作用在入库前，排空总量分毫不差。
+//   - 口径补偿增益（v9.1 起源 / v9.7 定标）：v9 拦截事件自产像素流后，应用改为
+//     按像素 1:1 消费合成连续事件；而原生离散行事件（isContinuous=0）进应用是按
+//     「行」解释再放大的——Safari/WebKit 实测一格 ≈41px（≈3 行），原始事件 p1 只有
+//     ≈11px。附加增益层补的正是这个「应用解释口径差」：真实事件间隔喂进引擎，
+//     慢滚（间隔≥slowInterval）取慢端保底 slowEndGain=3.6（一格 ≈40px，对齐原生
+//     口径，即「最低档保底速度」）；快甩（间隔≤fastInterval）取 maxGain=3.2（v9.4
+//     真机验收手感，锁定不动）；中间 smoothstep 单调下降——系统官方加速已随事件
+//     带入（快甩时 delta1 从 1 跳到 7–9 档），越到快端附加层要补的越少。
+//     增益作用在入库前，排空总量分毫不差。
 //   - 反向零迟滞：反向输入立即清空缓冲重定向，绝不带旧方向余量输出。
 //   - 排空收尾：缓冲见底后先发完小尾巴，再给 250ms 宽限（期间再来输入
 //     无缝续上），超时宣告休眠 → 宿主停显示链接。
@@ -56,17 +59,24 @@ struct ScrollSmoothingEngine {
   /// 快甩判定阈值（秒）：事件间隔 ≤ 此值视为快速甩轮，增益达到 maxGain。
   /// 快甩时事件间隔通常 8–20ms。
   static let fastInterval: Double = 0.025
-  /// 最大增益（倍）：快甩时入库量放大的上限。对标 macOS 滚轮加速在高速端的
-  /// 放大倍数（约 2–3 倍），取 3.0；嫌快滚太冲调小、嫌不够再调大。
+  /// 快端附加增益（倍，v9.7 语义：曲线低端，不再是「最大」）：快甩间隔 ≤25ms 时的
+  /// 放大倍数。真实快甩事件已带系统官方加速（delta1 从 1 跳到 7–9 档、p1 78–92px），
+  /// 附加层只补「应用把行事件按 ~3 行解释」的口径差；3.2 ≈ Safari 原生快端口径的
+  /// 81%，是 v9.4 起真机验收通过的手感，锁定不再上调。自 v9.7 起 slowEndGain(3.6)
+  /// > maxGain(3.2)：增益曲线从慢端保底向快端单调下降（越快官方加速接管越多）。
   static let maxGain: Double = 3.2
-  /// 慢端基准增益（v9.6 / v9.6.1，数值契约，门禁钉死）：慢滚一格的放大倍数。
-  /// macOS 官方加速在慢端已经收敛（慢滚 1 行 ≈ 11px，一格就是一格），用户反馈
-  /// 「慢速档每格再走多一点」。
-  /// v9.6.1 定 1.10：同轮修掉了发布层丢量（splitForPublish 残差回补），慢端本身
-  /// 就回到 100%，再 +10% 正是用户要的「再高一点点」；1.35 叠在守恒修复上会变成
-  /// +71%，过冲。快速段仍到 maxGain 不变。首事件/异常间隔（无间隔、NaN、负值）
-  /// 同样按本基准入库：宁可给慢端的默认力度，也不放大到快端。
-  static let slowEndGain: Double = 1.10
+  /// 慢端保底增益（v9.7，数值契约，门禁钉死）：最低档一格的放大倍数，也是
+  /// 首事件/异常间隔（无间隔、NaN、负值）的默认档——最低档必须保底可见位移。
+  /// 定标依据（2026-11-06 真机双探针实测，见当日决策记录）：
+  ///   · 原始事件慢滚一格 p1 ≈ 11px（小米智能鼠标，与 11-03 实测一致）；
+  ///   · Safari/WebKit 对原生离散一格的实际位移 ≈ 41px（≈3 行）⇒ 口径比 ≈ 3.7；
+  ///   · 合成连续事件被应用按像素 1:1 消费（Safari 实测严格 1:1，无放大无丢失）。
+  /// 旧值 1.10 定标自「原生慢端 ≈ 11px」的错误假设（v9.6 决策记录），慢滚只有
+  /// 12px/格 ≈ Safari 原生的 1/3.4——用户报「非常慢地滚，屏幕内容几乎不会动」的
+  /// 根因。取 3.60：一格 = 11×3.6 ≈ 40px ≈ 原生口径（门禁钉死 ∈ [36,45]px）。
+  /// 已知取舍：纯 Cocoa 口径应用（NSScrollView，原生仅 ≈10px/格）慢端会快于原生，
+  /// 主流浏览/阅读场景优先；快端不受影响（maxGain 未动）。
+  static let slowEndGain: Double = 3.60
   /// 增益爬升系数（v9.3）：每个真实事件向目标增益收敛的比例（EMA）。
   /// 1.0 = 一步到顶（v9.1 的老行为）：快甩第一格就 ×3，缓冲阶跳 → 输出速度毛刺，
   /// 60Hz 下每帧步长忽大忽小 = 用户说的「快速滑动卡顿感」。取 0.35 让增益在
@@ -95,8 +105,9 @@ struct ScrollSmoothingEngine {
   private var idleSeconds: Double = 0
   /// 是否处于活跃滚动会话（排空后的宽限期也算；宽限结束即休眠）
   private var engaged: Bool = false
-  /// 当前生效的加速增益（EMA 后的值，v9.3）：逐事件爬升，避免速度阶跳。
-  /// 默认值/复位值 = 慢端基准 slowEndGain（v9.6）：慢滚一格也该拿到这一档力度。
+  /// 当前生效的附加增益（EMA 后的值，v9.3；v9.7 起双向收敛）：逐事件逼近目标，
+  /// 避免速度阶跳。默认值/复位值 = 慢端保底 slowEndGain（v9.7）：慢滚一格也该拿到
+  /// 最低档的保底力度。
   private(set) var currentGain: Double = ScrollSmoothingEngine.slowEndGain
   /// 平滑后的事件间隔（v9.4，EMA）：nil = 尚无样本/已因独立慢滚清空
   private var smoothedInterval: Double?
@@ -110,8 +121,8 @@ struct ScrollSmoothingEngine {
   /// - Parameters:
   ///   - pixels: 像素量（符号即方向）
   ///   - sinceLast: 距上一次真实滚轮事件的间隔（秒）；nil（本会话首事件/异常值）
-  ///     按慢滚处理，增益 slowEndGain（v9.6）。加速增益作用在入库前，缓冲总量随之放大，
-  ///     但排空契约不变（消费+剩余恒等于入库总量）。
+  ///     按慢滚处理，增益 slowEndGain（v9.7 保底档）。附加增益作用在入库前，缓冲总量
+  ///     随之放大，但排空契约不变（消费+剩余恒等于入库总量）。
   /// - Returns: 若引擎此前处于休眠、被本次输入唤醒，返回 true。
   @discardableResult
   mutating func ingest(pixels: Double, sinceLast interval: Double? = nil) -> Bool {
@@ -143,27 +154,29 @@ struct ScrollSmoothingEngine {
     } else {
       smoothedInterval = nil
     }
-    // 增益 EMA（v9.3）：目标增益一步跳 3 倍会让缓冲阶跳 → 输出速度毛刺（卡顿感）。
-    // 同一次快速滚动内逐事件爬升；间隔 ≥ slowInterval 视为新的独立滚动，
-    // 增益回落到慢端基准 slowEndGain（v9.6）重新爬（单独一格慢滚绝不带着快甩的放大）。
+    // 增益收敛（v9.3 EMA / v9.7 双向）：目标增益一步跳会让缓冲阶跳 → 输出速度毛刺
+    // （卡顿感）。独立慢滚或首事件（间隔 ≥ slowInterval / nil）直接一步到慢端保底档
+    // ——最低档每格必须保底位移，也绝不带着快甩的低档；谱内连续滚动按 EMA 逐事件
+    // 双向收敛（v9.7 曲线慢端高、快端低，快甩时增益向下收敛），并夹在两端之间。
     let target = Self.gain(forInterval: gainInterval)
-    if target <= Self.slowEndGain {
-      currentGain = Self.slowEndGain
-    } else if interval.map({ $0 >= Self.slowInterval }) == true {
-      currentGain = target
+    if interval.map({ $0 >= Self.slowInterval }) != true {
+      let lo = min(Self.slowEndGain, Self.maxGain)
+      let hi = max(Self.slowEndGain, Self.maxGain)
+      currentGain = min(max(currentGain + (target - currentGain) * Self.gainRise, lo), hi)
     } else {
-      currentGain = min(Self.maxGain,
-        currentGain + (target - currentGain) * Self.gainRise)
+      currentGain = target
     }
     let gained = pixels * currentGain
     buffer = min(max(buffer + gained, -Self.bufferLimit), Self.bufferLimit)
     return wasAsleep
   }
 
-  // MARK: - 加速曲线（v9.1；慢端基准 v9.6）
+  // MARK: - 口径补偿曲线（v9.1 起源；v9.7 慢端保底定标）
 
-  /// 按事件间隔取加速增益：慢滚 slowEndGain → 快甩 maxGain，中间 smoothstep 平滑过渡。
-  /// nil / 非有限值一律按 slowEndGain 处理（首事件、时钟异常按慢端基准，不放大到快端）。
+  /// 按事件间隔取附加增益（v9.7）：慢滚 slowEndGain（保底档，曲线高端）→ 快甩
+  /// maxGain（曲线低端），中间 smoothstep 单调下降——越快系统官方加速接管越多
+  /// （delta1 1→9 档已随事件带入），附加层要补的口径差越少。
+  /// nil / 非有限值一律按 slowEndGain 处理（首事件、时钟异常按最高保底档，不落快端低档）。
   static func gain(forInterval interval: Double?) -> Double {
     guard let interval, interval.isFinite, interval >= 0 else { return Self.slowEndGain }
     if interval >= Self.slowInterval { return Self.slowEndGain }
