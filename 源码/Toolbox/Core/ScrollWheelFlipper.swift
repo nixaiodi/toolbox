@@ -3,6 +3,19 @@
 // ScrollWheelFlipper.swift
 // 鼠标滚轮方向翻转器（SCROLL-2 v9：翻转 + 平滑补帧）
 //
+// v9.8（2026-11-06）用户真机反馈「滚动中时不时突然反向跳一下，很短就恢复」：
+//   ⑬ 杂散反向去抖（挂起-验证）：真机注入复现定位——连续滚动流中混入单个反向
+//      杂散事件（编码器档位回弹 / 自由滚轮停转微振，距上一事件 20–100ms）时，
+//      旧「反向零迟滞」立即清缓冲换向 → 应用收到 26–40px 反向位移（Cocoa 与
+//      Safari 双口径下注入杂散与实测反向跳 1:1 对应），前向未发布内容还被清零。
+//      对照组（相位编排切换 / 驱动停走重启 / 慢速不匀节奏）均零反向，已排除。
+//      修复在引擎侧：快速到达的反向先挂起并冻结输出，验证窗（节奏自适应
+//      0.12–0.70s）内同向到达 = 杂散丢弃；又一反向 = 有意合并立即提交；超时 =
+//      单格回改照发（不吞输入）；按节奏到达的反向（≥120ms）仍零迟滞。
+//      配套：feedSmoothing 的间隔传递闸门 0.5s → engine.rhythmGate(1.2s)，让慢滚
+//      节奏参与验证窗估计（增益语义不变，断档首事件仍按慢端保底）。
+//      细节见 ScrollSmoothingEngine v9.8 常量区注释与当日决策记录。
+//
 // v9.7（2026-11-06）用户真机反馈「非常慢地滚动轮，屏幕内容几乎不会动」：
 //   ⑫ 慢端口径保底（最低档保底位移）：真机双探针实测（Cocoa 独占窗口 + Safari AX
 //      读数，2026-11-06 决策记录）——原生离散行事件被应用按「行」解释再放大
@@ -321,7 +334,7 @@ final class ScrollWheelFlipper {
     }
     createTap()
     let ok = currentTap() != nil
-    Logger.info("ScrollWheelFlipper: 就绪（v9.7 专用线程，掩码仅 scrollWheel，平滑=\(isSmoothEnabled)/兜底\(Int(smoothFrameRate))Hz，tap=\(ok)）", module: "ScrollFlip")
+    Logger.info("ScrollWheelFlipper: 就绪（v9.8 专用线程，掩码仅 scrollWheel，平滑=\(isSmoothEnabled)/兜底\(Int(smoothFrameRate))Hz，tap=\(ok)）", module: "ScrollFlip")
     return ok
   }
 
@@ -607,13 +620,15 @@ final class ScrollWheelFlipper {
     guard pixels != 0, pixels.isFinite else { return false }
     let now = DispatchTime.now().uptimeNanoseconds
     smoothLock.lock()
-    // 事件间隔 → 加速增益（v9.1）：慢滚 1.0、快甩 maxGain、中间 smoothstep。
-    // 0 表示本会话首事件，按慢滚处理；间隔超过 2×宽限说明中间断档过，
-    // 视为新会话首事件，避免停顿后的第一下被误放大。
+    // 事件间隔 → 增益与节奏（v9.1 / v9.8）：0 表示本会话首事件，按慢端保底处理；
+    // 间隔超过 rhythmGate(1.2s) 说明中间断档过，视为新会话首事件（nil）。
+    // v9.8：闸门从 2×宽限(0.5s) 放宽——慢滚节奏（0.5–0.9s）必须传给引擎做杂散
+    // 验证窗的节奏估计；增益语义不变（≥slowInterval 一律慢端保底，0.13s 与 0.9s
+    // 没有区别），停顿后第一下也不会被误放大。
     var interval: Double? = nil
     if smoothLastIngestUptime != 0 {
       let gap = Double(now &- smoothLastIngestUptime) / 1_000_000_000
-      if gap < ScrollSmoothingEngine.settleGrace * 2 {
+      if gap < ScrollSmoothingEngine.rhythmGate {
         interval = gap
       }
     }
@@ -732,10 +747,14 @@ final class ScrollWheelFlipper {
   }
 
   /// 停止补帧驱动（下一次滚动由真实事件重新拉起；停后零回调零唤醒）。
+  /// v9.8：不再清零 smoothLastIngestUptime——慢滚节奏（550ms+）下每格之间驱动都会
+  /// 停走，清零会让下一格的间隔变成 nil，引擎的节奏序列出现空洞 → 杂散验证窗被
+  /// 上一段旧节奏主导 → 慢速回弹超时提交漏网（真机 s3 复现钉死：窗 0.374s <
+  /// 确认 0.55s）。保留时间戳后间隔照常传给引擎；断档语义由 rhythmGate(1.2s)
+  /// 兜底（超过即 nil = 新会话首事件），增益与挂起判定完全不受影响。
   private func stopSmoothDriver() {
     smoothLock.lock()
     smoothLastTick = 0
-    smoothLastIngestUptime = 0
     smoothLock.unlock()
     smoothDriver?.stop()
   }

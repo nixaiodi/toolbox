@@ -18,6 +18,13 @@
 //    大缓冲时等效 τ 拉长（峰值速度下降）、总量仍精确排空、帧率无关性不因缓释而破坏
 // 9. 间隔平滑契约（v9.4 / v9.7）：事件间隔抖动（20ms/60ms 交替）时增益仍须单调收敛
 //    到目标档，不得随单次间隔上下跳（那是用户感知的「速度发颤」）
+// 10. 杂散反向去抖契约（v9.8，真机注入复现钉死）：活跃会话中快速到达（<120ms）的
+//     反向必须挂起并冻结输出；验证窗（max(rhythmEMA, 最近间隔)×1.4，夹
+//     [120,900]ms，取 max 消除节奏突变时 EMA 滞后）内同向到达 = 杂散丢弃（全程
+//     零反向帧、总量守恒不含杂散量）；第二个反向到达 = 有意反向，合并立即提交
+//     （快甩反向「立刻跟手」）；超时 = 按单格回改照发（绝不吞输入）；按用户节奏
+//     到达的反向（≥120ms）仍立即提交（零迟滞契约原样保留）；挂起期间 needsDrive
+//     恒 true（驱动不得停走导致挂起搁浅）；reset 清空挂起量与节奏估计
 
 import Foundation
 
@@ -43,6 +50,13 @@ struct ScrollSmoothingEngineTests {
     testStretchKeepsTotalExact()
     testIntervalSmoothingDampsJitter()
     testPublishSplitConservesTotal()
+    testStrayReversalDropped()
+    testDoubleReversalCommitsMerged()
+    testRhythmReversalImmediate()
+    testHoldTimeoutCommits()
+    testHoldKeepsDriveAlive()
+    testResetClearsHold()
+    testWindowFollowsRegimeSwitch()
     print("SCROLL_SMOOTHING_ENGINE_OK")
   }
 
@@ -239,7 +253,7 @@ struct ScrollSmoothingEngineTests {
       "加速后的总量必须完整排空：got \(consumed), want \(expectedSum)")
   }
 
-  // 13. 反向时同样按增益重定向（旧余量立即作废）
+  // 13. 快甩反向（v9.8 去抖）：快速到达的反向先挂起不动缓冲，第二个反向合并按增益提交
   private static func testReverseWithGain() {
     var e = ScrollSmoothingEngine()
     let g1 = ScrollSmoothingEngine.slowEndGain
@@ -247,11 +261,16 @@ struct ScrollSmoothingEngineTests {
     e.ingest(pixels: 10, sinceLast: 0.010)
     precondition(abs(e.testBuffer - 10 * g1) < 1e-9,
       "快甩正向入库必须放大：got \(e.testBuffer)")
+    // 第一个反向（间隔 10ms < reversalHoldInterval）：疑似杂散 → 挂起，缓冲分毫不动
+    e.ingest(pixels: -4, sinceLast: 0.010)
+    precondition(e.testPending == -4 && abs(e.testBuffer - 10 * g1) < 1e-9,
+      "快速到达的反向必须先挂起（缓冲不变）：got buffer=\(e.testBuffer), pending=\(String(describing: e.testPending))")
+    // 第二个反向：有意反向 → 旧余量清零，合并 -8 按 EMA 后增益入库
     let g2 = g1 + (ScrollSmoothingEngine.maxGain - g1) * ScrollSmoothingEngine.gainRise
     e.ingest(pixels: -4, sinceLast: 0.010)
-    let want = -4 * g2
-    precondition(abs(e.testBuffer - want) < 1e-9,
-      "反向快甩必须清旧余量后按增益重定向：got \(e.testBuffer), want \(want)")
+    let want = -8 * g2
+    precondition(e.testPending == nil && abs(e.testBuffer - want) < 1e-9,
+      "有意反向必须清旧余量后合并提交：got \(e.testBuffer), want \(want)")
   }
 
   // 14. 快甩增益必须逐事件 EMA 收敛到快端低档，且任何时候不得越界（v9.7 向下收敛）
@@ -391,6 +410,130 @@ struct ScrollSmoothingEngineTests {
     precondition(inf.delivered == 0 && inf.residue == 0, "∞ 必须按 0 处理")
   }
 
+  // 20. 杂散去抖全链路（v9.8）：慢节奏流中单个快速反向 = 挂起 → 同向确认 → 丢弃，
+  //     全程零反向帧、总量守恒不含杂散量；验证窗随节奏自适应（0.5s 节奏 → 0.65s 窗）
+  private static func testStrayReversalDropped() {
+    var e = ScrollSmoothingEngine()
+    let slow = ScrollSmoothingEngine.slowEndGain
+    e.ingest(pixels: 10)                     // 首事件（nil 间隔）：慢端保底入库
+    e.ingest(pixels: 10, sinceLast: 0.5)     // 慢节奏同向：rhythmEMA = 0.5
+    e.ingest(pixels: 10, sinceLast: 0.5)
+    precondition(abs(e.testBuffer - 30 * slow) < 1e-9, "前置：三格同向按慢端保底入库")
+    precondition(abs(e.reversalVerifyWindow() - 0.70) < 1e-9,
+      "验证窗必须随节奏自适应（0.5×1.4=0.70s）：got \(e.reversalVerifyWindow())")
+    // 杂散：40ms 快速到达的反向 → 挂起（返回 false ≠ 拒绝——宿主仍吞原始事件）
+    let woke = e.ingest(pixels: -10, sinceLast: 0.04)
+    precondition(!woke && e.testPending == -10 && abs(e.testBuffer - 30 * slow) < 1e-9,
+      "杂散必须被挂起：缓冲不变、pending=\(String(describing: e.testPending))")
+    // 验证窗内（0.5s < 0.70s 窗）：输出冻结，一帧都不发
+    for i in 0..<10 {
+      precondition(e.step(dt: 0.05) == nil, "挂起期间必须冻结输出（第 \(i) 帧）")
+    }
+    precondition(e.needsDrive, "挂起期间 needsDrive 必须为 true（驱动不得停走）")
+    // 同向按节奏到达 → 杂散确认，挂起量整体丢弃
+    e.ingest(pixels: 10, sinceLast: 0.46)
+    precondition(e.testPending == nil, "同向确认后必须清空挂起")
+    precondition(abs(e.testBuffer - 40 * slow) < 1e-9,
+      "丢弃杂散后同向事件必须正常入库：want \(40 * slow), got \(e.testBuffer)")
+    // 完整排空：永不出现反向帧，总量 = 40×slow（杂散贡献为零）
+    var consumed = 0.0
+    var frames = 0
+    while e.needsDrive, frames < 2000 {
+      if let f = e.step(dt: 1.0 / 60.0) {
+        precondition(f > 0, "全程不得出现反向帧：got \(f)")
+        consumed += f
+      }
+      frames += 1
+    }
+    precondition(abs(consumed - 40 * slow) < 0.5,
+      "总量守恒不得包含杂散量：got \(consumed), want \(40 * slow)")
+  }
+
+  // 21. 第二个反向 = 有意反向：挂起量与本笔合并、立即提交（延迟 ≈ 一个事件间隔）
+  private static func testDoubleReversalCommitsMerged() {
+    var e = ScrollSmoothingEngine()
+    e.ingest(pixels: 10, sinceLast: 0.010)
+    e.ingest(pixels: -4, sinceLast: 0.010)              // 挂起
+    precondition(e.testPending == -4)
+    e.ingest(pixels: -6, sinceLast: 0.010)              // 又一反向 → 立即提交
+    precondition(e.testPending == nil, "第二个反向必须立即提交（不再等待）")
+    let g1 = ScrollSmoothingEngine.slowEndGain
+      + (ScrollSmoothingEngine.maxGain - ScrollSmoothingEngine.slowEndGain) * ScrollSmoothingEngine.gainRise
+    let g2 = g1 + (ScrollSmoothingEngine.maxGain - g1) * ScrollSmoothingEngine.gainRise
+    precondition(abs(e.testBuffer - (-10 * g2)) < 1e-9,
+      "合并提交量 = (挂起-4 + 本笔-6) × EMA 后增益，旧正向余量清零：got \(e.testBuffer)")
+  }
+
+  // 22. 按用户节奏到达的反向（≥ reversalHoldInterval）必须立即提交——零迟滞契约原样保留
+  private static func testRhythmReversalImmediate() {
+    var e = ScrollSmoothingEngine()
+    e.ingest(pixels: 10)                                // buffer = 10×slow
+    e.ingest(pixels: -10, sinceLast: 0.30)              // 节奏反向：不得挂起
+    precondition(e.testPending == nil, "按节奏到达的反向不得挂起（慢滚单格回改零迟滞）")
+    precondition(abs(e.testBuffer + 10 * ScrollSmoothingEngine.slowEndGain) < 1e-9,
+      "节奏反向必须清旧余量并按慢端保底立即重定向：got \(e.testBuffer)")
+  }
+
+  // 23. 验证窗超时 = 单格回改：照发（绝不吞用户输入），提交当帧即输出新方向
+  private static func testHoldTimeoutCommits() {
+    var e = ScrollSmoothingEngine()
+    e.ingest(pixels: 10, sinceLast: 0.010)              // rhythmEMA=0.01 → 窗取下限 0.12
+    precondition(abs(e.reversalVerifyWindow() - ScrollSmoothingEngine.reversalWindowMin) < 1e-9,
+      "快甩节奏下验证窗必须取下限")
+    e.ingest(pixels: -10, sinceLast: 0.03)              // 挂起
+    precondition(e.step(dt: 0.05) == nil, "窗内必须冻结输出")
+    let f = e.step(dt: 0.08)                            // age 0.13 ≥ 0.12 → 超时提交并出帧
+    precondition(f != nil && f! < 0,
+      "超时后必须按单格回改提交并立即输出新方向：got \(String(describing: f))")
+    precondition(e.testPending == nil && e.testBuffer < 0, "提交后缓冲必须为新方向")
+  }
+
+  // 24. 宽限期（缓冲已空）中的杂散同样挂起；needsDrive 保驱动不搁浅；丢弃后无缝续上
+  private static func testHoldKeepsDriveAlive() {
+    var e = ScrollSmoothingEngine()
+    e.ingest(pixels: 2, sinceLast: 0.05)
+    var frames = 0
+    while e.testBuffer > 0, frames < 200 { _ = e.step(dt: 1.0 / 60.0); frames += 1 }
+    precondition(e.testBuffer == 0, "前置：缓冲已排空（仍在宽限期内）")
+    e.ingest(pixels: -10, sinceLast: 0.04)              // 宽限期杂散
+    precondition(e.testPending == -10 && e.needsDrive,
+      "挂起期间（缓冲为空也一样）needsDrive 必须为 true——驱动一停挂起量就搁浅")
+    e.ingest(pixels: 10, sinceLast: 0.40)               // 同向确认 → 丢弃 + 无缝续上
+    precondition(e.testPending == nil && e.testBuffer > 0, "丢弃后同向事件必须正常入库")
+  }
+
+  // 25. reset 必须清空挂起杂散与节奏估计
+  private static func testResetClearsHold() {
+    var e = ScrollSmoothingEngine()
+    e.ingest(pixels: 10, sinceLast: 0.01)
+    e.ingest(pixels: -10, sinceLast: 0.01)              // 挂起
+    precondition(e.testPending != nil)
+    e.reset()
+    precondition(e.testPending == nil && e.testBuffer == 0 && !e.needsDrive,
+      "reset 后必须完全休眠（含挂起量与节奏）")
+  }
+
+  // 26. 节奏快→慢突变：验证窗必须立即跟上最近间隔（max 消除 EMA 滞后）——
+  //     慢速回弹的同向确认按新节奏到达，窗盖不住它杂散就会超时提交漏网
+  //     （v9.8 首轮真机复现 s3 实测：EMA 滞后窗 0.35s < 确认 0.55s → 2/3 杂散漏网）
+  private static func testWindowFollowsRegimeSwitch() {
+    var e = ScrollSmoothingEngine()
+    e.ingest(pixels: 10, sinceLast: 0.25)               // 快节奏建立 EMA
+    e.ingest(pixels: 10, sinceLast: 0.25)
+    e.ingest(pixels: 10, sinceLast: 0.60)               // 节奏突变到慢滚
+    let w = e.reversalVerifyWindow()
+    precondition(abs(w - 0.84) < 1e-9,
+      "窗必须按最近间隔 0.60×1.4=0.84，不被 EMA 滞后拖小：got \(w)")
+    e.ingest(pixels: -10, sinceLast: 0.05)              // 回弹 → 挂起
+    precondition(e.testPending == -10)
+    for i in 0..<12 {
+      precondition(e.step(dt: 0.05) == nil, "0.60s < 0.84s 窗：仍须冻结（帧 \(i)）")
+    }
+    e.ingest(pixels: 10, sinceLast: 0.60)               // 新节奏确认 → 丢弃
+    precondition(e.testPending == nil && e.testBuffer > 0,
+      "慢节奏回弹必须在窗内被丢弃（零反向像素）")
+  }
+
 }
 
 // MARK: - 门禁专用只读口
@@ -398,4 +541,6 @@ struct ScrollSmoothingEngineTests {
 extension ScrollSmoothingEngine {
   /// 仅测试可见：当前缓冲余量
   fileprivate var testBuffer: Double { buffer }
+  /// 仅测试可见：挂起中的杂散量（v9.8）
+  fileprivate var testPending: Double? { pendingReversal?.pixels }
 }

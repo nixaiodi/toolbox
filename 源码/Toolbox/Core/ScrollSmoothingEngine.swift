@@ -25,7 +25,10 @@
 //     真机验收手感，锁定不动）；中间 smoothstep 单调下降——系统官方加速已随事件
 //     带入（快甩时 delta1 从 1 跳到 7–9 档），越到快端附加层要补的越少。
 //     增益作用在入库前，排空总量分毫不差。
-//   - 反向零迟滞：反向输入立即清空缓冲重定向，绝不带旧方向余量输出。
+//   - 反向零迟滞（按节奏）＋杂散去抖（v9.8）：按用户节奏到达的反向（间隔 ≥120ms）
+//     立即清空缓冲重定向，绝不带旧方向余量输出；活跃会话中快速到达（<120ms）的
+//     单个反向 = 疑似编码器杂散，挂起冻结输出等验证——同向到达即丢弃（零反向
+//     像素），又一反向即合并提交（延迟 ≈ 一个事件间隔），超时按单格回改发布。
 //   - 排空收尾：缓冲见底后先发完小尾巴，再给 250ms 宽限（期间再来输入
 //     无缝续上），超时宣告休眠 → 宿主停显示链接。
 //
@@ -87,6 +90,45 @@ struct ScrollSmoothingEngine {
   /// → 输出速度发抖；平滑后增益只随趋势变化。
   static let intervalSmoothing: Double = 0.35
 
+  // MARK: - 杂散反向去抖（v9.8，数值契约，门禁钉死）
+  //
+  // 真机注入复现（2026-11-06）：连续滚动流中混入单个反向杂散事件（编码器档位
+  // 回弹 / 自由滚轮停转微振，幅度≈1格、距上一事件 20–100ms）时，旧「反向零迟滞」
+  // 立即清缓冲换向 → 应用收到 26–40px 反向位移（Cocoa 与 Safari 双口径下注入的
+  // 杂散与实测反向跳 1:1 对应），且前向未发布内容同时被清零。而相位编排、驱动
+  // 停走重启、慢速不匀节奏三个对照组均零反向，已排除。
+  //
+  // 去抖模型（挂起-验证；回弹与「单格回改」在流内不可区分，用到达节奏分离）：
+  //   · 反向且到达很快（间隔 < reversalHoldInterval）且会话活跃 ⇒ 疑似杂散：
+  //     挂起并冻结输出（step 返回 nil——内容短暂停而不是反向跳）；
+  //   · 验证窗 = max(rhythmEMA, 最近一次已提交间隔) × reversalWindowFactor（夹在
+  //     [min,max]；取 max 消除节奏快→慢突变时的 EMA 滞后）：
+  //       同向事件到达   ⇒ 杂散确认，挂起量整体丢弃（零反向像素、总量守恒不含它）；
+  //       又一反向到达   ⇒ 有意反向，两笔合并立即提交（延迟 ≈ 一个事件间隔，
+  //                         快甩中途反向的「立刻跟手」契约保持）；
+  //       超时未等到事件 ⇒ 按单格回改发布（绝不吞用户输入）；
+  //   · 反向按用户节奏到达（间隔 ≥ reversalHoldInterval，如慢滚 500ms 节奏中的
+  //     一格回改）⇒ 不挂起，立即提交——零迟滞契约对正常节奏操作原样保留。
+
+  /// 反向挂起触发间隔（秒）：反向事件距上一事件 < 此值且会话活跃 ⇒ 疑似杂散挂起。
+  /// 与 slowInterval 同阈：慢于用户节奏的快速反向到达才可能是编码器回弹。
+  static let reversalHoldInterval: Double = 0.12
+  /// 验证窗系数：窗 = max(rhythmEMA, 最近一次已提交间隔) × 此值。取 max 是为了
+  /// 消除 EMA 滞后——节奏快→慢突变的第一个回弹，确认事件按**新**节奏到达，EMA 还
+  /// 停在旧节奏会把窗算短 → 杂散超时提交漏网（真机复现 s3 实测钉死，契约 26）。
+  static let reversalWindowFactor: Double = 1.4
+  /// 验证窗下限（秒）：无节奏历史/快甩时的最小等待，保证有意反向确认 ≤120ms。
+  static let reversalWindowMin: Double = 0.12
+  /// 验证窗上限（秒）：覆盖慢滚节奏至 ~0.8s + 40% 抖动（rhythmGate 1.2s 以内都有
+  /// 节奏样本）；再长会把「快甩后单格回改即停手」的超时提交拖成明显迟滞（该场景
+  /// 窗实际由快甩间隔决定 ≈0.12s，远小于上限）。
+  static let reversalWindowMax: Double = 1.10
+  /// 节奏闸门（秒）：宿主在间隔 < 此值时把 sinceLast 传给引擎（节奏估计用），
+  /// 超过视为断档（nil）。旧闸门 2×settleGrace(0.5s) 会把慢滚节奏（0.5–0.9s）
+  /// 藏掉——验证窗无从放大，慢滚回弹会漏网。增益语义不受影响：间隔 ≥ slowInterval
+  /// 一律取慢端保底，0.13s 与 0.9s 没有区别。
+  static let rhythmGate: Double = 1.2
+
   // MARK: - 大缓冲缓释（v9.3，数值契约，门禁钉死）
 
   /// 触发放大的缓冲量（像素）：≥ 此值开始拉长等效 τ，模拟自然惯性滑行。
@@ -111,6 +153,16 @@ struct ScrollSmoothingEngine {
   private(set) var currentGain: Double = ScrollSmoothingEngine.slowEndGain
   /// 平滑后的事件间隔（v9.4，EMA）：nil = 尚无样本/已因独立慢滚清空
   private var smoothedInterval: Double?
+  /// 挂起中的疑似杂散反向量（像素）与其已挂起时长（秒，v9.8）：
+  /// 挂起期间 step 冻结输出；由同向事件（丢弃）/第二个反向（提交）/超时（提交）决议。
+  /// getter 对门禁测试可见（钉死挂起/丢弃/提交契约），外部不可写。
+  private(set) var pendingReversal: (pixels: Double, age: Double)?
+  /// 节奏估计（秒，EMA，v9.8）：最近已提交事件的间隔，决定杂散验证窗大小。
+  /// 会话休眠不清空（保留作下一会话的节奏先验）；仅 reset() 清空。
+  private var rhythmEMA: Double?
+  /// 最近一次已提交事件的间隔（秒，v9.8）：验证窗取 max(rhythmEMA, 此值) 消除
+  /// 节奏突变时的 EMA 滞后（快→慢切换的第一个回弹按新节奏等确认）。
+  private var lastCommittedInterval: Double?
   /// 引擎产出帧的序号（诊断用）
   private(set) var frameSerial: Int64 = 0
 
@@ -124,17 +176,44 @@ struct ScrollSmoothingEngine {
   ///     按慢滚处理，增益 slowEndGain（v9.7 保底档）。附加增益作用在入库前，缓冲总量
   ///     随之放大，但排空契约不变（消费+剩余恒等于入库总量）。
   /// - Returns: 若引擎此前处于休眠、被本次输入唤醒，返回 true。
+  ///   被挂起为疑似杂散时恒返回 false（v9.8）——这不是「退回立即翻转」的信号，
+  ///   宿主仍须吞掉原始事件（杂散绝不允许走透传路径漏给应用）。
   @discardableResult
   mutating func ingest(pixels: Double, sinceLast interval: Double? = nil) -> Bool {
     guard pixels != 0, pixels.isFinite else { return false }
-    let direction = pixels > 0 ? 1.0 : -1.0
+    var px = pixels
+    let direction = px > 0 ? 1.0 : -1.0
+
+    // —— 杂散反向去抖（v9.8，模型见常量区注释）——
+    if let held = pendingReversal {
+      let heldDir = held.pixels > 0 ? 1.0 : -1.0
+      pendingReversal = nil
+      if direction == heldDir {
+        px = held.pixels + pixels      // 第二个反向：有意反向，合并提交（走下方正常入库）
+      }
+      // 同向到达：杂散确认——挂起量整体丢弃，本事件按同向正常入库
+    } else if engaged, lastDirection != 0, direction != lastDirection,
+              interval.map({ $0 < Self.reversalHoldInterval }) == true {
+      // 活跃会话中快速到达的反向：疑似编码器杂散，挂起验证（冻结输出、不动缓冲）
+      pendingReversal = (px, 0)
+      idleSeconds = 0
+      return false
+    }
+
     if lastDirection != 0, direction != lastDirection {
-      buffer = 0                       // 反向：旧余量立即作废，转向零迟滞
+      buffer = 0                       // 反向（立即提交路径）：旧余量作废，转向零迟滞
     }
     lastDirection = direction
     idleSeconds = 0
     engaged = true
     let wasAsleep = buffer.magnitude < Self.deadZone
+    // 节奏估计（v9.8）：已提交事件的间隔 EMA + 最近一次间隔（截到 rhythmGate），
+    // 供验证窗自适应；挂起中的杂散不更新节奏（噪声不污染先验）。
+    if let iv = interval, iv.isFinite, iv > 0 {
+      let capped = min(iv, Self.rhythmGate)
+      rhythmEMA = rhythmEMA.map { $0 + (capped - $0) * Self.intervalSmoothing } ?? capped
+      lastCommittedInterval = capped
+    }
     // 间隔先做 EMA 平滑（v9.4）：鼠标事件间隔天然抖动（8/20/9/25ms 这种），
     // 直接拿最后一段算增益 → 增益逐事件抖 → 输出速度发抖（"不够细腻"）。
     // 独立慢滚（间隔 ≥ slowInterval）不算进来，清掉平滑状态直接按慢端基准。
@@ -166,9 +245,20 @@ struct ScrollSmoothingEngine {
     } else {
       currentGain = target
     }
-    let gained = pixels * currentGain
+    let gained = px * currentGain
     buffer = min(max(buffer + gained, -Self.bufferLimit), Self.bufferLimit)
     return wasAsleep
+  }
+
+  /// 杂散验证窗（秒，v9.8）：节奏自适应——慢滚节奏把窗拉长到「下一个同向确认
+  /// 到达」为止（回弹的确认事件按用户节奏来），快甩节奏收短不拖累反向响应。
+  /// 基准取 max(rhythmEMA, 最近一次已提交间隔)：节奏快→慢突变时 EMA 滞后，
+  /// 第一个回弹必须按新节奏等确认，否则杂散超时提交漏网（真机 s3 复现钉死）。
+  /// 无节奏历史时取下限。
+  func reversalVerifyWindow() -> Double {
+    let base = max(rhythmEMA ?? 0, lastCommittedInterval ?? 0)
+    guard base > 0 else { return Self.reversalWindowMin }
+    return min(max(base * Self.reversalWindowFactor, Self.reversalWindowMin), Self.reversalWindowMax)
   }
 
   // MARK: - 口径补偿曲线（v9.1 起源；v9.7 慢端保底定标）
@@ -207,6 +297,22 @@ struct ScrollSmoothingEngine {
   mutating func step(dt: Double) -> Double? {
     let delta = max(0, min(dt.isFinite ? dt : 0, 0.25))   // 卡顿保护：单帧最多 250ms
 
+    // —— 杂散挂起老化（v9.8）：挂起期间冻结输出（宁可内容短暂停，不发反向跳）；
+    // 超过验证窗仍无确认事件 ⇒ 按「单格回改」提交，绝不吞用户输入。
+    if var held = pendingReversal {
+      held.age += delta
+      if held.age < reversalVerifyWindow() {
+        pendingReversal = held
+        return nil                     // 冻结：本帧无输出
+      }
+      pendingReversal = nil
+      lastDirection = held.pixels > 0 ? 1.0 : -1.0
+      buffer = min(max(held.pixels * currentGain, -Self.bufferLimit), Self.bufferLimit)
+      idleSeconds = 0
+      engaged = true
+      // 落入下方正常出帧：本帧即开始输出新方向
+    }
+
     if buffer.magnitude >= Self.deadZone {
       idleSeconds = 0
       return emitFrame(dt: delta)
@@ -229,10 +335,12 @@ struct ScrollSmoothingEngine {
     return nil
   }
 
-  /// 引擎是否仍需显示链接驱动（有余量，或尚在宽限期）。
+  /// 引擎是否仍需显示链接驱动（有余量、尚在宽限期，或有挂起中的杂散待决议）。
   /// 宿主以此决定 Stop 时机：false 即停表归零功耗，滚轮事件再来自动重启。
+  /// v9.8：挂起期间必须保持驱动——step 要靠 dt 给挂起量老化，驱动一停杂散就搁浅。
   var needsDrive: Bool {
-    engaged && (buffer.magnitude > 0 || idleSeconds < Self.settleGrace)
+    if pendingReversal != nil { return true }
+    return engaged && (buffer.magnitude > 0 || idleSeconds < Self.settleGrace)
   }
 
   /// 外部要求立即中止（开关关闭/睡眠/触控板接管）：清空全部状态。
@@ -241,8 +349,11 @@ struct ScrollSmoothingEngine {
     lastDirection = 0
     idleSeconds = 0
     engaged = false
-    currentGain = Self.slowEndGain     // 复位到慢端基准（v9.6），不是 1.0
+    currentGain = Self.slowEndGain     // 复位到慢端保底（v9.7），不是 1.0
     smoothedInterval = nil
+    pendingReversal = nil              // 挂起中的杂散一并作废（v9.8）
+    rhythmEMA = nil
+    lastCommittedInterval = nil
     frameSerial = 0
   }
 
