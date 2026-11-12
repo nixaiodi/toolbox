@@ -26,6 +26,10 @@ macOS 菜单栏工具「工具箱」。纯本地、事件驱动、极低能耗�
 > 删除范围：代码、⌥V 热键、设置 tab、推送桥与看门狗、存储迁移；**历史数据仍留在原数据目录，未删除**。
 > 决策记录只在本地维护（`文档/` 不入库）。**不要再把该模块加回来。**
 
+> **已删除模块（2026-11-12，用户裁定）：鼠标滚轮方向翻转 / 平滑（原 `ScrollWheelFlipper` + SCROLL-1/2）**。
+> 原因：用户使用第三方软件 MOS 接管滚轮方向与平滑，自带 EventTap 会与其打架；删除范围：代码、三道
+> 滚轮门禁、设置键、Popover「翻转滚轮」开关、AppDelegate 接线、README 特性条目。**不要再把该模块加回来。**
+
 目标环境：Apple Silicon / macOS 14.2+ / Xcode Command Line Tools（无 Xcode 工程，`swiftc` 直编）。
 
 ---
@@ -76,7 +80,8 @@ git commit -m "[任务号] 一句话变更"
 | 窗口排列 | `源码/Toolbox/Core/WindowArrangement*.swift`、`源码/Toolbox/Overlay/{SnapLayoutGeometry,SnapLayoutsOverlayView,ArrangementOverlayWindow}.swift` | 几何改动必须同时跑排列条门禁 |
 | MC 增强 | `源码/Toolbox/Core/{MissionControlDetector,KeyboardInterceptor,WindowHoverTracker,HighlightOverlayManager,DockAXInspector}.swift`、`源码/Toolbox/Overlay/Highlight*` | |
 | 截图 | `源码/Toolbox/Screenshot/**` | 改几何/渲染必须保持 SelfTest + UIProbe 全绿 |
-| 清理模式 / 滚轮 | `源码/Toolbox/Core/{CleaningModeController,ScrollWheelFlipper}.swift`、`源码/Toolbox/Overlay/CleaningMode*` | |
+| 清理模式 | `源码/Toolbox/Core/CleaningModeController.swift`、`源码/Toolbox/Overlay/CleaningMode*` | |
+| 外接屏息屏 | `源码/Toolbox/Core/ExternalDisplay*.swift`、`源码/Toolbox/UI/ExternalDisplaySettingsView.swift` | DDC 私有 API 收敛在 `ExternalDisplayDDC.swift`，改 macOS 大版本必须回归 |
 | 设置与界面 | `源码/Toolbox/UI/**`、`源码/Toolbox/Services/**`、`源码/Toolbox/Models/**` | 设置项改动要同步 `AppSettings` |
 | 通用工具 | `源码/Toolbox/Utils/**` | **共享**：`AXValueHelpers` / `WindowBackingScale` 是全项目依赖 |
 | 测试 | `源码/Tests/**` | 一模块一文件，别改别人的用例 |

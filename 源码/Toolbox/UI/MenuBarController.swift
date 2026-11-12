@@ -168,6 +168,19 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     pauseItem.target = self
     menu.addItem(pauseItem)
 
+    // 外接屏息屏（DISPLAY-1）：无外接屏时不出现在菜单里
+    let displayController = ExternalDisplaySleepController.shared
+    if displayController.hasExternalDisplay || displayController.isSleeping {
+      let displayItem = NSMenuItem(
+        title: displayController.menuTitle,
+        action: #selector(toggleExternalDisplay),
+        keyEquivalent: ""
+      )
+      displayItem.target = self
+      displayItem.isEnabled = displayController.canToggle || displayController.isSleeping
+      menu.addItem(displayItem)
+    }
+
     // 清理模式（F2）：锁定期间键盘不可用，此项是鼠标逃生通道
     let cleaningTitle = settingsService.isCleaningModeActive ? "解除清理模式（键盘已锁定）" : "清理模式（锁定键盘）"
     let cleaningItem = NSMenuItem(
@@ -295,6 +308,12 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     settingsService.isPaused.toggle()
     updateMenuBarAppearance()
     Logger.info(settingsService.isPaused ? "Feature paused" : "Feature resumed", module: "MenuBar")
+  }
+
+  /// 切换外接屏息屏/点亮（DISPLAY-1）
+  @objc private func toggleExternalDisplay() {
+    ExternalDisplaySleepController.shared.toggle()
+    Logger.info("External display toggled via menu", module: "MenuBar")
   }
 
   @objc private func restoreAllWindows() {
