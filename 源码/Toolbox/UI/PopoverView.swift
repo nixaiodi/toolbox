@@ -12,6 +12,7 @@ enum PopoverTab: Int, CaseIterable {
   case missionControl = 1
   case edgeDock = 2
   case cleaningMode = 3
+  case externalDisplay = 4
 
   var title: String {
     switch self {
@@ -19,6 +20,7 @@ enum PopoverTab: Int, CaseIterable {
     case .missionControl: return "调度中心"
     case .edgeDock: return "窗口吸附"
     case .cleaningMode: return "清理模式"
+    case .externalDisplay: return "外接屏"
     }
   }
 }
@@ -190,6 +192,8 @@ struct PopoverView: View {
         EdgeDockSettingsView(settingsService: settingsService)
       case .cleaningMode:
         CleaningModeView(settingsService: settingsService)
+      case .externalDisplay:
+        ExternalDisplaySettingsView(controller: ExternalDisplaySleepController.shared)
       case .screenshot:
         ScreenshotSettingsView(settingsService: settingsService)
       }
@@ -201,16 +205,13 @@ struct PopoverView: View {
 
   private var footerCard: some View {
     VStack(spacing: 0) {
-      HStack(spacing: 16) {
+      HStack {
         settingToggle(label: "暂停", isOn: $settingsService.isPaused)
+        Spacer()
         settingToggle(label: "自启", isOn: $settingsService.autoLaunch)
-        settingToggle(label: "翻转滚轮", isOn: $settingsService.enableScrollWheelFlip)
       }
       .padding(.horizontal, 20)
       .padding(.vertical, 14)
-
-      // SCROLL-2 v9.1：平滑与加速是翻转的一部分，不设独立开关（跟随「翻转滚轮」）。
-      // 诊断逃生门走设置键 enableScrollSmooth（无 UI，defaults write 可关）。
 
       Divider()
         .background(Color.white.opacity(0.08))

@@ -30,10 +30,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   private var edgeDockCoordinator: EdgeDockCoordinator?
 
-  // MARK: - 鼠标滚轮翻转
-
-  private var scrollWheelFlipper: ScrollWheelFlipper?
-
   // MARK: - 清理模式（F2）
 
   private var cleaningModeController: CleaningModeController?
@@ -78,6 +74,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     source.setEventHandler {
       AppDelegate.sharedEdgeDock?.uninstall()
       AppDelegate.sharedEdgeDock = nil
+      // SIGTERM（构建脚本 pkill / 系统关机）不会走 applicationWillTerminate，
+      // 这里必须同样把外接屏点亮，否则 DDC 软关状态会残留。
+      ExternalDisplaySleepController.shared.restoreBeforeTermination()
       AppDelegate.restoreNativeWindowTilingIfDisabled()
       exit(0)
     }
@@ -109,6 +108,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       settingsService: settings
     )
     self.menuBarController = menuBar
+
+    // 4.5 外接屏息屏：无需任何系统权限，先于核心引擎启动（权限未授予也能用）
+    ExternalDisplaySleepController.shared.start()
 
     // 4.6 截图模块（F3，原独立应用「轻截图」并入）：仅需屏幕录制权限（宿主已持有），
     //     随 enableScreenshot 开关启停；热键动作时点检查 isPaused（与其他模块一致）
@@ -168,8 +170,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   @objc private func systemWillSleep() {
     isSleeping = true
     // 合盖时：所有组件暂停，能耗归零
+    // 外接屏若处于息屏/遮黑状态，先恢复，避免唤醒后留下一块黑屏
+    ExternalDisplaySleepController.shared.handleSystemWillSleep()
     edgeDockCoordinator?.suspend()
-    scrollWheelFlipper?.suspend()
     missionControlDetector?.stopDetection()
     windowHoverTracker?.stopTracking()
     highlightManager?.endSession()   // BUG-2i：睡眠前收口 MC 会话（隐藏红点 + 注销会话期 tap），与正常失活路径对称
@@ -181,7 +184,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     isSleeping = false
     // 开盖时：恢复所有组件
     edgeDockCoordinator?.resume()
-    scrollWheelFlipper?.resume()
     missionControlDetector?.startDetection()  // 重启MC检测（含Dock observer注册 + 状态重置）
     eventTapManager?.install()
     Logger.info("System woke up — all components resumed", module: "AppDelegate")
@@ -195,6 +197,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     edgeDockCoordinator?.uninstall()
     edgeDockCoordinator = nil
     AppDelegate.sharedEdgeDock = nil
+    // 退出前必须把外接屏点亮：否则进程消失后只能按显示器电源键恢复
+    ExternalDisplaySleepController.shared.restoreBeforeTermination()
     screenshotModule?.stop()
     screenshotModule = nil
     teardownCoreEngine()
@@ -206,7 +210,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   /// B-4：权限吊销时挂起核心引擎（可逆；保持 coreEngineInitialized，补授后走 resume）
   private func suspendEngineForPermissionLoss() {
     edgeDockCoordinator?.suspend()
-    scrollWheelFlipper?.suspend()
     missionControlDetector?.stopDetection()
     windowHoverTracker?.stopTracking()
     highlightManager?.endSession()   // BUG-2i：挂起即收口 MC 会话（隐藏红点 + 注销会话期 tap），与正常失活路径对称
@@ -219,9 +222,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   private func resumeEngineAfterPermissionRestore() {
     guard coreEngineInitialized else { return }
     edgeDockCoordinator?.resume()
-    if settingsService?.enableScrollWheelFlip == true {
-      scrollWheelFlipper?.install()
-    }
     missionControlDetector?.startDetection()
     eventTapManager?.install()
     Logger.info("Core engine resumed after permission restore", module: "AppDelegate")
@@ -268,13 +268,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     self.edgeDockCoordinator?.install()
     AppDelegate.sharedEdgeDock = self.edgeDockCoordinator
     setupSignalHandlers()
-
-    // --- 鼠标滚轮翻转功能 ---
-    self.scrollWheelFlipper = ScrollWheelFlipper(settingsService: settings)
-    self.scrollWheelFlipper?.register(with: tapManager)
-    if settings.enableScrollWheelFlip {
-      self.scrollWheelFlipper?.install()
-    }
 
     // --- 清理模式（F2）：未锁定时零注册零开销，开关开启即注册消费全部键盘事件 ---
     let cleaningMode = CleaningModeController(settingsService: settings)
@@ -408,7 +401,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     cleaningModeController = nil
     keyboardInterceptor?.uninstall()
     edgeDockCoordinator?.uninstall()
-    scrollWheelFlipper?.uninstall()
     highlightManager?.endSession()   // P-7：会话期 tap 一并注销（eventTapManager.uninstall 也会整体拆，双保险）
     missionControlDetector?.stopDetection()
     windowHoverTracker?.stopTracking()

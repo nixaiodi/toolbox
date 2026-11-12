@@ -143,42 +143,16 @@ swiftc \
 "$CLOSE_MATCH_TEST_BINARY"
 rm -f "$CLOSE_MATCH_TEST_BINARY"
 
-# Run the scroll-flip decision gate（SCROLL-1 v5）。滚轮翻转的判定逻辑是
-# 纯数学的，但判错源 = 触控板误翻 / 鼠标漏翻，故必须门禁化：鼠标离散滚轮必须
-# 翻转；触控板（continuous 或 momentum/scroll phase）必须放行；两路无法判定时
-# 必须沿用上一次结果；写回顺序必须 Delta → FixedPt → Point。
-SCROLL_FLIP_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-scrollflip-tests"
+# Run the external-display DDC packet gate（DISPLAY-1）。息屏指令的封包/校验和/
+# 回包解析是纯逻辑，但错一位 = 显示器不认指令或解析出错误电源态，故必须门禁化：
+# Set/Get VCP 的字节序、XOR 校验、开/关取值、合法回包与坏回包都必须钉死。
+EXTERNAL_DISPLAY_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-externaldisplay-tests"
 swiftc \
-  "$SRC_DIR/Core/ScrollFlipDecision.swift" \
-  "$TEST_DIR/ScrollFlipDecisionTests.swift" \
-  -o "$SCROLL_FLIP_TEST_BINARY"
-"$SCROLL_FLIP_TEST_BINARY"
-rm -f "$SCROLL_FLIP_TEST_BINARY"
-
-# Run the scroll-smoothing engine gate（SCROLL-2）。平滑引擎是纯数学的，但数值
-# 契约错了 = 滚动手感崩（不跟手 / 越过目标 / 反向抖 / 帧率不同手感不同），故必须
-# 门禁化：同向累积、反向零迟滞、指数逼近系数、不越过目标、60/120Hz 帧率无关、
-# 小尾巴一次补完、250ms 宽限后休眠、reset 清零、异常 dt 钳制、输出方向一致。
-SCROLL_SMOOTH_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-scrollsmooth-tests"
-swiftc \
-  "$SRC_DIR/Core/ScrollSmoothingEngine.swift" \
-  "$TEST_DIR/ScrollSmoothingEngineTests.swift" \
-  -o "$SCROLL_SMOOTH_TEST_BINARY"
-"$SCROLL_SMOOTH_TEST_BINARY"
-rm -f "$SCROLL_SMOOTH_TEST_BINARY"
-
-# Run the scroll-gesture-phase gate（SCROLL-2 v9.2）。手势相位编排决定应用眼中的
-# 「手势开始/结束」边界：序列错了 = 页面边界弹性回弹卡死、反向滚动被拽回（真机
-# 复现的「上滑卡死 + 反向跳」）。门禁钉死：首帧必须 began(1)、后续 changed(2)、
-# 停输入 180ms 必须转惯性（4 结束跟随 + 1 开始惯性）、新输入必须收惯性(3)开新手势(1)、
-# 引擎收尾必须把手势收干净（跟随 4 / 惯性 3）、空闲收尾零事件、reset 后重新 began。
-SCROLL_GESTURE_PHASE_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-scrollphase-tests"
-swiftc \
-  "$SRC_DIR/Core/ScrollGesturePhase.swift" \
-  "$TEST_DIR/ScrollGesturePhaseTests.swift" \
-  -o "$SCROLL_GESTURE_PHASE_TEST_BINARY"
-"$SCROLL_GESTURE_PHASE_TEST_BINARY"
-rm -f "$SCROLL_GESTURE_PHASE_TEST_BINARY"
+  "$SRC_DIR/Core/ExternalDisplayDDCPacket.swift" \
+  "$TEST_DIR/ExternalDisplayDDCPacketTests.swift" \
+  -o "$EXTERNAL_DISPLAY_TEST_BINARY"
+"$EXTERNAL_DISPLAY_TEST_BINARY"
+rm -f "$EXTERNAL_DISPLAY_TEST_BINARY"
 
 # ============================================================
 # 截图模块回归门禁（F3，原轻截图 SelfTest 并入）：

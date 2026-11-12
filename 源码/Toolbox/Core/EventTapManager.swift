@@ -3,8 +3,8 @@
 // EventTapManager.swift
 // 统一 CGEvent Tap 管理器
 //
-// 将 KeyboardInterceptor、EdgeDockCoordinator、ScrollWheelFlipper 的事件监听
-// 合并到尽可能少的 CGEvent Tap 中，减少 WindowServer Mach port 开销。
+// 将 KeyboardInterceptor、EdgeDockCoordinator 等模块的事件监听合并到尽可能
+// 少的 CGEvent Tap 中，减少 WindowServer Mach port 开销。
 //
 // 设计约束：
 // - CGEvent.tapCreate 的 options（.listenOnly vs .defaultTap）不能在同一 tap 中混合
