@@ -5,14 +5,15 @@
 
 import SwiftUI
 
-/// Popover 选中标签（顺序即面板展示顺序：截图居前）
+/// Popover 选中标签（顺序即面板展示顺序：外接屏居前）
 /// 2026-10-19：剪切板 tab 随剪切板模块整删（用户裁定：不为剪贴板历史付任何功耗）。
+/// 2026-11-13：外接屏 tab 提到最前（用户裁定），其余顺序不变。
 enum PopoverTab: Int, CaseIterable {
-  case screenshot = 0
-  case missionControl = 1
-  case edgeDock = 2
-  case cleaningMode = 3
-  case externalDisplay = 4
+  case externalDisplay = 0
+  case screenshot = 1
+  case missionControl = 2
+  case edgeDock = 3
+  case cleaningMode = 4
 
   var title: String {
     switch self {
