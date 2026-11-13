@@ -103,6 +103,15 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
       }
       .store(in: &cancellables)
 
+    // 外接屏息屏状态：本功能关掉外接屏时把图标染黑，点亮后交回系统默认色。
+    // 只影响图标颜色，菜单项/弹窗/其他行为一律不变。
+    ExternalDisplaySleepController.shared.$sleepingMode
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.updateMenuBarAppearance()
+      }
+      .store(in: &cancellables)
+
     updateMenuBarAppearance()
   }
 
@@ -344,11 +353,17 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     return image
   }
 
-  /// 更新菜单栏图标外观：只在暂停/清理模式时着色，平时交给系统
+  /// 更新菜单栏图标外观（只改颜色）：
+  /// - 清理模式：强调色（既有行为）
+  /// - 本功能关掉外接屏：黑色（新增；点亮即恢复）
+  /// - 暂停：次级色（既有行为）
+  /// - 平时：nil，交回系统默认（深色菜单栏下为白色）
   private func updateMenuBarAppearance() {
     guard let button = statusItem.button else { return }
     if settingsService.isCleaningModeActive {
       button.contentTintColor = .controlAccentColor
+    } else if ExternalDisplaySleepController.shared.isSleeping {
+      button.contentTintColor = .black
     } else {
       button.contentTintColor = settingsService.isPaused ? .secondaryLabelColor : nil
     }
