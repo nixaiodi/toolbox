@@ -29,6 +29,7 @@ class HighlightOverlayManager: EventHandler {
   weak var hoverTracker: WindowHoverTracker?
   weak var actionExecutor: WindowActionExecutor?
   var onDockedWindowClicked: ((CGWindowID, pid_t) -> Void)?
+  var isPausedProvider: (() -> Bool)?
   private weak var eventTapManager: EventTapManager?
 
   // MARK: - Red Dot (display)
@@ -66,6 +67,10 @@ class HighlightOverlayManager: EventHandler {
   /// 目标3：认出窗就必须看见。bounds=命中框；内部会保证落在鼠标可见处。
   func showHighlight(on bounds: CGRect) {
     pendingHoverWork?.cancel() // 不取消 trailing 的 update，只清 hide
+    if isPausedProvider?() == true {
+      redDot.hide()
+      return
+    }
     if CFAbsoluteTimeGetCurrent() < clickSuppressUntil {
       Logger.debug("show suppressed (click window)", module: "Badge")
       redDot.hide()
@@ -141,6 +146,9 @@ class HighlightOverlayManager: EventHandler {
   // MARK: - EventHandler
 
   func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> EventTapResult {
+    if isPausedProvider?() == true {
+      return .passthrough
+    }
     if type == .mouseMoved {
       let now = CFAbsoluteTimeGetCurrent()
       let elapsed = now - lastHoverUpdateTime

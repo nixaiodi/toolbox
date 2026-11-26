@@ -330,10 +330,16 @@ class CleaningModeController: EventHandler {
   // MARK: - Overlay
 
   private func ensureOverlay() -> CleaningModeOverlayWindow {
-    if overlayWindow == nil {
-      overlayWindow = CleaningModeOverlayWindow(holdDuration: Self.holdDuration)
+    if let existing = overlayWindow {
+      return existing
     }
-    return overlayWindow!
+    let window = CleaningModeOverlayWindow(holdDuration: Self.holdDuration)
+    window.onDismissed = { [weak self, weak window] in
+      guard let self, let window, !self.isActive, self.overlayWindow === window else { return }
+      self.overlayWindow = nil
+    }
+    overlayWindow = window
+    return window
   }
 
   /// 安全输入占用时的拒绝提示（短暂显示后自动消失）

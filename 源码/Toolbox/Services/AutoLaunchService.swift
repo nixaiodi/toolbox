@@ -26,9 +26,10 @@ class AutoLaunchService {
 
   // MARK: - Public Methods
 
-  /// 设置开机自启状态
+  /// 设置开机自启状态，返回是否成功
   /// - Parameter enabled: true 启用，false 禁用
-  func setEnabled(_ enabled: Bool) {
+  @discardableResult
+  func setEnabled(_ enabled: Bool) -> Bool {
     do {
       if enabled {
         try SMAppService.mainApp.register()
@@ -37,8 +38,10 @@ class AutoLaunchService {
         try SMAppService.mainApp.unregister()
         Logger.info("Auto-launch disabled", module: "AutoLaunch")
       }
+      return true
     } catch {
       Logger.error("Failed to \(enabled ? "enable" : "disable") auto-launch: \(error.localizedDescription)", module: "AutoLaunch")
+      return false
     }
   }
 }

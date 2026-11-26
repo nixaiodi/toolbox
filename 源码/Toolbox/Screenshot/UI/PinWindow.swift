@@ -260,7 +260,8 @@ final class PinView: NSView {
     @objc private func saveAction() {
         guard let png = ScreenCaptor.pngData(renderCurrent()),
               SessionCoordinator.saveToFile(png) != nil else {
-            HUD.show("保存失败"); return
+            controller?.coordinator?.onFeedback?("保存失败，请检查目录权限")
+            return
         }
         // 2026-09-18 用户裁定：保存成功后的路径/信息提示不保留
     }

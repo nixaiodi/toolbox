@@ -72,7 +72,7 @@ struct PermissionGuideView: View {
             .disabled(accessibilityService.isScreenRecordingGranted)
 
             if showScreenRecordingGuide && !accessibilityService.isScreenRecordingGranted {
-              Text("请在打开的设置页面中点击左下角的「+」按钮，找到「工具箱」并将其添加到屏幕录制列表中。")
+              Text("请在打开的设置页面中点击左下角的「+」按钮，找到「工具箱」并勾选；若勾选后仍未生效，请退出工具箱后重新打开。")
                 .font(.system(size: 11))
                 .foregroundColor(.orange.opacity(0.9))
                 .fixedSize(horizontal: false, vertical: true)

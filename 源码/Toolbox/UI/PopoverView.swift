@@ -32,7 +32,7 @@ struct PopoverView: View {
   @ObservedObject var accessibilityService: AccessibilityService
   @ObservedObject var settingsService: SettingsService
 
-  @State private var selectedTab: PopoverTab = .screenshot
+  @State private var selectedTab: PopoverTab = .externalDisplay
   @State private var showWelcome = !UserDefaults.standard.bool(forKey: AppSettings.hasSeenWelcome)
 
   private var visibleTabs: [PopoverTab] {
@@ -43,27 +43,20 @@ struct PopoverView: View {
     VStack(spacing: 0) {
       headerView
 
-      if accessibilityService.allPermissionsGranted {
-        if showWelcome {
-          welcomeCard
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
-        }
-
-        pillTabBar
-          .padding(.top, 2)
-
-        contentArea
-          .padding(.top, 16)
-
-        footerCard
-          .padding(.top, 12)
-      } else {
-        PermissionGuideView(accessibilityService: accessibilityService)
-          .padding(.top, 8)
+      if showWelcome && accessibilityService.allPermissionsGranted {
+        welcomeCard
           .padding(.horizontal, 16)
-          .padding(.bottom, 14)
+          .padding(.top, 4)
       }
+
+      pillTabBar
+        .padding(.top, 2)
+
+      contentArea
+        .padding(.top, 16)
+
+      footerCard
+        .padding(.top, 12)
     }
     .onAppear {
       // B-4：面板每次显示时主动检测权限（事件驱动，零常驻）
@@ -96,6 +89,8 @@ struct PopoverView: View {
         .font(.system(size: 11))
         .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1))
       }
+      welcomeRow(icon: "display", title: "外接屏息屏", detail: "一键只熄灭外接显示器，内建屏继续工作")
+      welcomeRow(icon: "camera.viewfinder", title: "截图与贴图", detail: "区域截图、标注与桌面悬浮贴图")
       welcomeRow(icon: "rectangle.lefthalf.inset.filled", title: "边缘吸附", detail: "窗口拖到屏幕左右边缘吸附隐藏，悬停预览、单击取回")
       welcomeRow(icon: "macwindow.on.rectangle", title: "调度中心增强", detail: "调度中心里悬停缩略图可关闭/最小化窗口")
     }
@@ -187,16 +182,28 @@ struct PopoverView: View {
   private var contentArea: some View {
     Group {
       switch selectedTab {
-      case .missionControl:
-        FeatureToggleView(settingsService: settingsService)
-      case .edgeDock:
-        EdgeDockSettingsView(settingsService: settingsService)
-      case .cleaningMode:
-        CleaningModeView(settingsService: settingsService)
       case .externalDisplay:
         ExternalDisplaySettingsView(controller: ExternalDisplaySleepController.shared)
       case .screenshot:
         ScreenshotSettingsView(settingsService: settingsService)
+      case .missionControl:
+        if accessibilityService.allPermissionsGranted {
+          FeatureToggleView(settingsService: settingsService)
+        } else {
+          PermissionGuideView(accessibilityService: accessibilityService)
+        }
+      case .edgeDock:
+        if accessibilityService.allPermissionsGranted {
+          EdgeDockSettingsView(settingsService: settingsService)
+        } else {
+          PermissionGuideView(accessibilityService: accessibilityService)
+        }
+      case .cleaningMode:
+        if accessibilityService.allPermissionsGranted {
+          CleaningModeView(settingsService: settingsService)
+        } else {
+          PermissionGuideView(accessibilityService: accessibilityService)
+        }
       }
     }
     .padding(.horizontal, 16)

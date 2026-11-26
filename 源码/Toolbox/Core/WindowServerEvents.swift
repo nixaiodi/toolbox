@@ -155,7 +155,8 @@ final class WindowServerEvents {
       var levelHit = false
       if MCWindowSignal.shared.isAvailable {
         for wid in wids.prefix(5) {
-          if MCWindowSignal.shared.mcLayerWindowLevel(cid: CGS_CONNECTION, wid: wid) == true {
+          if MCWindowSignal.shared.mcLayerWindowLevel(cid: CGS_CONNECTION, wid: wid) == true,
+             self.isHostMCOverlayWindow(wid: wid) {
             levelHit = true
             break
           }
@@ -248,6 +249,35 @@ final class WindowServerEvents {
       }
     }
     return pids
+  }
+
+  /// 校验单个窗口是否确为当前在屏的 MC 宿主（WindowManager / Dock）layer 2–19 覆盖窗。
+  /// 防止普通应用的悬浮窗（NSFloatingWindowLevel=3 等）在 815/811 路径触发 MC 假激活。
+  func isHostMCOverlayWindow(wid: UInt32) -> Bool {
+    return activeHostMCOverlayExists(in: [wid]) == true
+  }
+
+  /// 批量校验给定 wid 列表中是否仍有在屏的 MC 宿主覆盖窗。
+  /// - Returns: `true` 表示仍有在屏宿主覆盖窗；`false` 表示均已退屏/非宿主；`nil` 表示 API 不可判。
+  func activeHostMCOverlayExists(in wids: [UInt32]) -> Bool? {
+    guard !wids.isEmpty else { return false }
+    let hosts = hostPids
+    guard !hosts.isEmpty else { return nil }
+    let idArray = wids.map { NSNumber(value: $0) } as CFArray
+    guard let list = CGWindowListCreateDescriptionFromArray(idArray) as? [[String: Any]] else {
+      return nil
+    }
+    for w in list {
+      guard let pid = w[kCGWindowOwnerPID as String] as? pid_t,
+            hosts.contains(pid),
+            let layer = w[kCGWindowLayer as String] as? Int,
+            (2...19).contains(layer),
+            (w[kCGWindowIsOnscreen as String] as? Bool) == true else { continue }
+      let winName = w[kCGWindowName as String] as? String
+      if winName == "Wallpaper" { continue }
+      return true
+    }
+    return false
   }
 
   /// 811 突发确认时调用：**枚举宿主进程全部窗口（含屏外）并全量 opt-in**——
@@ -435,8 +465,8 @@ final class WindowServerEvents {
       if let wid = pendingWid {
         // level 查询用主连接（CGS_CONNECTION）——回调 cid 是窗口所属进程连接
         let levelResult = MCWindowSignal.shared.mcLayerWindowLevel(cid: CGS_CONNECTION, wid: wid)
-        if levelResult == true {
-          // 第三通道：815 ordered-in + level 2–19 命中 → 直接发 MC 信号
+        if levelResult == true, isHostMCOverlayWindow(wid: wid) {
+          // 第三通道：815 ordered-in + 宿主校验 + level 2–19 命中 → 直接发 MC 信号
           //（覆盖窗升层晚于创建的形态；811 命中同样走这里）
           Logger.info("MC 覆盖窗命中（event=\(e.rawValue) wid=\(wid)）→ MC 信号", module: "MCDetect")
           onMCOverlayWindowSignal?()

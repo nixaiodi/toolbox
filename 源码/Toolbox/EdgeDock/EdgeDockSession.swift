@@ -51,6 +51,7 @@ class EdgeDockSession {
   let preDockFrame: NSRect?       // Window position before drag (for restore)
   let edge: String                // "left" or "right"
   var screenID: String            // NSScreen.localizedName (var: screen reconcile updates)
+  var displayID: CGDirectDisplayID
   let screenInfo: ScreenInfo
   let colorIndex: Int
 
@@ -80,6 +81,7 @@ class EdgeDockSession {
     preDockFrame: NSRect?,
     edge: String,
     screenID: String,
+    displayID: CGDirectDisplayID = 0,
     screenInfo: ScreenInfo,
     colorIndex: Int
   ) {
@@ -94,6 +96,7 @@ class EdgeDockSession {
     self.preDockFrame = preDockFrame
     self.edge = edge
     self.screenID = screenID
+    self.displayID = displayID
     self.screenInfo = screenInfo
     self.colorIndex = colorIndex
   }

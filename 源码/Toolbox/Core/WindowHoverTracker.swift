@@ -42,6 +42,8 @@ class WindowHoverTracker: NSObject, ObservableObject {
     NSWorkspace.shared.notificationCenter.removeObserver(self)
     pollingTimer?.invalidate()
     pollingTimer = nil
+    refreshTimer?.invalidate()
+    refreshTimer = nil
   }
   
   @objc private func systemWillSleep() {

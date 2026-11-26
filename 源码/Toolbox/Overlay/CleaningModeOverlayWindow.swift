@@ -58,6 +58,7 @@ class CleaningModeOverlayWindow: NSWindow {
   private var holdStartDate: Date?
   private var progressTimer: Timer?
   private var dismissWorkItem: DispatchWorkItem?
+  var onDismissed: (() -> Void)?
 
   // MARK: - Initialization
 
@@ -90,6 +91,8 @@ class CleaningModeOverlayWindow: NSWindow {
   /// 进入锁定态并常驻显示
   func showLocked() {
     cancelScheduledDismiss()
+    stopProgressTimer()
+    holdStartDate = nil
     model.phase = .locked
     model.secureWarning = IsSecureEventInputEnabled()
     model.holdActive = false
@@ -166,7 +169,9 @@ class CleaningModeOverlayWindow: NSWindow {
 
   private func scheduleDismiss(after seconds: TimeInterval) {
     let item = DispatchWorkItem { [weak self] in
-      self?.orderOut(nil)
+      guard let self else { return }
+      self.orderOut(nil)
+      self.onDismissed?()
     }
     dismissWorkItem = item
     DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)

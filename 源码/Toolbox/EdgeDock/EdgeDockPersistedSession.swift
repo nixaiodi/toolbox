@@ -36,18 +36,21 @@ struct EdgeDockPersistedSession: Codable {
   let preDockFrameY: CGFloat?
   let preDockFrameW: CGFloat?
   let preDockFrameH: CGFloat?
+  /// 显示器数值 ID（Optional 以兼容旧记录；解决同型号多外接屏同名冲突）
+  let displayID: UInt32?
 
   /// 显式成员构造器（替代合成版本）。
   /// 因为下面自定义了 `init(from:)`，合成成员构造器不再生成；而
   /// `Tests/EdgeDockPersistedSessionTests.swift` 与 `recoverPersistedSessions`
-  /// 都依赖它，故按原签名补回（尾部四个 preDockFrame* 保持默认 nil，
+  /// 都依赖它，故按原签名补回（尾部可选字段保持默认 nil，
   /// 与合成版本一致：三个参数的调用点无需改动）。
   init(pid: pid_t, windowID: CGWindowID, bundleID: String, appName: String,
        windowTitle: String, savedFrameX: CGFloat, savedFrameY: CGFloat,
        savedFrameW: CGFloat, savedFrameH: CGFloat, edge: String, screenID: String,
        colorIndex: Int,
        preDockFrameX: CGFloat? = nil, preDockFrameY: CGFloat? = nil,
-       preDockFrameW: CGFloat? = nil, preDockFrameH: CGFloat? = nil) {
+       preDockFrameW: CGFloat? = nil, preDockFrameH: CGFloat? = nil,
+       displayID: UInt32? = nil) {
     self.pid = pid
     self.windowID = windowID
     self.bundleID = bundleID
@@ -64,6 +67,7 @@ struct EdgeDockPersistedSession: Codable {
     self.preDockFrameY = preDockFrameY
     self.preDockFrameW = preDockFrameW
     self.preDockFrameH = preDockFrameH
+    self.displayID = displayID
   }
 
   /// 自定义解码（2026-09-20 BUG-10）：在被污染/损坏的 UserDefaults 数据上做
@@ -94,6 +98,7 @@ struct EdgeDockPersistedSession: Codable {
     preDockFrameY = try c.decodeIfPresent(CGFloat.self, forKey: .preDockFrameY)
     preDockFrameW = try c.decodeIfPresent(CGFloat.self, forKey: .preDockFrameW)
     preDockFrameH = try c.decodeIfPresent(CGFloat.self, forKey: .preDockFrameH)
+    displayID = try c.decodeIfPresent(UInt32.self, forKey: .displayID)
   }
 }
 

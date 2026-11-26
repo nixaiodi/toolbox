@@ -7,6 +7,8 @@ final class SessionCoordinator {
 
     /// 由 App 壳注入：发起权限引导，授权后回调继续
     var onPermissionRequest: ((@escaping @MainActor () -> Void) -> Void)?
+    /// 错误/引导提示回调（由宿主注入 ToastHUD；成功导出仍保持零提示）
+    var onFeedback: ((String) -> Void)?
 
     var pinController: PinController?
     private let captor = ScreenCaptor()
@@ -332,7 +334,7 @@ final class SessionCoordinator {
     /// 否则只提示不动作（全局热键随时可能触发，必须幂等安全）。
     func pinActiveSelection() {
         guard active, let view = resolveExportView(preferred: nil), view.exportSnapshot() != nil else {
-            HUD.show("先截图并选定区域，再按贴图快捷键", duration: 2.2)
+            onFeedback?("先截图并选定区域，再按贴图快捷键")
             return
         }
         exportActive(.pin, from: view)
@@ -409,10 +411,9 @@ final class SessionCoordinator {
                         Clipboard.write(png)
                         FSPerf.mark("export,ms=\(Int((CFAbsoluteTimeGetCurrent()-Self.perfExportStart)*1000))")
                     } else {
-                        // BUG-2g：导出失败必须给反馈，不能静默吞掉（用户点复制无任何响应）
-                        // HUD 现为零提示设计（空实现），至少日志留痕以便现场取证
+                        // BUG-2g：导出失败必须给反馈，不能静默吞掉
                         Logger.error("截图导出：PNG 编码失败（\(final.width)x\(final.height)），剪贴板仍是上一次的内容", module: "Screenshot")
-                        HUD.show("导出失败，请重试", duration: 2.0)
+                        self.onFeedback?("截图导出失败，请重试")
                     }
                     // 2026-09-18 用户裁定：导出成功后的描述性提示（已复制/含 N 个标注）不保留
                 case .pin:
@@ -431,6 +432,7 @@ final class SessionCoordinator {
         }
         teardown()   // 画面已捕获进 snap，先收会话再弹面板
 
+        let feedback = self.onFeedback
         Task.detached(priority: .userInitiated) {
             let mosaic = AnnotationRenderer.pixelated(snap.base)
             guard let final = AnnotationRenderer.composite(
@@ -439,26 +441,25 @@ final class SessionCoordinator {
                 selectionPointWidth: snap.selectionPointWidth,
                 mosaicImage: mosaic)
             else {
-                await MainActor.run { HUD.show("合成失败，请重试", duration: 2.0) }
+                await MainActor.run { feedback?("截图合成失败，请重试") }
                 return
             }
             let png = ScreenCaptor.pngData(final)
             let pixelW = final.width, pixelH = final.height
             await MainActor.run {
-                Self.presentSavePanel(png: png, pixelWidth: pixelW, pixelHeight: pixelH)
+                Self.presentSavePanel(png: png, pixelWidth: pixelW, pixelHeight: pixelH, onFeedback: feedback)
             }
         }
     }
 
     /// 存储面板：默认名沿用现有时间戳命名惯例；确认写盘并入库，取消无任何副作用（决策#10）
-    private static func presentSavePanel(png: Data?, pixelWidth: Int, pixelHeight: Int) {
-        guard let png else { HUD.show("合成失败，请重试", duration: 2.0); return }
+    private static func presentSavePanel(png: Data?, pixelWidth: Int, pixelHeight: Int, onFeedback: ((String) -> Void)?) {
+        guard let png else { onFeedback?("截图合成失败，请重试"); return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = defaultScreenshotName()
         guard panel.runModal() == .OK, let url = panel.url else {
-            HUD.show("已取消保存", duration: 1.5)
             return
         }
         do {
@@ -466,7 +467,7 @@ final class SessionCoordinator {
             // 2026-09-18 用户裁定：保存成功后的路径/信息提示不保留
         } catch {
             NSLog("❌ 下载保存失败: \(error)")
-            HUD.show("保存失败", duration: 2.5)
+            onFeedback?("保存失败，请检查目录权限")
         }
     }
 
