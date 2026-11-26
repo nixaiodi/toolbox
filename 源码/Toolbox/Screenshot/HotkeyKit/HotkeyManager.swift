@@ -31,7 +31,6 @@ public final class HotkeyManager {
     private var eventHandlerRef: EventHandlerRef?
     /// 供 C 回调读取的当前实例（Carbon 回调无法携带泛型上下文，用 unmanaged 指针回传）
     private var callbackContext: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
-    private let queue = DispatchQueue(label: "com.feathersnap.hotkeys")
 
     public var onAction: ((HotkeyAction) -> Void)?
 

@@ -37,7 +37,7 @@ public struct ScreenTarget: Sendable {
 /// 注意：CGDisplayCreateImage 自 macOS14 标记废弃但功能正常，此处为隔离的兼容层（铁律④允许项）。
 public struct ScreenCaptor: Sendable {
 
-    private let signposter = OSSignposter(subsystem: "com.feathersnap.capture", category: "freeze")
+    private let signposter = OSSignposter(subsystem: "com.toolbox.app.screenshot", category: "freeze")
     private let contentCache: ContentCache
 
     public init(contentCache: ContentCache = ContentCache()) {

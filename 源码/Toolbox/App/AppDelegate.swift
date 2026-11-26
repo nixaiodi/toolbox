@@ -377,11 +377,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     self.highlightManager = highlight
     self.actionExecutor = executor
 
-    // --- 三指上滑手势监听（2026-09-22 已停用）：MC 开检测改走
-    // WindowServerEvents 811 创建事件 + 单窗口级 level 信号（事件雷达实证闭环），
-    // 手势事件 60–136 次/秒的唤醒税由此消除——单指滑动零功耗。
-    // ThreeFingerSwipeDetector 类保留（回滚点 tag rollback-energy-trackpad）。
-
+    // --- MC 检测走 WindowServerEvents 811/815 创建与升层事件 + 单窗口级 level 信号 ---
     Logger.info("Core engine initialized successfully (v7.0)", module: "AppDelegate")
   }
 

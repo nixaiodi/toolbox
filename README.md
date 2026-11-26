@@ -1,6 +1,6 @@
 # 调度中心 Pro / 工具箱
 
-一个运行在 macOS 上的菜单栏窗口调度工具：窗口排列、边缘吸附（EdgeDock）、Mission Control 增强、截图、清理模式与外接屏息屏。
+一个运行在 macOS 上的菜单栏窗口调度工具：外接屏息屏、截图、边缘吸附（EdgeDock）、Mission Control 增强与清理模式。
 
 - **当前版本**：`2.1.2`（真源 = `源码/Toolbox/Info.plist` 的 `CFBundleShortVersionString`；`CFBundleVersion` 由构建脚本自动盖时间戳）
 - **环境**：Apple Silicon / macOS 14.2+ / Xcode Command Line Tools（无 Xcode 工程，`swiftc` 直接编译）

@@ -24,8 +24,8 @@
 5. EdgeDock 激活召回门禁（`EdgeDockActivationGate`：自激活回声不召回同应用其它吸附窗）
 6. EdgeDock 覆盖窗层级（`EdgeDockWindowLevels`：全部 >19，避开 MC 的 2–19 判据）
 7. 持久化 schema 兼容（旧记录必须可解码）
-8. 窗口策略（撤销区段判定 + 屏外救援落点）
-9. 排列条几何（绘制/命中共用几何）
+8. 窗口策略（屏外救援落点 `WindowVisibilityPolicy` + MC 关窗匹配 `WindowCloseMatchPolicy`）
+9. 外接屏 DDC 封包（`ExternalDisplayDDCPacket`）
 10. 截图 SelfTest（82 条用例）
 11. 截图 UI 探针
 12. 全量 `-O` 编译（**0 错误 0 警告**）
@@ -34,11 +34,11 @@
 
 ### 1.2 版本号（唯一真源 = `源码/Toolbox/Info.plist`）
 
-- `CFBundleShortVersionString` 主版本号本体 = **2.0.9**；源文件未经李工明确允许禁止修改。
+- `CFBundleShortVersionString` 主版本号本体 = **2.1.2**；源文件未经李工明确允许禁止修改。
 - `CFBundleVersion` = 打包时间戳 `mmddhhmm`，**由 `build.sh` 每次打包自动盖章**，不得手改；源文件里的是占位。
 - **版本标签规范（2026-09-16 李工裁定）**：`build.sh` 打包时按分支把标签盖进**产物内副本**的 `CFBundleShortVersionString`（源文件不回写）：
-  - **主线**（main 分支打包）：`版本号+日期+Z` → 例：`2.0.9.0916Z`（日期取打包日 `mmdd`）
-  - **支线**（`task/*` 等分支打包）：`版本号+日期+beta` → 例：`2.0.9.0916beta`
+  - **主线**（main 分支打包）：`版本号.日期Z` → 例：`2.1.2.1126Z`（日期取打包日 `mmdd`）
+  - **支线**（`task/*` 等分支打包）：`版本号.日期beta` → 例：`2.1.2.1126beta`
   - 支线合并回 main 后，下次打包自动升级为主线标签。
 - 文档里不再重复写死版本号（历史上因此产生过三处漂移）；需要时读**产物内** `Info.plist`。
 
@@ -89,7 +89,7 @@
 
 ## 4. 完成定义（DoD）
 
-1. `./build.sh` 全绿（含九道门禁，0 警告）。
+1. `./build.sh` 全绿（含十二道门禁，0 警告）。
 2. 任务卡验收标准逐条满足，**每条都有证据**（命令输出 / 日志 / 真机现象描述）。
 3. 涉及交互链路的任务：对照第 5 节常量表逐条回归。
 4. 无新增 `as!` / `try!` / `fatalError` / 权限键 / 私有 API 使用点 / 硬编码版本号文案。
@@ -111,11 +111,6 @@
 | 吸附 overlay 宽度 / 磨砂条宽度 / 贴边命中条宽度 | 40pt / 8pt / **1pt**（必须紧贴屏幕边缘，40pt×屏高的不可见区域不接收鼠标） | `EdgeDockView` / `EdgeDockStripGeometry`（EDGE-HIT-1） |
 | 自动隐藏延时 / peek 收回延时 | 2.0s / 0.18s（挂 `.common` modes） | `EdgeDockCoordinator` / `EdgeDockSession` |
 | 屏外救援观察窗 | 显示变化后 +0.3 / 1 / 2 / 4 / 7s | `EdgeDockCoordinator` |
-| Snap 条窗口尺寸 | 440×24pt | `WindowArrangementManager` |
-| 三条线条（默认/放大/让位） | 80×6pt / ×1.6=128 / ×0.75=60，间距 28 | `SnapLayoutGeometry` |
-| 排列触发热区 | 屏高 1/50 | `WindowArrangementManager` |
-| 悬停**放大动画** / 悬停**确认**时长 | 0.22s（ease-out，两侧滞后 15%） / 0.6s | `SnapLayoutsOverlayView` |
-| 分屏撤销窗口 | 同区段且 120s 内再 Snap | `ArrangementUndoPolicy` |
 | MC 激活稳定阈值 / WM 兜底轮询 | 0.35s / 1.0s（空间切换 burst 90ms） | `MissionControlDetector`（2026-09-18 能耗审查放缓，激活走 P-8 空间通知 burst，延迟不变） |
 | 权限轮询间隔 | 5.0s（授权后自停） | `AccessibilityService` |
 | ~~剪切板轮询 / 闲置放宽~~ | ~~0.5s / 闲置 10 分钟放宽至 2.0s~~（2026-10-19 模块整删） | — |

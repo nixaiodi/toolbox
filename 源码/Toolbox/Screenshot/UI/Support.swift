@@ -70,10 +70,6 @@ enum Clipboard {
 
 @MainActor
 enum HUD {
-
-    private static var window: NSPanel?
-    private static var task: Task<Void, Never>?
-
     /// 截图模块内一律不提示（2026-09-23 全程零提示）。
     /// - Parameter text: 忽略
     /// - Parameter duration: 忽略
@@ -81,32 +77,8 @@ enum HUD {
         // 零提示：不创建窗口、不写日志噪音
     }
 
-    /// 立即关闭可能残留的 HUD（导出/会话收尾时调用）。
-    static func dismiss() {
-        task?.cancel()
-        task = nil
-        window?.close()
-        window = nil
-    }
-}
-
-final class HUDView: NSView {
-    private let text: String
-    init(frame: NSRect, text: String) { self.text = text; super.init(frame: frame) }
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let box = bounds.insetBy(dx: 0, dy: 0)
-        NSColor.black.withAlphaComponent(0.78).setFill()
-        NSBezierPath(roundedRect: box, xRadius: 10, yRadius: 10).fill()
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 13, weight: .medium),
-            .foregroundColor: NSColor.white,
-        ]
-        let size = text.size(withAttributes: attrs)
-        text.draw(at: NSPoint(x: (bounds.width - size.width) / 2,
-                              y: (bounds.height - size.height) / 2), withAttributes: attrs)
-    }
+    /// 空实现保留接口兼容
+    static func dismiss() {}
 }
 
 // MARK: - 截图保存目录（F4-3：统一数据根目录 <root>/Screenshots）

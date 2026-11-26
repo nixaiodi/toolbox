@@ -227,18 +227,18 @@ cp "$SRC_DIR/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 
 # ============================================================
 # 版本号硬性规则（李工 2026-08-21 明确，构建脚本机械强制）：
-#   1. CFBundleShortVersionString（主版本号本体，当前 2.0.9）源文件任何人都
+#   1. CFBundleShortVersionString（主版本号本体，当前 2.1.2）源文件任何人都
 #      不得修改——本脚本不改写源 Info.plist。
 #   2. CFBundleVersion（括号中的时间戳）= 月日时分 (mmddhhmm)，
-#      每次打包由本脚本自动盖为当前时间，例如 08211634 = 8月21日16时34分。
+#      每次打包由本脚本自动盖为当前时间，例如 11261530 = 11月26日15时30分。
 #   3. 版本标签（李工 2026-09-16 裁定，见 PROJECT_CONVENTIONS.md §1.2）：
-#      主线（main 分支打包）= 版本号.月日Z，例 2.0.9.0916Z
-#      支线（task/* 等分支打包）= 版本号.月日beta，例 2.0.9.0916beta
+#      主线（main 分支打包）= 版本号.月日Z，例 2.1.2.1126Z
+#      支线（task/* 等分支打包）= 版本号.月日beta，例 2.1.2.1126beta
 #      盖到**产物内副本**的 CFBundleShortVersionString，源文件不回写。
 # ============================================================
 BUILD_STAMP="$(date +%m%d%H%M)"
 BUILD_MMDD="$(date +%m%d)"
-BASE_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_BUNDLE/Contents/Info.plist" 2>/dev/null || echo '2.0.9')"
+BASE_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_BUNDLE/Contents/Info.plist" 2>/dev/null || echo '2.1.2')"
 GIT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
 if [[ "$GIT_BRANCH" == "main" ]]; then
   VERSION_SUFFIX="Z"
