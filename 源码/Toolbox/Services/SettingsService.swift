@@ -103,6 +103,16 @@ class SettingsService: ObservableObject {
     // A-2：启动时对已有数据目录补一次 700（旧版创建的可能是 755）
     ToolboxStorage.ensureProtectedDirectory(ToolboxStorage.root)
     ToolboxStorage.ensureProtectedDirectory(ToolboxStorage.screenshotSaveDirectory)
-    // F-4：ScreenshotHistory 目录已随截图历史归档功能整删，不再创建
+    // 清理已下线功能（音量、滚轮翻转、窗口排列、清理模式误持久化、v1 吸附、上次截图区域）的僵尸键
+    for obsoleteKey in [
+      "enableAudioVolume",
+      "enableScrollWheelFlip",
+      "enableWindowArrangement",
+      "isCleanModeActive",
+      "com.toolbox.edgeDock.sessions",
+      "fs.lastRegion.v1",
+    ] {
+      UserDefaults.standard.removeObject(forKey: obsoleteKey)
+    }
   }
 }

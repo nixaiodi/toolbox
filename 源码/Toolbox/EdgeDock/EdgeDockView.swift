@@ -62,20 +62,17 @@ struct DockedWindowEntry {
 
 class EdgeDockOverlayWindow: NSWindow {
 
-  enum Mode { case hidden, bar, lineStrip }
+  enum Mode { case hidden, lineStrip }
 
   var currentMode: Mode = .hidden
   var associatedScreen: NSScreen?
   var associatedEdge: String = "left"
 
-  var onBarClicked: (() -> Void)?
   var onLineHover: ((DockedWindowEntry) -> Void)?
   var onLineUnhover: ((DockedWindowEntry) -> Void)?
   var onLineClicked: ((DockedWindowEntry) -> Void)?
 
   // Internal
-  private let barLayer = CALayer()
-  private let dockLineLayer = CALayer()
   private var stripView: NSView?
   private var lineViews: [EdgeDockLineView] = []
   private var hoveredLineIndex: Int?
@@ -86,91 +83,6 @@ class EdgeDockOverlayWindow: NSWindow {
 
   // EDGE-HIT-1：贴边 1pt 命中条（视觉层全程 ignoresMouseEvents，只有它接收鼠标）
   private var hitStrip: EdgeDockHitStripWindow?
-
-  // MARK: - Bar Mode Sizing (shrink overlay to bar dimensions)
-
-  private static let barHeight: CGFloat = 140
-
-  private func resizeForBarMode() {
-    guard let screen = associatedScreen else { return }
-    let w = EdgeDockOverlayWindow.overlayWidth
-    let barH = EdgeDockOverlayWindow.barHeight
-    let screenH = screen.frame.height
-    let barY = (screenH - barH) / 2
-    let screenX = (associatedEdge == "left") ? screen.frame.minX : (screen.frame.maxX - w)
-    setFrame(NSRect(x: screenX, y: screen.frame.minY + barY, width: w, height: barH), display: false)
-    WindowBackingScale.apply(self, for: screen)
-    display()
-  }
-
-  private func resizeForLineStripMode(_ screen: NSScreen) {
-    positionOnScreen(screen, edge: associatedEdge)
-  }
-
-  // MARK: - Bar Click Tap (CGEvent tap for bar mode only)
-
-  private var barClickTap: CFMachPort?
-  private var barClickTapSource: CFRunLoopSource?
-
-  private func startBarClickTap() {
-    stopBarClickTap()
-    let mask: CGEventMask = (1 << CGEventType.leftMouseDown.rawValue)
-    let tap = CGEvent.tapCreate(
-      tap: .cghidEventTap,
-      place: .headInsertEventTap,
-      options: .defaultTap,
-      eventsOfInterest: mask,
-      callback: { proxy, type, event, refcon -> Unmanaged<CGEvent>? in
-        guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
-        let ov = Unmanaged<EdgeDockOverlayWindow>.fromOpaque(refcon).takeUnretainedValue()
-        return ov.handleBarClickTap(proxy: proxy, type: type, event: event)
-      },
-      userInfo: Unmanaged.passUnretained(self).toOpaque()
-    )
-    guard let tap = tap else { return }
-    barClickTap = tap
-    let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-    barClickTapSource = source
-    CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
-    CGEvent.tapEnable(tap: tap, enable: true)
-  }
-
-  private func stopBarClickTap() {
-    if let tap = barClickTap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap) }
-    if let src = barClickTapSource { CFRunLoopSourceInvalidate(src) }
-    barClickTap = nil; barClickTapSource = nil
-  }
-
-  private func handleBarClickTap(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
-    // 系统在回调超时/用户输入时会禁用 tap，并**以这个事件类型回调**（不受
-    // eventsOfInterest 掩码影响）。必须在这里重新启用，否则条带点击会一直
-    // 失灵——bar 是吸附窗口的静止态，用户点不动就无法自救（P1-6）。
-    // 对齐 EventTapManager:195-205 的既有恢复模式。
-    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-      if let tap = barClickTap { CGEvent.tapEnable(tap: tap, enable: true) }
-      Logger.warning(
-        "EdgeDock bar click tap disabled by system (\(type.rawValue)) — re-enabled",
-        module: "EdgeDockUI"
-      )
-      return Unmanaged.passUnretained(event)
-    }
-    guard type == .leftMouseDown else { return Unmanaged.passUnretained(event) }
-    guard isOverlayVisible, currentMode == .bar else { return Unmanaged.passUnretained(event) }
-
-    let primaryH = NSScreen.screens.first?.frame.height ?? 1080
-    let loc = event.location
-    let appKitY = primaryH - loc.y
-    let barOrigin = convertPoint(toScreen: barLayer.frame.origin)
-    let barSize = barLayer.frame.size
-    let mouseOnBar = loc.x >= barOrigin.x && loc.x <= barOrigin.x + barSize.width
-      && appKitY >= barOrigin.y && appKitY <= barOrigin.y + barSize.height
-
-    if mouseOnBar {
-      DispatchQueue.main.async { [weak self] in self?.onBarClicked?() }
-      return nil
-    }
-    return Unmanaged.passUnretained(event)
-  }
 
   // MARK: - Init
 
@@ -195,12 +107,6 @@ class EdgeDockOverlayWindow: NSWindow {
     cv.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.001).cgColor
     self.contentView = cv
 
-    cv.layer?.addSublayer(dockLineLayer)
-    dockLineLayer.isHidden = true
-
-    cv.layer?.addSublayer(barLayer)
-    barLayer.isHidden = true
-
     orderOut(nil)
   }
 
@@ -212,95 +118,9 @@ class EdgeDockOverlayWindow: NSWindow {
     let x = (edge == "left") ? f.minX : (f.maxX - w)
     setFrame(NSRect(x: x, y: f.minY, width: w, height: f.height), display: false)
     // 先同步 layer 渲染倍率再重绘：跨屏移动后 AppKit 不更新 contentsScale，
-    // 在 1x 外接屏上会把 3px 线条与磨砂条画成"2 倍渲染再缩回"的发虚效果
+    // 在 1x 外接屏上会把 3px 线条画成"2 倍渲染再缩回"的发虚效果
     WindowBackingScale.apply(self, for: screen)
     display()
-  }
-
-  // MARK: - Dock Animation (colored lines → frosted bar)
-
-  func showDockAnimation(entries: [DockedWindowEntry], edge: String, screen: NSScreen) {
-    associatedEdge = edge
-    associatedScreen = screen
-    ignoresMouseEvents = true
-    resizeForBarMode()
-    startBarClickTap()
-
-    Logger.debug("showDockAnimation: edge=\(edge) entries=\(entries.count)", module: "EdgeDockUI")
-
-    // Phase 1: thin colored gradient line (3px, 0.35s)
-    currentMode = .bar // set early so click during animation doesn't break
-    barLayer.isHidden = false
-    dockLineLayer.isHidden = false
-
-    let h = frame.height
-    let barH: CGFloat = 80
-    let isLeft = (edge == "left")
-    let barY = (h - barH) / 2
-
-    let lineX: CGFloat = isLeft ? 0 : (frame.width - 3)
-    dockLineLayer.frame = CGRect(x: lineX, y: barY, width: 3, height: barH)
-    dockLineLayer.cornerRadius = 1.5
-    dockLineLayer.backgroundColor = NSColor.white.withAlphaComponent(0.5).cgColor
-    dockLineLayer.shadowColor = EdgeDockColors.nsColor(at: entries.first?.colorIndex ?? 0).withAlphaComponent(0.4).cgColor
-    dockLineLayer.shadowOffset = .zero; dockLineLayer.shadowRadius = 10; dockLineLayer.shadowOpacity = 1.0
-    dockLineLayer.opacity = 0
-
-    CATransaction.begin(); CATransaction.setAnimationDuration(0.3)
-    dockLineLayer.opacity = 1
-    CATransaction.commit()
-
-    orderFrontRegardless()
-
-    // Phase 2: morph to frosted bar (after 0.35s)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-      guard let self = self else { return }
-      CATransaction.begin()
-      CATransaction.setAnimationDuration(0.4)
-      CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
-      self.dockLineLayer.opacity = 0
-      self.setupBarLayer(edge: edge)
-      CATransaction.commit()
-
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-        self?.dockLineLayer.isHidden = true
-        Logger.debug("showDockAnimation: frosted bar ready", module: "EdgeDockUI")
-      }
-    }
-  }
-
-  private func setupBarLayer(edge: String) {
-    let h = frame.height
-    let barH: CGFloat = 140
-    let barY = (h - barH) / 2
-    let isLeft = (edge == "left")
-
-    barLayer.isHidden = false
-    barLayer.frame = CGRect(x: isLeft ? 0 : (frame.width - 8), y: barY, width: 8, height: barH)
-    barLayer.backgroundColor = NSColor(calibratedRed: 28/255, green: 28/255, blue: 32/255, alpha: 0.72).cgColor
-    barLayer.cornerRadius = 3
-    barLayer.borderWidth = 0.5
-    barLayer.borderColor = NSColor.white.withAlphaComponent(0.1).cgColor
-    barLayer.maskedCorners = isLeft
-      ? [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
-      : [.layerMinXMinYCorner, .layerMinXMaxYCorner]
-    barLayer.opacity = 1
-    currentMode = .bar
-  }
-
-  func showBar(edge: String) {
-    ignoresMouseEvents = true
-    resizeForBarMode()
-    startBarClickTap()
-    setupBarLayer(edge: edge)
-    stripView?.isHidden = true
-    orderFrontRegardless()
-  }
-
-  func hideBar() {
-    CATransaction.begin(); CATransaction.setAnimationDuration(0.25)
-    barLayer.opacity = 0
-    CATransaction.commit()
   }
 
   // MARK: - Line Strip
@@ -308,8 +128,7 @@ class EdgeDockOverlayWindow: NSWindow {
   func showLineStrip(entries: [DockedWindowEntry], edge: String, screen: NSScreen) {
     associatedEdge = edge
     associatedScreen = screen
-    resizeForLineStripMode(screen)
-    stopBarClickTap()
+    positionOnScreen(screen, edge: edge)
     // 视觉层全程不接收鼠标：hover/点击只走贴边 1pt 命中条（EDGE-HIT-1）
     ignoresMouseEvents = true
     orderFrontRegardless()
@@ -340,19 +159,6 @@ class EdgeDockOverlayWindow: NSWindow {
     Logger.debug("showLineStrip: built \(entries.count) lines, edge=\(edge)", module: "EdgeDockUI")
   }
 
-  func collapseToBar() {
-    guard currentMode == .lineStrip else { return }
-    hoveredLineIndex = nil
-    hideHitStrip()
-    if let sv = stripView {
-      NSAnimationContext.runAnimationGroup({ ctx in ctx.duration = 0.25; sv.animator().alphaValue = 0 },
-        completionHandler: { [weak self] in
-          sv.removeFromSuperview(); self?.stripView = nil; self?.lineViews.removeAll()
-          if let edge = self?.associatedEdge { self?.showBar(edge: edge) }
-        })
-    }
-  }
-
   /// 脉冲指定窗口对应的线条（MC 悬停吸附窗口时使用）
   func pulseLine(for windowID: CGWindowID) {
     for lineView in lineViews where lineView.entry.windowID == windowID {
@@ -370,11 +176,9 @@ class EdgeDockOverlayWindow: NSWindow {
   }
 
   func hideOverlay() {
-    stopBarClickTap()
     hoveredLineIndex = nil
     hideHitStrip()
     currentMode = .hidden
-    barLayer.isHidden = true; dockLineLayer.isHidden = true
     stripView?.removeFromSuperview(); stripView = nil; lineViews.removeAll()
     orderOut(nil)
   }
@@ -403,7 +207,6 @@ class EdgeDockOverlayWindow: NSWindow {
     container.addSubview(stripContainer)
     self.stripView = stripContainer
 
-    barLayer.isHidden = true
     NSAnimationContext.runAnimationGroup { ctx in
       ctx.duration = 0.25
       stripContainer.animator().alphaValue = 1

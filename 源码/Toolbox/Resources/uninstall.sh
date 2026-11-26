@@ -68,37 +68,29 @@ else
     echo "      - 应用不存在，跳过"
 fi
 
-# 3. 敏感历史数据（剪贴板/截图）——单独确认
-echo "[3/6] 历史数据（剪贴板库 / 截图历史，可能含敏感内容）..."
+# 3. 截图目录（可选保留）
+echo "[3/6] 用户数据（截图目录）..."
 HAS_HISTORY=0
-for sub in Clipboard Screenshots ScreenshotHistory; do
-    if [ -e "$DATA_ROOT/$sub" ]; then
-        HAS_HISTORY=1
-        break
-    fi
-done
+if [ -e "$DATA_ROOT/Screenshots" ]; then
+    HAS_HISTORY=1
+fi
+del_hist="n"
 if [ "$HAS_HISTORY" -eq 1 ]; then
     echo "      将删除："
-    for sub in Clipboard Screenshots ScreenshotHistory; do
-        [ -e "$DATA_ROOT/$sub" ] && echo "        - $DATA_ROOT/$sub"
-    done
-    read -p "      是否删除上述历史数据？(y/N) " del_hist
+    echo "        - $DATA_ROOT/Screenshots"
+    read -p "      是否删除上述数据目录？(y/N) " del_hist
     if [[ "$del_hist" == "y" || "$del_hist" == "Y" ]]; then
-        for sub in Clipboard Screenshots ScreenshotHistory; do
-            if [ -e "$DATA_ROOT/$sub" ]; then
-                rm -rf "$DATA_ROOT/$sub"
-                echo "      ✓ 已删除 $sub"
-            fi
-        done
+        rm -rf "$DATA_ROOT/Screenshots"
+        echo "      ✓ 已删除 Screenshots"
         # 数据根若已空则一并移除
         if [ -d "$DATA_ROOT" ] && [ -z "$(ls -A "$DATA_ROOT" 2>/dev/null)" ]; then
             rmdir "$DATA_ROOT" 2>/dev/null || true
         fi
     else
-        echo "      ✓ 已保留历史数据：$DATA_ROOT"
+        echo "      ✓ 已保留数据目录：$DATA_ROOT"
     fi
 else
-    echo "      - 未发现历史数据目录"
+    echo "      - 未发现数据目录"
 fi
 
 # 4. 配置 / 偏好 / 旧版残留

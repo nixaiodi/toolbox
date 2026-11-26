@@ -16,10 +16,10 @@ macOS 菜单栏工具「工具箱」。纯本地、事件驱动、极低能耗�
 | 模块 | 位置 | 说明 |
 |---|---|---|
 | EdgeDock 边缘吸附 | `源码/Toolbox/EdgeDock/` | 招牌功能：拖到屏幕边缘隐藏成线、悬停预览、点击取回、⌃⌥ 钉住、热插拔迁移 |
-| 窗口排列 | `源码/Toolbox/Core/` + `源码/Toolbox/Overlay/` | 拖窗口到屏幕顶部 → 左半屏/全屏/右半屏（120s 内同区段再 Snap 即撤销） |
 | Mission Control 增强 | `源码/Toolbox/Core/MissionControlDetector` 等 | 悬停缩略图关闭/最小化/最大化，⌘Q/⌘W |
 | 截图（原「轻截图」并入） | `源码/Toolbox/Screenshot/` | 区域/贴图 + 标注 + 剪贴板导出，最大子系统 |
 | 清理模式 | `源码/Toolbox/Core/CleaningModeController` | 锁键盘，长按 ⌘L 解锁 |
+| 外接屏息屏 | `源码/Toolbox/Core/ExternalDisplay*.swift` | DDC 硬件息屏 + 全黑遮罩兜底 |
 
 > **已删除模块（2026-10-19，用户裁定）：剪切板历史（原 ⌥V 全量记录）**。原因：常驻监听/轮询与
 > 「不为剪贴板付任何功耗」冲突，且私有 API 推送桥在 macOS 27 上会弄坏本进程剪贴板读取（漏记/停更）。
@@ -94,8 +94,7 @@ git push tokyo task/<任务号>
 | 归属 | 目录 / 文件 | 备注 |
 |---|---|---|
 | EdgeDock | `源码/Toolbox/EdgeDock/*` | `EdgeDockCoordinator.swift` 是共享热点 |
-| 窗口排列 | `源码/Toolbox/Core/WindowArrangement*.swift`、`源码/Toolbox/Overlay/{SnapLayoutGeometry,SnapLayoutsOverlayView,ArrangementOverlayWindow}.swift` | 几何改动必须同时跑排列条门禁 |
-| MC 增强 | `源码/Toolbox/Core/{MissionControlDetector,KeyboardInterceptor,WindowHoverTracker,HighlightOverlayManager,DockAXInspector}.swift`、`源码/Toolbox/Overlay/Highlight*` | |
+| MC 增强 | `源码/Toolbox/Core/{MissionControlDetector,KeyboardInterceptor,WindowHoverTracker,HighlightOverlayManager,DockAXInspector}.swift`、`源码/Toolbox/Core/MissionControlRedDot.swift` | |
 | 截图 | `源码/Toolbox/Screenshot/**` | 改几何/渲染必须保持 SelfTest + UIProbe 全绿 |
 | 清理模式 | `源码/Toolbox/Core/CleaningModeController.swift`、`源码/Toolbox/Overlay/CleaningMode*` | |
 | 外接屏息屏 | `源码/Toolbox/Core/ExternalDisplay*.swift`、`源码/Toolbox/UI/ExternalDisplaySettingsView.swift` | DDC 私有 API 收敛在 `ExternalDisplayDDC.swift`，改 macOS 大版本必须回归 |

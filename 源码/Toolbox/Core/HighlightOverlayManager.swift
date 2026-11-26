@@ -3,7 +3,6 @@
 // HighlightOverlayManager.swift
 // MC 红点 — 事件入口 + 会话锁；**显示全部委托 MissionControlRedDot**
 //
-// 产品目标（权威）：`文档/产品目标/MC红点与快捷键目标.md`
 // 认出就必须看见；框不盖鼠标则钉鼠标旁；点击退出本会话锁死。
 
 import AppKit
