@@ -66,6 +66,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   private var signalSource: DispatchSourceSignal?
 
   private func setupSignalHandlers() {
+    guard signalSource == nil else { return }
     // 用 DispatchSourceSignal 而非 signal() 处理函数：后者在信号上下文里调用
     // AppKit / Accessibility 既非异步信号安全，也会因 uninstall() 的
     // assertOnMainThread() 在非主线程直接 trap（表现为 SIGABRT 而非正常退出）。
@@ -111,6 +112,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     // 4.5 外接屏息屏：无需任何系统权限，先于核心引擎启动（权限未授予也能用）
     ExternalDisplaySleepController.shared.start()
+    // 尽早挂载 SIGTERM 恢复处理器，避免尚未授予辅助功能权限时息屏外接屏后被杀进程留下黑屏
+    setupSignalHandlers()
 
     // 4.6 截图模块（F3，原独立应用「轻截图」并入）：仅需屏幕录制权限（宿主已持有），
     //     随 enableScreenshot 开关启停；热键动作时点检查 isPaused（与其他模块一致）
@@ -279,7 +282,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     mcSessionWatcher.detector = detector
     self.mcSessionWatcher = mcSessionWatcher
     let mcHotkeys = MCKeyboardHotkeys()
-    mcHotkeys.onOpenMissionControl = { [weak detector] in
+    mcHotkeys.onOpenMissionControl = { [weak detector, weak settings] in
+      guard settings?.isPaused != true, settings?.isCleaningModeActive != true else { return }
       detector?.armBurstFromKey()
     }
     self.mcKeyboardHotkeys = mcHotkeys
@@ -336,12 +340,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
           self?.highlightManager?.hideHighlightNow()
           return
         }
-        // 目标真源：文档/产品目标/MC红点与快捷键目标.md — 悬停有窗才亮；无窗无点。
-        // 目标5 锁在 MissionControlRedDot 内部（lockRestOfSession）。
-        guard tracker.isMCActive else {
-          self?.highlightManager?.hideHighlightNow()
-          return
-        }
         if let window = hoverWindow {
           self?.highlightManager?.showHighlight(on: window.bounds)
           if window.isDocked {
@@ -356,6 +354,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     interceptor.register(with: tapManager)
 
     // --- 高亮覆盖层（MC 激活时注册到 tap manager）---
+    highlight.isPausedProvider = { [weak settings] in settings?.isPaused ?? false }
     highlight.register(with: tapManager)
 
     detector.startDetection()

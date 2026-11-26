@@ -29,11 +29,25 @@ class SettingsService: ObservableObject {
     }
   }
 
-  /// 是否开机自启（默认 false）
+  private var isSyncingAutoLaunch = false
+
+  /// 是否开机自启（以系统 SMAppService 状态为真源）
   @Published var autoLaunch: Bool {
     didSet {
+      guard !isSyncingAutoLaunch else { return }
       UserDefaults.standard.set(autoLaunch, forKey: AppSettings.autoLaunch)
-      AutoLaunchService.shared.setEnabled(autoLaunch)
+      let ok = AutoLaunchService.shared.setEnabled(autoLaunch)
+      if !ok {
+        let actual = AutoLaunchService.shared.isEnabled
+        DispatchQueue.main.async { [weak self] in
+          guard let self else { return }
+          self.isSyncingAutoLaunch = true
+          self.autoLaunch = actual
+          UserDefaults.standard.set(actual, forKey: AppSettings.autoLaunch)
+          self.isSyncingAutoLaunch = false
+        }
+        ToastHUD.show("开机自启设置失败，请在系统设置「登录项」中检查")
+      }
     }
   }
 
@@ -79,7 +93,9 @@ class SettingsService: ObservableObject {
   init() {
     self.enableCmdQ = UserDefaults.standard.object(forKey: AppSettings.enableCmdQ) as? Bool ?? true
     self.enableCmdW = UserDefaults.standard.object(forKey: AppSettings.enableCmdW) as? Bool ?? true
-    self.autoLaunch = UserDefaults.standard.object(forKey: AppSettings.autoLaunch) as? Bool ?? false
+    let actualAutoLaunch = AutoLaunchService.shared.isEnabled
+    self.autoLaunch = actualAutoLaunch
+    UserDefaults.standard.set(actualAutoLaunch, forKey: AppSettings.autoLaunch)
     self.isPaused = UserDefaults.standard.object(forKey: AppSettings.isPaused) as? Bool ?? false
     self.enableEdgeDock = UserDefaults.standard.object(forKey: AppSettings.enableEdgeDock) as? Bool ?? true
     self.toolboxStorageRoot = UserDefaults.standard.string(forKey: AppSettings.toolboxStorageRoot) ?? ""

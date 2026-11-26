@@ -249,20 +249,19 @@ class MissionControlDetector: NSObject, ObservableObject {
     Logger.info("WM AXExpose observer installed — event-driven MC detection armed", module: "MCDetect")
   }
 
-  /// MC-R2 看门狗判据：watched 宿主窗中是否已无任何 layer 2–19 覆盖窗
-  ///（单窗级查询，≤48 个，微秒级，复用 MCWindowSignal）。
+  /// MC-R2 看门狗判据：watched 宿主窗中是否已无任何在屏的宿主 layer 2–19 覆盖窗。
+  /// 必须核对宿主进程 + 在屏状态，防止非宿主悬浮窗（level 3–19）或已退屏窗口把
+  /// overlayGone 卡在 false，导致 isMCActive 长期卡死。
   /// 信号不可用 / watched 空 / 查询失败 → nil（不判，看门狗不计数）。
   private func mcOverlayWindowsGone() -> Bool? {
     guard MCWindowSignal.shared.isAvailable else { return nil }
     MCWindowSignal.shared.probe()
     let wids = WindowServerEvents.shared.watchedWidsSnapshot()
     guard !wids.isEmpty else { return nil }
-    for wid in wids {
-      if MCWindowSignal.shared.mcLayerWindowLevel(cid: CGS_CONNECTION, wid: wid) == true {
-        return false
-      }
+    if let hostOverlayAlive = WindowServerEvents.shared.activeHostMCOverlayExists(in: wids) {
+      return !hostOverlayAlive
     }
-    return true
+    return nil
   }
 
   /// MC-R2 看门狗计数：失活被抑制期间「覆盖窗全消失」的连续次数（事件驱动 tick）

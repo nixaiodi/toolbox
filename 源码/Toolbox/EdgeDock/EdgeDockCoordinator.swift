@@ -10,6 +10,7 @@
 // - "deepHidden" at 20000px used for initial dock before settling to visualHidden
 
 import AppKit
+import Combine
 import CoreGraphics
 
 // MARK: - Private APIs
@@ -49,6 +50,9 @@ class EdgeDockCoordinator {
 
   // MARK: - NSEvent Monitor
   private var eventMonitor: Any?
+  /// 仅在拖拽进行中临时挂载的 mouseUp 监听（空闲零开销）
+  private var dragUpMonitor: Any?
+  private var cancellables = Set<AnyCancellable>()
 
   // MARK: - Overlays (one per screen edge)
   private var leftOverlay: EdgeDockOverlayWindow?
@@ -158,6 +162,34 @@ class EdgeDockCoordinator {
       }
     }
 
+    // 监听「启用窗口吸附」和「暂停」开关变化，立即生效
+    settingsService.$enableEdgeDock
+      .dropFirst()
+      .removeDuplicates()
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] enabled in
+        guard let self else { return }
+        if !enabled {
+          self.resetDragState()
+          self.restoreAllWindows()
+        }
+        self.rebuildEventMonitor()
+      }
+      .store(in: &cancellables)
+
+    settingsService.$isPaused
+      .dropFirst()
+      .removeDuplicates()
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] paused in
+        guard let self else { return }
+        if paused {
+          self.resetDragState()
+        }
+        self.rebuildEventMonitor()
+      }
+      .store(in: &cancellables)
+
     Logger.info("EdgeDock coordinator installed (v2.1, recovered \(sessions.count) sessions)", module: "EdgeDock")
   }
 
@@ -188,11 +220,13 @@ class EdgeDockCoordinator {
       NSEvent.removeMonitor(monitor)
       eventMonitor = nil
     }
-    guard settingsService.enableEdgeDock, !settingsService.isPaused else { return }
+    guard settingsService.enableEdgeDock, !settingsService.isPaused else {
+      updateAppActivationObserver()
+      return
+    }
 
     // G2（2026-09-22 点击零功耗）：只听 leftMouseDragged——纯点击（Down+Up 无移动）
-    // 零唤醒。拖拽吸附仍工作：首个 dragged ≈ mouseDown 初始化；松手用 0.2s
-    // 静默推断（见 dragReleaseTimer）。Dock 图标点击召回由 NSWorkspace 激活通知覆盖。
+    // 零唤醒；开始拖拽窗口时才临时挂载 leftMouseUp 监听松手。
     var mask: NSEvent.EventTypeMask = [.leftMouseDragged]
     if needsFlagsChangedListening {
       mask.insert(.flagsChanged)
@@ -224,7 +258,7 @@ class EdgeDockCoordinator {
   /// 无吸附窗时 A→B 切应用零唤醒；有吸附窗时保留召回（Dock 图标/MC/⌘Tab 覆盖）。
   private var appActivationObserver: Any?
   private func updateAppActivationObserver() {
-    let shouldObserve = sessions.values.contains { $0.isSnapped }
+    let shouldObserve = settingsService.enableEdgeDock && !settingsService.isPaused && sessions.values.contains { $0.isSnapped }
     if shouldObserve {
       guard appActivationObserver == nil else { return }
       let obs = NSWorkspace.shared.notificationCenter.addObserver(
@@ -282,6 +316,7 @@ class EdgeDockCoordinator {
 
   func uninstall() {
     assertOnMainThread()
+    cancellables.removeAll()
     stopPolling()
     cancelPeekAnimation()
     dragIndicator.hide(animated: false)
@@ -306,6 +341,7 @@ class EdgeDockCoordinator {
     }
     dragReleaseTimer?.invalidate()
     dragReleaseTimer = nil
+    removeDragUpMonitor()
 
     // 移除 NSEvent Monitor
     if let monitor = eventMonitor {
@@ -602,9 +638,27 @@ class EdgeDockCoordinator {
     }
   }
 
-  /// 松手推断（G2）：0.2s 无 dragged = 视为释放 → 走原 handleMouseUp 逻辑。
-  /// 纯点击无 dragged → 本推断不会创建 → 零唤醒零工作。
+  /// 松手推断（G2）：优先由临时 leftMouseUp 监听器即时响应；此处仅作兜底，
+  /// 且仅当鼠标左键确已松开（pressedMouseButtons & 1 == 0）时才触发，避免拖到边缘停顿 >0.2s 被提前吸附。
   private var dragReleaseTimer: Timer?
+
+  private func installDragUpMonitor() {
+    guard dragUpMonitor == nil else { return }
+    dragUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] _ in
+      guard let self, self.isDragging else { return }
+      self.dragReleaseTimer?.invalidate()
+      self.dragReleaseTimer = nil
+      let cgLocation = CGWindowHelpers.flippedPointToCG(NSEvent.mouseLocation)
+      self.handleMouseUp(cgLocation: cgLocation)
+    }
+  }
+
+  private func removeDragUpMonitor() {
+    if let m = dragUpMonitor {
+      NSEvent.removeMonitor(m)
+      dragUpMonitor = nil
+    }
+  }
 
   private func scheduleDragReleaseInference() {
     dragReleaseTimer?.invalidate()
@@ -612,10 +666,10 @@ class EdgeDockCoordinator {
       guard let self else { return }
       self.dragReleaseTimer = nil
       guard self.isDragging else { return }
+      // 鼠标左键仍按住时绝不提前触发松手吸附（防止在边缘停顿 >0.2s 窗口被拽走）
+      guard (NSEvent.pressedMouseButtons & 1) == 0 else { return }
       let cgLocation = CGWindowHelpers.flippedPointToCG(NSEvent.mouseLocation)
-      if !self.handleDockApplicationClick(cgLocation: cgLocation) {
-        self.handleMouseUp(cgLocation: cgLocation)
-      }
+      self.handleMouseUp(cgLocation: cgLocation)
     }
     dragReleaseTimer = timer
     RunLoop.main.add(timer, forMode: .common)
@@ -733,6 +787,7 @@ class EdgeDockCoordinator {
       // 发生后按「窗口距屏幕边缘距离」进行（见 handleMouseDragged/handleMouseUp）。
       lockedDragSessionID = key
       isDragging = true
+      installDragUpMonitor()
       draggedWindow = identified
       hasWindowMoved = false
       if let cgBounds = getCGWindowBounds(windowID: identified.windowID) {
@@ -749,6 +804,7 @@ class EdgeDockCoordinator {
     guard !ignoredBundleIDs.contains(identified.bundleID) else { return }
 
     isDragging = true
+    installDragUpMonitor()
     draggedWindow = identified
     hasWindowMoved = false
     if let cgBounds = getCGWindowBounds(windowID: identified.windowID) {
@@ -775,7 +831,7 @@ class EdgeDockCoordinator {
       }
       guard hasWindowMoved else { return }
       let windowDist = edgeDistance(
-        forBounds: currentBounds, edge: session.edge, screenID: session.screenID
+        forBounds: currentBounds, edge: session.edge, screenID: session.screenID, displayID: session.displayID
       )
       if windowDist > Self.unlockDistance {
         Logger.info(
@@ -808,7 +864,7 @@ class EdgeDockCoordinator {
       if hasWindowMoved, let windowID = draggedWindow?.windowID,
          let currentBounds = getCGWindowBounds(windowID: windowID) {
         let windowDist = edgeDistance(
-          forBounds: currentBounds, edge: session.edge, screenID: session.screenID
+          forBounds: currentBounds, edge: session.edge, screenID: session.screenID, displayID: session.displayID
         )
         if windowDist > Self.unlockDistance {
           Logger.info(
@@ -869,6 +925,7 @@ class EdgeDockCoordinator {
     isFnPressed = fnDown
 
     if fnDown {
+      guard !settingsService.isPaused, settingsService.enableEdgeDock else { return }
       // fn 按下时若正停在未锁定线条上，立即 peek
       guard let entry = hoveredLineEntry(), !entry.isLocked else { return }
       let key = "\(entry.pid)_\(entry.windowID)"
@@ -988,8 +1045,6 @@ class EdgeDockCoordinator {
     let leftmostScreen = currentScreens.min { $0.frame.minX < $1.frame.minX }!
     let rightmostScreen = currentScreens.max { $0.frame.maxX < $1.frame.maxX }!
 
-    let currentScreenIDs = Set(currentScreens.map { $0.localizedName })
-
     var migratedCount = 0
     var updatedCount = 0
 
@@ -1010,13 +1065,13 @@ class EdgeDockCoordinator {
       // 取消该窗口的隐藏 settle（避免旧回调干扰新位置）
       cancelHideSettle(windowID: session.windowID)
 
-      // 判断目标屏幕
+      // 判断目标屏幕：优先按 displayID 匹配，兼容旧记录回退 localizedName
       let targetScreen: NSScreen
-      let screenStillExists = currentScreenIDs.contains(session.screenID)
+      let existingScreen = (session.displayID != 0 ? currentScreens.first { displayID(for: $0) == session.displayID } : nil)
+        ?? currentScreens.first { $0.localizedName == session.screenID }
 
-      if screenStillExists {
+      if let existingScreen {
         // 原屏幕仍存在：检查该边缘是否仍是最外侧
-        let existingScreen = currentScreens.first { $0.localizedName == session.screenID }!
         let isStillOutermost: Bool
         if session.edge == "left" {
           isStillOutermost = abs(existingScreen.frame.minX - globalMinX) < 5
@@ -1039,8 +1094,9 @@ class EdgeDockCoordinator {
         migratedCount += 1
       }
 
-      // 更新 session 的 screenID
+      // 更新 session 的 screenID / displayID
       session.screenID = targetScreen.localizedName
+      session.displayID = displayID(for: targetScreen)
 
       // Clamp savedFrame 的 Y 坐标到新屏幕的 visibleFrame
       let vf = targetScreen.visibleFrame
@@ -1101,6 +1157,13 @@ class EdgeDockCoordinator {
       resetDragState()
       return
     }
+    let mouseLoc = NSEvent.mouseLocation
+    let cgLoc = CGWindowHelpers.flippedPointToCG(mouseLoc)
+    // 若鼠标左键已松开（防止极少数情况漏掉 leftMouseUp 通知），立即收尾拖拽
+    if (NSEvent.pressedMouseButtons & 1) == 0 {
+      handleMouseUp(cgLocation: cgLoc)
+      return
+    }
 
     // Capture window position before significant drag (first poll after movement detected)
     if !preDockFrameCaptured, let identified = draggedWindow {
@@ -1113,9 +1176,6 @@ class EdgeDockCoordinator {
         Logger.debug("Pre-dock frame captured: \(identified.appName) \(frame)", module: "EdgeDock")
       }
     }
-
-    let mouseLoc = NSEvent.mouseLocation
-    let cgLoc = CGWindowHelpers.flippedPointToCG(mouseLoc)
 
     if let info = getScreenEdgeInfo(for: cgLoc, threshold: Self.approachDistance) {
       if currentEdgeInfo?.edge != info.edge || currentEdgeInfo?.screen != info.screen {
@@ -1185,6 +1245,7 @@ class EdgeDockCoordinator {
   private func resetDragState(hideIndicator: Bool = true) {
     dragReleaseTimer?.invalidate()
     dragReleaseTimer = nil
+    removeDragUpMonitor()
     isDragging = false; hasWindowMoved = false; draggedWindow = nil
     initialWindowPosition = nil; currentEdgeInfo = nil
     isDockReady = false; readyEdgeInfo = nil
@@ -1648,6 +1709,7 @@ class EdgeDockCoordinator {
       appName: identified.appName, windowTitle: identified.windowTitle,
       savedFrame: savedFrame, preDockFrame: preDockFrame,
       edge: edge, screenID: screen.localizedName,
+      displayID: displayID(for: screen),
       screenInfo: screenInfo, colorIndex: colorIndex
     )
     session.dockSequence = nextDockSequence()
@@ -1710,8 +1772,10 @@ class EdgeDockCoordinator {
   }
 
   /// 窗口 bounds（CG 坐标）到所在屏幕边缘的水平距离。
-  private func edgeDistance(forBounds bounds: CGRect, edge: String, screenID: String) -> CGFloat {
-    guard let screen = NSScreen.screens.first(where: { $0.localizedName == screenID }) else { return 0 }
+  private func edgeDistance(forBounds bounds: CGRect, edge: String, screenID: String, displayID targetDisplayID: CGDirectDisplayID = 0) -> CGFloat {
+    let screen = (targetDisplayID != 0 ? NSScreen.screens.first { displayID(for: $0) == targetDisplayID } : nil)
+      ?? NSScreen.screens.first { $0.localizedName == screenID }
+    guard let screen else { return 0 }
     return (edge == "left")
       ? (bounds.origin.x - screen.frame.minX)
       : (screen.frame.maxX - (bounds.origin.x + bounds.width))
@@ -1936,12 +2000,20 @@ class EdgeDockCoordinator {
 
   // MARK: - Peek
 
+  private func displayID(for screen: NSScreen) -> CGDirectDisplayID {
+    (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+  }
+
   /// 解析会话关联的屏幕。
   ///
   /// 返回可选值：`NSScreen.main` 是**可空**属性（唤醒瞬间 / 显示器重配置期间
   /// 可能为 nil），`NSScreen.screens` 也可能为空（全部显示器被拔掉）。
   /// 调用方必须降级处理，禁止再写 `?? NSScreen.main!`。
   private func screenForSession(_ session: EdgeDockSession) -> NSScreen? {
+    if session.displayID != 0,
+       let byID = NSScreen.screens.first(where: { displayID(for: $0) == session.displayID }) {
+      return byID
+    }
     return NSScreen.screens.first { $0.localizedName == session.screenID }
       ?? NSScreen.main
       ?? NSScreen.screens.first
@@ -2090,7 +2162,8 @@ class EdgeDockCoordinator {
     let newest = edgeSessions.max { $0.dockSequence < $1.dockSequence }!
     // 三级兜底全部可空：无可用屏幕时隐藏 overlay（后续 showLineStrip 依赖
     // associatedScreen，宁可什么都不显示，也不要强解包崩溃）。
-    guard let screen = NSScreen.screens.first(where: { $0.localizedName == newest.screenID })
+    guard let screen = (newest.displayID != 0 ? NSScreen.screens.first(where: { displayID(for: $0) == newest.displayID }) : nil)
+        ?? NSScreen.screens.first(where: { $0.localizedName == newest.screenID })
         ?? NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: newest.savedFrame.midX, y: newest.savedFrame.midY)) })
         ?? NSScreen.main
         ?? NSScreen.screens.first else {
@@ -2141,6 +2214,7 @@ class EdgeDockCoordinator {
   }
 
   private func handleLineHover(entry: DockedWindowEntry) {
+    guard !settingsService.isPaused, settingsService.enableEdgeDock else { return }
     currentHoveredEntry = entry
     let key = "\(entry.pid)_\(entry.windowID)"
 
@@ -2228,6 +2302,7 @@ class EdgeDockCoordinator {
   private var lastGrayClick: [String: Date] = [:]
 
   private func handleLineClicked(entry: DockedWindowEntry) {
+    guard !settingsService.isPaused, settingsService.enableEdgeDock else { return }
     let key = "\(entry.pid)_\(entry.windowID)"
 
     if entry.isLocked || sessions[key]?.isLocked == true {
@@ -2314,7 +2389,8 @@ class EdgeDockCoordinator {
                        preDockFrameX: s.preDockFrame?.origin.x,
                        preDockFrameY: s.preDockFrame?.origin.y,
                        preDockFrameW: s.preDockFrame?.width,
-                       preDockFrameH: s.preDockFrame?.height)
+                       preDockFrameH: s.preDockFrame?.height,
+                       displayID: s.displayID != 0 ? s.displayID : nil)
     }
     if let data = try? JSONEncoder().encode(entries) {
       UserDefaults.standard.set(data, forKey: persistenceKey)
@@ -2341,7 +2417,8 @@ class EdgeDockCoordinator {
       }
       // 屏幕解析失败（无显示器）时同样放弃该条目：既不能算位置，也不该把
       // 窗口留在隐藏态。放在 append 之前，保证失败条目随后被剪除。
-      guard let screen = NSScreen.screens.first(where: { $0.localizedName == entry.screenID })
+      guard let screen = ((entry.displayID ?? 0) != 0 ? NSScreen.screens.first(where: { displayID(for: $0) == entry.displayID }) : nil)
+              ?? NSScreen.screens.first(where: { $0.localizedName == entry.screenID })
               ?? NSScreen.main
               ?? NSScreen.screens.first else {
         Logger.warning("Recovery skipped (no screen): \(entry.appName)", module: "EdgeDock")
@@ -2360,6 +2437,7 @@ class EdgeDockCoordinator {
         bundleID: entry.bundleID, appName: entry.appName, windowTitle: entry.windowTitle,
         savedFrame: savedFrame, preDockFrame: entry.preDockFrame,
         edge: entry.edge, screenID: entry.screenID,
+        displayID: displayID(for: screen),
         screenInfo: screenInfo, colorIndex: entry.colorIndex
       )
       // 恢复顺序即"吸附顺序"（持久化数组顺序），后恢复的更晚

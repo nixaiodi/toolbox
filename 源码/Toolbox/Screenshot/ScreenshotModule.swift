@@ -50,6 +50,10 @@ final class ScreenshotModule {
         coordinator.onPermissionRequest = { [weak self] onGranted in
             self?.requestScreenPermissionThen(onGranted)
         }
+        coordinator.onFeedback = { message in
+            ToastHUD.show(message, duration: 2.2)
+        }
+        coordinator.pinController = pins
         // BUG-2e（2026-09-20）：用户在权限引导窗点 × 放弃时，必须结束这次
         // "已开始"的会话——否则 coordinator.isActive 永真，截图热键被
         // 「已有截图会话进行中」永久拒绝（Esc 也无效），只能重启 App 恢复。
@@ -58,7 +62,7 @@ final class ScreenshotModule {
             if coordinator.isActive { coordinator.teardown() }
             Logger.info("屏幕录制权限引导被用户关闭，已复位截图会话状态", module: "Screenshot")
         }
-        coordinator.pinController = pins
+        pins.coordinator = coordinator
         // F-4：截图历史归档功能已整删（无查看入口、后台默默写盘，用户裁定不再保留）
 
         hotkeys.onAction = { [weak self] action in
@@ -105,8 +109,8 @@ final class ScreenshotModule {
     // MARK: - 动作入口（菜单栏 / Popover 调用）
 
     func handle(_ action: HotkeyAction) {
-        // 与其他模块一致：全局「暂停功能」时热键不动作
-        guard settings?.isPaused != true else { return }
+        // 与其他模块一致：全局「暂停功能」或清理模式锁键盘时不触发截图
+        guard settings?.isPaused != true, settings?.isCleaningModeActive != true else { return }
         // 单行低频日志（同 [FSBAR] 先例）：验证签名过滤后路由正确性的现场证据
         Logger.info("截图动作触发: \(action.rawValue)", module: "Screenshot")
         switch action {
@@ -126,11 +130,11 @@ final class ScreenshotModule {
         do {
             let final = try hotkeys.register(action, combo: combo)
             HotkeyStore.save(final, for: action)
-            HUD.show("✓ \(action.displayName)已设为 \(final.displayFull)", duration: 2.2)
+            ToastHUD.show("✓ \(action.displayName)已设为 \(final.displayFull)", duration: 2.2)
             Logger.info("热键已更新: \(action.rawValue) → \(final.displayFull)", module: "Screenshot")
             return true
         } catch {
-            HUD.show("❌ 该组合已被占用，换一个试试", duration: 2.2)
+            ToastHUD.show("❌ 该组合已被占用，换一个试试", duration: 2.2)
             Logger.warning("热键设置失败: \(action.rawValue) \(combo.displayFull)", module: "Screenshot")
             return false
         }

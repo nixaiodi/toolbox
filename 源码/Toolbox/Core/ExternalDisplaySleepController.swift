@@ -93,11 +93,22 @@ final class ExternalDisplaySleepController: ObservableObject {
       name: NSApplication.didChangeScreenParametersNotification,
       object: nil
     )
+    probeHardwareAsync()
+    Logger.info("ExternalDisplaySleepController: 已启动（外接屏 \(displays.count) 块）", module: "ExternalDisplay")
+  }
+
+  private func probeHardwareAsync() {
+    guard !displays.isEmpty else {
+      hardwareAvailable = false
+      return
+    }
     DispatchQueue.global(qos: .utility).async { [weak self] in
       let available = ExternalDisplayDDC.shared.probe()
-      DispatchQueue.main.async { self?.hardwareAvailable = available }
+      DispatchQueue.main.async {
+        guard let self else { return }
+        self.hardwareAvailable = self.displays.isEmpty ? false : available
+      }
     }
-    Logger.info("ExternalDisplaySleepController: 已启动（外接屏 \(displays.count) 块）", module: "ExternalDisplay")
   }
 
   /// Popover 每次打开时刷新（显示器热插拔的兜底；正常由系统通知驱动）
@@ -216,7 +227,9 @@ final class ExternalDisplaySleepController: ObservableObject {
       guard let self, generation == self.operationGeneration else { return }
       self.isWorking = false
       if !sent {
-        self.lastMessage = "点亮指令发送失败，请按显示器电源键"
+        self.lastMessage = self.displays.isEmpty
+          ? "未检测到外接通道（显示器可能已断开），若未恢复请按显示器电源键"
+          : "点亮指令发送失败，请按显示器电源键"
         Logger.warning("ExternalDisplaySleepController: DDC 点亮失败", module: "ExternalDisplay")
       } else {
         Logger.info("ExternalDisplaySleepController: 已点亮外接屏", module: "ExternalDisplay")
@@ -247,8 +260,21 @@ final class ExternalDisplaySleepController: ObservableObject {
 
   @objc private func handleScreenChange() {
     refreshDisplays()
+    probeHardwareAsync()
     if isSleeping {
-      installOverlays()
+      if displays.isEmpty {
+        removeOverlays()
+        if !hardwareCommandSent {
+          // 纯遮黑模式下外接屏已断开，直接收口息屏状态
+          sleepingMode = nil
+          lastMessage = nil
+        } else {
+          // 硬件息屏下部分显示器会断链；保留点亮入口以便重发唤醒指令
+          lastMessage = "外接显示器已休眠或断开；如仍黑屏可点击「点亮外接屏」"
+        }
+      } else {
+        installOverlays()
+      }
     }
   }
 

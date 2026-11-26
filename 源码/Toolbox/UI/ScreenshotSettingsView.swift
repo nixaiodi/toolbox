@@ -35,7 +35,10 @@ struct ScreenshotSettingsView: View {
     .onAppear { refresh() }
     .onDisappear { stopRecording() }
     // 两参数闭包：macOS 14 起单参数 onChange(of:perform:) 已废弃（2026-09-09 P2-3）
-    .onChange(of: settingsService.enableScreenshot) { _, _ in refresh() }
+    // 异步到下一轮主循环，确保 ScreenshotModule 已完成 start() 并挂好 active 引用
+    .onChange(of: settingsService.enableScreenshot) { _, _ in
+      DispatchQueue.main.async { refresh() }
+    }
   }
 
   // MARK: - 功能开关卡片
@@ -123,7 +126,7 @@ struct ScreenshotSettingsView: View {
       VStack(spacing: 0) {
         dataRow(
           icon: "folder",
-          label: "截图保存目录",
+          label: "贴图保存目录",
           subtitle: SaveFolder.displayPath
         ) {
           ScreenshotModule.active?.openSaveFolder()
@@ -203,8 +206,10 @@ struct ScreenshotSettingsView: View {
       let target = recordingAction ?? .region
       if ScreenshotModule.active?.applyCombo(target, combo: combo) == true {
         refresh()
+        stopRecording()
+      } else {
+        recordHint = "该组合已被系统或其他应用占用，请换一个"
       }
-      stopRecording()
       return nil
     }
   }

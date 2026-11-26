@@ -41,10 +41,15 @@ class AccessibilityService: NSObject, ObservableObject {
   @discardableResult
   func checkAccessibilityPermission() -> Bool {
     let trusted = AXIsProcessTrusted()
-    DispatchQueue.main.async { [weak self] in
+    let apply = { [weak self] in
       guard let self else { return }
       self.isAccessibilityTrusted = trusted
       self.evaluateGrantState()
+    }
+    if Thread.isMainThread {
+      apply()
+    } else {
+      DispatchQueue.main.async(execute: apply)
     }
     return trusted
   }
@@ -59,10 +64,15 @@ class AccessibilityService: NSObject, ObservableObject {
     } else {
       granted = false
     }
-    DispatchQueue.main.async { [weak self] in
+    let apply = { [weak self] in
       guard let self else { return }
       self.isScreenRecordingGranted = granted
       self.evaluateGrantState()
+    }
+    if Thread.isMainThread {
+      apply()
+    } else {
+      DispatchQueue.main.async(execute: apply)
     }
     return granted
   }
