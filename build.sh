@@ -176,6 +176,16 @@ swiftc \
 "$MC_BADGE_TEST_BINARY"
 rm -f "$MC_BADGE_TEST_BINARY"
 
+# Run the MC exit-effect policy gate（MC-EXIT-FX）.
+# 保护 Metal Uniform 96 字节布局、元数据解析、画布几何与坐标换算契约。
+MC_EXIT_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-mcexit-tests"
+swiftc \
+  "$SRC_DIR/Core/MCExitEffects/MCExitEffectPolicy.swift" \
+  "$TEST_DIR/MCExitEffectPolicyTests.swift" \
+  -o "$MC_EXIT_TEST_BINARY"
+"$MC_EXIT_TEST_BINARY"
+rm -f "$MC_EXIT_TEST_BINARY"
+
 # ============================================================
 # 截图模块回归门禁（F3，原轻截图 SelfTest 并入）：
 # 82 个像素级/坐标语义用例（外接屏基准、渲染方向、橡皮擦时序、序号回收等
@@ -278,12 +288,24 @@ if [[ -f "$ICON_SRC" ]]; then
   cp "$ICON_SRC" "$APP_BUNDLE/Contents/Resources/"
 fi
 
+# Copy built-in MC Exit Metal effects
+EFFECTS_SRC="$SRC_DIR/Resources/Effects"
+if [[ -d "$EFFECTS_SRC" ]]; then
+  mkdir -p "$APP_BUNDLE/Contents/Resources/Effects"
+  cp "$EFFECTS_SRC"/*.metal "$APP_BUNDLE/Contents/Resources/Effects/"
+  if [[ -f "$EFFECTS_SRC/LICENSE-Exit-MIT.txt" ]]; then
+    cp "$EFFECTS_SRC/LICENSE-Exit-MIT.txt" "$APP_BUNDLE/Contents/Resources/Effects/"
+  fi
+fi
+
 # Compile
 echo "Compiling ${#SOURCES[@]} Swift files..."
 swiftc \
   -target "$TARGET" \
   -sdk "$(xcrun --show-sdk-path)" \
   -framework Cocoa \
+  -framework Metal \
+  -framework MetalKit \
   "${SWIFT_OPTS[@]}" \
   -o "$BINARY" \
   "${SOURCES[@]}"
