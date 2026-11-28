@@ -29,6 +29,7 @@ class HighlightOverlayManager: EventHandler {
   weak var actionExecutor: WindowActionExecutor?
   var onDockedWindowClicked: ((CGWindowID, pid_t) -> Void)?
   var isPausedProvider: (() -> Bool)?
+  var shortcutFlagsProvider: (() -> (cmdW: Bool, cmdQ: Bool))?
   private weak var eventTapManager: EventTapManager?
 
   // MARK: - Red Dot (display)
@@ -64,7 +65,7 @@ class HighlightOverlayManager: EventHandler {
   // MARK: - Display API（宿主 AppDelegate sink 调用）
 
   /// 目标3：认出窗就必须看见。bounds=命中框；内部会保证落在鼠标可见处。
-  func showHighlight(on bounds: CGRect) {
+  func showHighlight(on bounds: CGRect, hoverWindow: HoverWindow? = nil) {
     pendingHoverWork?.cancel() // 不取消 trailing 的 update，只清 hide
     if isPausedProvider?() == true {
       redDot.hide()
@@ -75,8 +76,20 @@ class HighlightOverlayManager: EventHandler {
       redDot.hide()
       return
     }
+    let resolved = hoverWindow ?? hoverTracker?.getThreadSafeHoverWindow()
+    let flags: (cmdW: Bool, cmdQ: Bool) = shortcutFlagsProvider?() ?? (cmdW: true, cmdQ: true)
+    let target = resolved.map {
+      MissionControlBadgePolicy.Target(
+        pid: $0.pid,
+        windowID: $0.windowID,
+        appName: $0.ownerName,
+        isDocked: $0.isDocked,
+        enableCmdW: flags.cmdW,
+        enableCmdQ: flags.cmdQ
+      )
+    }
     Logger.info("show red dot at \(bounds) mouse=\(NSEvent.mouseLocation)", module: "Badge")
-    redDot.show(cgFrame: bounds, appKitMouse: NSEvent.mouseLocation)
+    redDot.show(cgFrame: bounds, appKitMouse: NSEvent.mouseLocation, target: target)
   }
 
   func hideHighlight() {
@@ -149,6 +162,7 @@ class HighlightOverlayManager: EventHandler {
       return .passthrough
     }
     if type == .mouseMoved {
+      redDot.updateCloseHover(appKitMouse: NSEvent.mouseLocation)
       let now = CFAbsoluteTimeGetCurrent()
       let elapsed = now - lastHoverUpdateTime
       if elapsed >= hoverUpdateMinInterval {

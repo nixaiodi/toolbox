@@ -341,7 +341,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
           return
         }
         if let window = hoverWindow {
-          self?.highlightManager?.showHighlight(on: window.bounds)
+          self?.highlightManager?.showHighlight(on: window.bounds, hoverWindow: window)
           if window.isDocked {
             self?.edgeDockCoordinator?.pulseLine(for: window.windowID)
           }
@@ -355,6 +355,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     // --- 高亮覆盖层（MC 激活时注册到 tap manager）---
     highlight.isPausedProvider = { [weak settings] in settings?.isPaused ?? false }
+    highlight.shortcutFlagsProvider = { [weak settings] in
+      (settings?.enableCmdW ?? true, settings?.enableCmdQ ?? true)
+    }
     highlight.register(with: tapManager)
 
     detector.startDetection()

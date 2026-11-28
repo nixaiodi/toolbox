@@ -165,6 +165,17 @@ swiftc \
 "$MC_OVERLAY_TEST_BINARY"
 rm -f "$MC_OVERLAY_TEST_BINARY"
 
+# Run the MC hover badge policy gate（MC-HUD-1）。
+# 保护方案 D 停顿渐显胶囊：关闭热区仅限左侧圆钮（展开文字区绝不误关窗）、
+# 快捷键开关联动、缩略图锚定与右边界钳制。
+MC_BADGE_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-mcbadge-tests"
+swiftc \
+  "$SRC_DIR/Core/MissionControlBadgePolicy.swift" \
+  "$TEST_DIR/MissionControlBadgePolicyTests.swift" \
+  -o "$MC_BADGE_TEST_BINARY"
+"$MC_BADGE_TEST_BINARY"
+rm -f "$MC_BADGE_TEST_BINARY"
+
 # ============================================================
 # 截图模块回归门禁（F3，原轻截图 SelfTest 并入）：
 # 82 个像素级/坐标语义用例（外接屏基准、渲染方向、橡皮擦时序、序号回收等
