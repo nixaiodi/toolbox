@@ -154,6 +154,17 @@ swiftc \
 "$EXTERNAL_DISPLAY_TEST_BINARY"
 rm -f "$EXTERNAL_DISPLAY_TEST_BINARY"
 
+# Run the MC overlay window description gate（MC-FIX-1）。
+# CGWindowListCreateDescriptionFromArray 要求传裸 CGWindowID 的 CFArray，
+# 误传 [NSNumber] 会静默返回空数组导致 MC 检测与看门狗全面失效。
+MC_OVERLAY_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-mcoverlay-tests"
+swiftc \
+  "$SRC_DIR/Core/MCOverlayWindowPolicy.swift" \
+  "$TEST_DIR/MCOverlayWindowPolicyTests.swift" \
+  -o "$MC_OVERLAY_TEST_BINARY"
+"$MC_OVERLAY_TEST_BINARY"
+rm -f "$MC_OVERLAY_TEST_BINARY"
+
 # ============================================================
 # 截图模块回归门禁（F3，原轻截图 SelfTest 并入）：
 # 82 个像素级/坐标语义用例（外接屏基准、渲染方向、橡皮擦时序、序号回收等
