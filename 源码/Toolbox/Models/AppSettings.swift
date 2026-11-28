@@ -30,6 +30,15 @@ enum AppSettings {
   /// 截图功能开关（默认 true；关闭即注销全部截图热键并结束会话）
   static let enableScreenshot = "enableScreenshot"
 
+  // MARK: - 调度中心关窗特效（实验）
+
+  /// 调度中心关窗/退出 Metal 特效开关（默认 true）
+  static let enableMCCloseEffect = "enableMCCloseEffect"
+  /// 调度中心关窗特效样式 ID（"random" 表示随机轮播，或内置特效文件名）
+  static let mcCloseEffectID = "mcCloseEffectID"
+  /// 调度中心关窗特效播放倍速（默认 1.4）
+  static let mcCloseEffectSpeed = "mcCloseEffectSpeed"
+
   // MARK: - 引导与反馈（阶段 B）
 
   /// EdgeDock 首次吸附教学卡是否已展示（B-2）

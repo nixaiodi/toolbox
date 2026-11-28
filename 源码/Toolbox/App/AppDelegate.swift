@@ -291,6 +291,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     detector.onMissionControlActivated = { [weak tracker, weak self, weak mcSessionWatcher, weak tapManager] in
       tracker?.isMCActive = true
       tracker?.startTracking()
+      MCExitEffectCoordinator.shared.prepareIfNeeded()
       self?.highlightManager?.beginSession()   // P-7：会话期注册 tap，mouseMoved 即时显点
       self?.edgeDockCoordinator?.setMCActive(true)
       self?.keyboardInterceptor?.activate()
@@ -368,9 +369,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     //（G2 点击零功耗：无吸附窗时不订阅 didActivateApplication——A→B 切应用零唤醒）。
     // Dock 图标点击 / MC / ⌘Tab 三条路径仍由该通知覆盖（有吸附窗时才工作）。
 
-    // 连接交通灯点击 → 窗口操作
+    // 连接交通灯点击 → 窗口操作 + 调度中心关窗 Metal 特效
+    let exitCoordinator = MCExitEffectCoordinator.shared
+    exitCoordinator.settingsService = settings
     highlight.hoverTracker = tracker
     highlight.actionExecutor = executor
+    highlight.effectCoordinator = exitCoordinator
+    interceptor.effectCoordinator = exitCoordinator
+    interceptor.onWillPerformWindowAction = { [weak highlight] in
+      highlight?.hideHighlightNow()
+    }
 
     self.missionControlDetector = detector
     // F3/⌃↑：Carbon 门铃（未命中不进进程）；会话期 Esc/左键由 mcSessionWatcher 按需挂载
@@ -400,6 +408,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     keyboardInterceptor?.uninstall()
     edgeDockCoordinator?.uninstall()
     highlightManager?.endSession()   // P-7：会话期 tap 一并注销（eventTapManager.uninstall 也会整体拆，双保险）
+    MCExitEffectCoordinator.shared.stopAll()
     missionControlDetector?.stopDetection()
     windowHoverTracker?.stopTracking()
     eventTapManager?.uninstall()

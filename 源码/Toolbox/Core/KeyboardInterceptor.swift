@@ -38,6 +38,8 @@ class KeyboardInterceptor: EventHandler {
   private let settingsService: SettingsService
   private let actionExecutor: WindowActionExecutor
   private weak var eventTapManager: EventTapManager?
+  weak var effectCoordinator: MCExitEffectCoordinator?
+  var onWillPerformWindowAction: (() -> Void)?
 
   /// Q 键的 keyCode
   private let keyCodeQ: Int64 = 12
@@ -153,22 +155,44 @@ class KeyboardInterceptor: EventHandler {
     // Cmd+Q 处理
     if isQ && settingsService.enableCmdQ {
       Logger.info("Cmd+Q intercepted — quitting application PID: \(hoverWindow.pid), name: \(hoverWindow.ownerName)", module: "KeyIntercept")
-      actionExecutor.quitApplication(pid: hoverWindow.pid)
-      windowHoverTracker.refreshAfterWindowAction()   // 关闭后校验：缓存失效+立即重查悬停
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.onWillPerformWindowAction?()
+        let performQuit = {
+          self.actionExecutor.quitApplication(pid: hoverWindow.pid)
+          self.windowHoverTracker.refreshAfterWindowAction()
+        }
+        if let effectCoordinator = self.effectCoordinator {
+          effectCoordinator.playCloseEffectThenExecute(hover: hoverWindow, isQuit: true, execute: performQuit)
+        } else {
+          performQuit()
+        }
+      }
       return .consume
     }
 
     // Cmd+W 处理
     if isW && settingsService.enableCmdW {
       Logger.info("Cmd+W intercepted — closing window for PID: \(hoverWindow.pid), name: \(hoverWindow.ownerName), bounds: \(hoverWindow.bounds)", module: "KeyIntercept")
-      actionExecutor.closeWindow(
-        pid: hoverWindow.pid,
-        windowID: hoverWindow.windowID,
-        windowName: hoverWindow.windowName,
-        bounds: hoverWindow.bounds,
-        axElement: hoverWindow.axElement
-      )
-      windowHoverTracker.refreshAfterWindowAction()   // 关闭后校验：缓存失效+立即重查悬停
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.onWillPerformWindowAction?()
+        let performClose = {
+          self.actionExecutor.closeWindow(
+            pid: hoverWindow.pid,
+            windowID: hoverWindow.windowID,
+            windowName: hoverWindow.windowName,
+            bounds: hoverWindow.bounds,
+            axElement: hoverWindow.axElement
+          )
+          self.windowHoverTracker.refreshAfterWindowAction()
+        }
+        if let effectCoordinator = self.effectCoordinator {
+          effectCoordinator.playCloseEffectThenExecute(hover: hoverWindow, isQuit: false, execute: performClose)
+        } else {
+          performClose()
+        }
+      }
       return .consume
     }
 

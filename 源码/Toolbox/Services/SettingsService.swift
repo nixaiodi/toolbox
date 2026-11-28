@@ -88,6 +88,29 @@ class SettingsService: ObservableObject {
     }
   }
 
+  // MARK: - 调度中心关窗特效（实验）
+
+  /// 是否在调度中心关闭/退出窗口时播放 Metal 特效（默认 true）
+  @Published var enableMCCloseEffect: Bool {
+    didSet {
+      UserDefaults.standard.set(enableMCCloseEffect, forKey: AppSettings.enableMCCloseEffect)
+    }
+  }
+
+  /// 调度中心关窗特效样式（默认 "random"）
+  @Published var mcCloseEffectID: String {
+    didSet {
+      UserDefaults.standard.set(mcCloseEffectID, forKey: AppSettings.mcCloseEffectID)
+    }
+  }
+
+  /// 调度中心关窗特效速度倍率（默认 1.4）
+  @Published var mcCloseEffectSpeed: Double {
+    didSet {
+      UserDefaults.standard.set(mcCloseEffectSpeed, forKey: AppSettings.mcCloseEffectSpeed)
+    }
+  }
+
   // MARK: - Initialization
 
   init() {
@@ -100,6 +123,10 @@ class SettingsService: ObservableObject {
     self.enableEdgeDock = UserDefaults.standard.object(forKey: AppSettings.enableEdgeDock) as? Bool ?? true
     self.toolboxStorageRoot = UserDefaults.standard.string(forKey: AppSettings.toolboxStorageRoot) ?? ""
     self.enableScreenshot = UserDefaults.standard.object(forKey: AppSettings.enableScreenshot) as? Bool ?? true
+    self.enableMCCloseEffect = UserDefaults.standard.object(forKey: AppSettings.enableMCCloseEffect) as? Bool ?? true
+    self.mcCloseEffectID = UserDefaults.standard.string(forKey: AppSettings.mcCloseEffectID) ?? MCExitEffectPolicy.randomEffectID
+    let savedSpeed = UserDefaults.standard.object(forKey: AppSettings.mcCloseEffectSpeed) as? Double
+    self.mcCloseEffectSpeed = savedSpeed ?? MCExitEffectPolicy.defaultSpeed
     // A-2：启动时对已有数据目录补一次 700（旧版创建的可能是 755）
     ToolboxStorage.ensureProtectedDirectory(ToolboxStorage.root)
     ToolboxStorage.ensureProtectedDirectory(ToolboxStorage.screenshotSaveDirectory)

@@ -27,6 +27,7 @@ class HighlightOverlayManager: EventHandler {
 
   weak var hoverTracker: WindowHoverTracker?
   weak var actionExecutor: WindowActionExecutor?
+  weak var effectCoordinator: MCExitEffectCoordinator?
   var onDockedWindowClicked: ((CGWindowID, pid_t) -> Void)?
   var isPausedProvider: (() -> Bool)?
   var shortcutFlagsProvider: (() -> (cmdW: Bool, cmdQ: Bool))?
@@ -106,7 +107,7 @@ class HighlightOverlayManager: EventHandler {
   // MARK: - Close
 
   /// 点关窗钮：只关窗，**不**锁会话（仍可继续亮红点）
-  private func handleCloseClick() {
+  private func handleCloseClick(clickCGPoint: CGPoint) {
     guard let hover = hoverTracker?.getThreadSafeHoverWindow() else {
       Logger.info("CloseClick: hover 为空 → 无法关窗（诊断）", module: "Badge")
       return
@@ -125,11 +126,24 @@ class HighlightOverlayManager: EventHandler {
       return
     }
     Logger.info("CloseClick: '\(hover.windowName ?? "?")' pid=\(hover.pid) wid=\(hover.windowID)", module: "Badge")
-    executor.closeWindow(
-      pid: hover.pid, windowID: hover.windowID,
-      windowName: hover.windowName, bounds: hover.bounds,
-      axElement: hover.axElement
-    )
+    let performClose = { [weak self] in
+      executor.closeWindow(
+        pid: hover.pid, windowID: hover.windowID,
+        windowName: hover.windowName, bounds: hover.bounds,
+        axElement: hover.axElement
+      )
+      self?.hoverTracker?.refreshAfterWindowAction()
+    }
+    if let effectCoordinator {
+      effectCoordinator.playCloseEffectThenExecute(
+        hover: hover,
+        isQuit: false,
+        clickCGPoint: clickCGPoint,
+        execute: performClose
+      )
+    } else {
+      performClose()
+    }
   }
 
   // MARK: - MC Dismiss
@@ -195,7 +209,8 @@ class HighlightOverlayManager: EventHandler {
     guard type == .leftMouseDown else { return .passthrough }
 
     if redDot.hitCloseDot(cgEventLocation: event.location) {
-      DispatchQueue.main.async { [weak self] in self?.handleCloseClick() }
+      let clickLoc = event.location
+      DispatchQueue.main.async { [weak self] in self?.handleCloseClick(clickCGPoint: clickLoc) }
       return .consume
     }
 

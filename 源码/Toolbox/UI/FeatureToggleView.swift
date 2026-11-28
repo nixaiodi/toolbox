@@ -42,6 +42,91 @@ struct FeatureToggleView: View {
           )
         }
       }
+
+      glassCard {
+        VStack(spacing: 0) {
+          HStack {
+            Text("关窗动效（实验）")
+              .font(.system(size: 10, weight: .semibold))
+              .foregroundColor(.white)
+            Spacer()
+            Button("预览效果") {
+              MCExitEffectCoordinator.shared.previewEffect()
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1))
+          }
+          .padding(.horizontal, 16)
+          .padding(.top, 12)
+          .padding(.bottom, 8)
+
+          HStack {
+            Text("关窗/退出特效")
+              .font(.system(size: 13))
+              .foregroundColor(.white)
+            Spacer()
+            GlassToggle(isOn: $settingsService.enableMCCloseEffect)
+          }
+          .padding(.horizontal, 16)
+          .padding(.vertical, 10)
+
+          if settingsService.enableMCCloseEffect {
+            Divider()
+              .background(Color.white.opacity(0.08))
+              .padding(.horizontal, 16)
+
+            HStack {
+              Text("特效样式")
+                .font(.system(size: 12))
+                .foregroundColor(.white.opacity(0.85))
+              Spacer()
+              Picker("", selection: $settingsService.mcCloseEffectID) {
+                Text("随机轮播").tag(MCExitEffectPolicy.randomEffectID)
+                ForEach(MCExitEffectLibrary.builtInCatalog, id: \.id) { item in
+                  Text(item.zhName).tag(item.id)
+                }
+              }
+              .labelsHidden()
+              .pickerStyle(.menu)
+              .frame(maxWidth: 130)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+
+            Divider()
+              .background(Color.white.opacity(0.08))
+              .padding(.horizontal, 16)
+
+            HStack(spacing: 6) {
+              Text("动效速度")
+                .font(.system(size: 12))
+                .foregroundColor(.white.opacity(0.85))
+              Spacer()
+              ForEach(MCExitEffectPolicy.speedPresets, id: \.value) { preset in
+                let selected = abs(settingsService.mcCloseEffectSpeed - preset.value) < 0.05
+                Button(preset.label) {
+                  settingsService.mcCloseEffectSpeed = preset.value
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundColor(selected ? .white : .white.opacity(0.55))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(
+                  RoundedRectangle(cornerRadius: 6)
+                    .fill(selected ? Color.white.opacity(0.18) : Color.white.opacity(0.06))
+                )
+              }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+          }
+        }
+      }
+    }
+    .onAppear {
+      MCExitEffectCoordinator.shared.prepareIfNeeded()
     }
   }
 
