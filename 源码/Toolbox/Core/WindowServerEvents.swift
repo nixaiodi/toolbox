@@ -263,21 +263,10 @@ final class WindowServerEvents {
     guard !wids.isEmpty else { return false }
     let hosts = hostPids
     guard !hosts.isEmpty else { return nil }
-    let idArray = wids.map { NSNumber(value: $0) } as CFArray
-    guard let list = CGWindowListCreateDescriptionFromArray(idArray) as? [[String: Any]] else {
+    guard let list = MCOverlayWindowPolicy.windowDescriptions(for: wids) else {
       return nil
     }
-    for w in list {
-      guard let pid = w[kCGWindowOwnerPID as String] as? pid_t,
-            hosts.contains(pid),
-            let layer = w[kCGWindowLayer as String] as? Int,
-            (2...19).contains(layer),
-            (w[kCGWindowIsOnscreen as String] as? Bool) == true else { continue }
-      let winName = w[kCGWindowName as String] as? String
-      if winName == "Wallpaper" { continue }
-      return true
-    }
-    return false
+    return MCOverlayWindowPolicy.containsActiveHostMCOverlay(in: list, hostPids: hosts)
   }
 
   /// 811 突发确认时调用：**枚举宿主进程全部窗口（含屏外）并全量 opt-in**——
