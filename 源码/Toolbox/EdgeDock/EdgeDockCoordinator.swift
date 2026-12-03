@@ -277,6 +277,12 @@ class EdgeDockCoordinator {
         self.selfActivation = EdgeDockActivationGate.remainingSelfActivation(
           after: bid, now: now, selfActivation: pending
         )
+        // EDGE-DEAD-1：先消费 selfActivation，再趁激活事件顺手批量清理已关闭的僵尸会话
+        self.pruneDeadSessions(reason: "app-activated")
+        if self.sessions.isEmpty {
+          self.selfActivation = nil
+          return
+        }
         guard EdgeDockActivationGate.shouldRecall(
           onActivationOf: bid,
           now: now,
@@ -358,7 +364,8 @@ class EdgeDockCoordinator {
     // BUG-12：任一窗口恢复失败（无屏幕 / AX 写入被拒）时**不删**持久化记录
     // 并记 warning，下次启动 recoverPersistedSessions 还能继续恢复这些窗口。
     var restoreFailed = 0
-    if NSScreen.screens.isEmpty { restoreFailed += 1 }
+    pruneDeadSessions(refreshOverlay: false, reason: "uninstall")
+    if NSScreen.screens.isEmpty, !sessions.isEmpty { restoreFailed += 1 }
     for session in sessions.values where session.isSnapped {
       if !restoreWindowToVisible(session: session, animated: false, synchronous: true) {
         restoreFailed += 1
@@ -415,12 +422,20 @@ class EdgeDockCoordinator {
                  edge: session.edge, windowWidth: session.savedFrame.width,
                  axY: axPos.y, screen: screen, bundleID: session.bundleID, pid: session.pid)
     }
+    // 唤醒瞬间显示器与 WindowServer 仍在过渡，不在 didWake 同步直接删会话；
+    // 延迟 1s 复查一次死窗口（同时 hideWindow 的 settle 链也会自然收尾）。
+    if !sessions.isEmpty {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+        self?.pruneDeadSessions(reason: "wake+1s")
+      }
+    }
     Logger.info("EdgeDock resumed (\(sessions.count) docked windows re-hidden)", module: "EdgeDock")
   }
 
   /// 恢复所有已吸附的窗口到可见状态（用于崩溃恢复或用户手动恢复）
   func restoreAllWindows() {
     assertOnMainThread()
+    pruneDeadSessions(refreshOverlay: true, reason: "restore-all")
     let snappedSessions = sessions.values.filter { $0.isSnapped }
     guard !snappedSessions.isEmpty else { return }
 
@@ -539,6 +554,11 @@ class EdgeDockCoordinator {
   func peekAndLockWindow(windowID: CGWindowID, pid: pid_t) {
     assertOnMainThread()
     let key = "\(pid)_\(windowID)"
+    guard !removeIfWindowDead(key: key, reason: "peek-and-lock") else { return }
+    performPeekAndLockWindow(key: key)
+  }
+
+  private func performPeekAndLockWindow(key: String) {
     guard let session = sessions[key], session.isSnapped else { return }
 
     // 先进入锁定状态，再复用 Peek 的贴边滑出动画。
@@ -549,7 +569,7 @@ class EdgeDockCoordinator {
     if !lockOrder.contains(key) { lockOrder.append(key) }
     fnPeekedSessionIDs.remove(key)
 
-    peekWindow(key: key)
+    performPeekWindow(key: key)
     session.isPeeking = true
     peekedSessionIDs.insert(key)
     updateOverlayForEdge(session.edge, animated: false)
@@ -574,7 +594,7 @@ class EdgeDockCoordinator {
       module: "EdgeDock"
     )
     for session in candidates {
-      peekAndLockWindow(windowID: session.windowID, pid: session.pid)
+      performPeekAndLockWindow(key: session.id)
     }
   }
 
@@ -827,11 +847,14 @@ class EdgeDockCoordinator {
 
     if fnDown {
       guard !settingsService.isPaused, settingsService.enableEdgeDock else { return }
+      if !sessions.isEmpty {
+        pruneDeadSessions(reason: "fn-down")
+      }
       // fn 按下时若正停在未锁定线条上，立即 peek
       guard let entry = hoveredLineEntry(), !entry.isLocked else { return }
       let key = "\(entry.pid)_\(entry.windowID)"
       guard sessions[key]?.isLocked != true else { return }
-      peekWindow(key: key)
+      performPeekWindow(key: key)
       fnPeekedSessionIDs.insert(key)
       Logger.info("fn-down peek (hover already on line) \(entry.appName) key=\(key)", module: "EdgeDock")
     } else if !fnPeekedSessionIDs.isEmpty {
@@ -897,18 +920,126 @@ class EdgeDockCoordinator {
     Logger.info("Session unlocked: \(session.appName)", module: "EdgeDock")
   }
   
+  // MARK: - Session Liveness (EDGE-DEAD-1)
+
+  /// 单个窗口是否仍在 WindowServer 中存活（跨 Space / 隐身 / 最小化均判活；仅确认已销毁时判死）。
+  private func isSessionWindowAlive(_ session: EdgeDockSession) -> Bool {
+    let terminated = NSRunningApplication(processIdentifier: session.pid)?.isTerminated
+    let probe = EdgeDockSessionLivenessPolicy.SessionProbeInput(
+      key: session.id,
+      pid: session.pid,
+      windowID: session.windowID,
+      isAppTerminated: terminated
+    )
+    let descriptions = EdgeDockSessionLivenessPolicy.windowDescriptions(for: [session.windowID])
+    return EdgeDockSessionLivenessPolicy.deadSessionKeys(
+      sessions: [probe],
+      windowDescriptions: descriptions
+    ).isEmpty
+  }
+
+  /// 彻底清理某个会话在 Coordinator 内的全部关联状态（防残留悬空句柄/动画器/定时任务）。
+  private func cleanupSessionState(for key: String, session: EdgeDockSession) {
+    session.stopPeekLeaveTimer()
+    session.isLocked = false
+    session.isPeeking = false
+    session.isSnapped = false
+
+    sessions.removeValue(forKey: key)
+    lockedSessionIDs.remove(key)
+    lockOrder.removeAll { $0 == key }
+    if targetSessionID == key { targetSessionID = nil }
+    if lockedDragSessionID == key ||
+        (isDragging && draggedWindow?.windowID == session.windowID && draggedWindow?.pid == session.pid) {
+      resetDragState()
+    }
+    peekedSessionIDs.remove(key)
+    fnPeekedSessionIDs.remove(key)
+
+    peekAnimators[key]?.cancelAnimation()
+    peekAnimators.removeValue(forKey: key)
+    restoreAnimators[session.windowID]?.cancelAnimation()
+    restoreAnimators.removeValue(forKey: session.windowID)
+
+    hideSettleWork[session.windowID]?.cancel()
+    hideSettleWork.removeValue(forKey: session.windowID)
+    hideSettleGeneration.removeValue(forKey: session.windowID)
+
+    pendingRedockWork[key]?.cancel()
+    pendingRedockWork.removeValue(forKey: key)
+    lastGrayClick.removeValue(forKey: key)
+
+    parkedWindowRecords.removeValue(forKey: key)
+    recentRestoreTargets.removeValue(forKey: session.windowID)
+    if currentHoveredEntry?.id == key { currentHoveredEntry = nil }
+  }
+
+  /// 批量清理已关闭窗口的僵尸会话；仅在确实发生清理时刷新受影响边缘、持久化与监听掩码。
+  @discardableResult
+  private func pruneDeadSessions(refreshOverlay: Bool = true, reason: String) -> Int {
+    assertOnMainThread()
+    guard !sessions.isEmpty else { return 0 }
+
+    let snapshot = Array(sessions)
+    let probes = snapshot.map { key, session in
+      EdgeDockSessionLivenessPolicy.SessionProbeInput(
+        key: key,
+        pid: session.pid,
+        windowID: session.windowID,
+        isAppTerminated: NSRunningApplication(processIdentifier: session.pid)?.isTerminated
+      )
+    }
+    let descriptions = EdgeDockSessionLivenessPolicy.windowDescriptions(
+      for: snapshot.map { $0.value.windowID }
+    )
+    let deadKeys = EdgeDockSessionLivenessPolicy.deadSessionKeys(
+      sessions: probes,
+      windowDescriptions: descriptions
+    )
+    guard !deadKeys.isEmpty else { return 0 }
+
+    var affectedEdges: Set<String> = []
+    for (key, session) in snapshot where deadKeys.contains(key) {
+      affectedEdges.insert(session.edge)
+      cleanupSessionState(for: key, session: session)
+      Logger.info("Pruned closed window session (\(reason)): \(session.appName) key=\(key)", module: "EdgeDock")
+    }
+
+    if refreshOverlay {
+      for edge in affectedEdges { updateOverlayForEdge(edge, animated: false) }
+    }
+    savePersistence()
+    rebuildEventMonitor()
+    return deadKeys.count
+  }
+
+  /// 单会话交互前核验：若会话不存在或对应窗口已关闭，立即清理并返回 `true`（调用方应直接 return）。
+  private func removeIfWindowDead(key: String, reason: String) -> Bool {
+    assertOnMainThread()
+    guard let session = sessions[key] else { return true }
+    guard !isSessionWindowAlive(session) else { return false }
+
+    let edge = session.edge
+    cleanupSessionState(for: key, session: session)
+    updateOverlayForEdge(edge, animated: false)
+    savePersistence()
+    rebuildEventMonitor()
+    Logger.info("Pruned closed window session (\(reason)): \(session.appName) key=\(key)", module: "EdgeDock")
+    return true
+  }
+
   // MARK: - App Activation (show/hide highlight borders based on focus)
   
   /// 应用退出时：清理对应的 EdgeDock session，恢复窗口
   private func handleAppTerminated(pid: pid_t) {
-    let terminatedSessions = sessions.filter { $0.value.pid == pid && $0.value.isSnapped }
+    let terminatedSessions = Array(sessions.filter { $0.value.pid == pid && $0.value.isSnapped })
     guard !terminatedSessions.isEmpty else { return }
 
-    let affectedEdges = Set(terminatedSessions.values.map { $0.edge })
+    let affectedEdges = Set(terminatedSessions.map { $0.value.edge })
 
     for (key, session) in terminatedSessions {
       restoreWindowToVisible(session: session, animated: false)
-      sessions.removeValue(forKey: key)
+      cleanupSessionState(for: key, session: session)
       Logger.info("Session cleaned up (app terminated): \(session.appName)", module: "EdgeDock")
     }
 
@@ -936,6 +1067,8 @@ class EdgeDockCoordinator {
 
     let currentScreens = NSScreen.screens
     guard !currentScreens.isEmpty else { return }
+
+    pruneDeadSessions(refreshOverlay: false, reason: "reconcile-screens")
 
     // 计算当前桌面布局的最外侧边缘
     let globalMinX = currentScreens.map { $0.frame.minX }.min()!
@@ -1323,6 +1456,20 @@ class EdgeDockCoordinator {
         return
       }
 
+      // 读回坐标为 nil 时核验窗口是否已销毁（单窗关闭而 App 未退出）：
+      // 若确认窗口已从 WindowServer 消失，立即中止重试、静默清理僵尸会话并撤掉高亮条，
+      // 绝不把已关闭窗口继续重试 2 秒后误弹「窗口吸附异常，请重试」。
+      if current == nil,
+         let match = self.sessions.first(where: { $0.value.windowID == windowID }),
+         !self.isSessionWindowAlive(match.value) {
+        self.cleanupSessionState(for: match.key, session: match.value)
+        self.updateOverlayForEdge(match.value.edge, animated: false)
+        self.savePersistence()
+        self.rebuildEventMonitor()
+        Logger.info("Hide settle aborted (window closed): \(match.value.appName) WID=\(windowID)", module: "EdgeDock")
+        return
+      }
+
       // 有限重试仅处理普通 AX 丢帧。若特殊窗口仍恒定相差约 40pt，说明
       // peek 侧又引入了高频写入；禁止继续扩大这里的重试预算来掩盖根因。
       let retryDelays: [TimeInterval] = [0.3, 0.6, 1.0]
@@ -1331,10 +1478,24 @@ class EdgeDockCoordinator {
           "Hide settle did not converge WID=\(windowID) current=\(String(describing: current)) target=\(target)",
           module: "EdgeDock"
         )
-        self.hideSettleWork.removeValue(forKey: windowID)
-        self.hideSettleGeneration.removeValue(forKey: windowID)
-        // B-1：隐藏未收敛用户可感知（窗口可能仍半露）
-        ToastHUD.show("窗口吸附异常，请重试", on: screen)
+        let match = self.sessions.first(where: { $0.value.windowID == windowID })
+        let isAlive = match.map { self.isSessionWindowAlive($0.value) } ?? false
+        if let match, !isAlive {
+          self.cleanupSessionState(for: match.key, session: match.value)
+          self.updateOverlayForEdge(match.value.edge, animated: false)
+          self.savePersistence()
+          self.rebuildEventMonitor()
+        } else {
+          self.hideSettleWork.removeValue(forKey: windowID)
+          self.hideSettleGeneration.removeValue(forKey: windowID)
+        }
+        // B-1：仅对存活窗口在隐藏未收敛时弹窗；已关闭窗口已静默清理
+        if EdgeDockSessionLivenessPolicy.shouldReportHideSettleFailure(
+          currentPosition: current,
+          isWindowAlive: isAlive
+        ) {
+          ToastHUD.show("窗口吸附异常，请重试", on: screen)
+        }
         return
       }
 
@@ -1922,6 +2083,12 @@ class EdgeDockCoordinator {
 
   private func peekWindow(key: String) {
     assertOnMainThread()
+    guard !removeIfWindowDead(key: key, reason: "peek") else { return }
+    performPeekWindow(key: key)
+  }
+
+  private func performPeekWindow(key: String) {
+    assertOnMainThread()
     guard let session = sessions[key] else { return }
     // 屏幕在改动任何状态之前解析：无屏幕时直接放弃本次 peek，
     // 避免出现「已标记 isPeeking 但窗口没被摆位」的半截状态。
@@ -2109,8 +2276,10 @@ class EdgeDockCoordinator {
 
   private func handleLineHover(entry: DockedWindowEntry) {
     guard !settingsService.isPaused, settingsService.enableEdgeDock else { return }
-    currentHoveredEntry = entry
     let key = "\(entry.pid)_\(entry.windowID)"
+    // 必须先核验窗口存活再写入 currentHoveredEntry，防止死窗口留下悬空引用
+    guard !removeIfWindowDead(key: key, reason: "line-hover") else { return }
+    currentHoveredEntry = entry
 
     // 保险网：会话应处于隐藏态却整窗回到屏内（系统/应用自行拉回）→ 立即收回。
     // 否则用户看到的就是「没做任何操作窗口自己出来了」（2026-09-17）。
@@ -2131,18 +2300,20 @@ class EdgeDockCoordinator {
     // v2 多窗呼出：已在呼出态则不重复动画
     guard sessions[key]?.isPeeking != true else { return }
 
-    peekWindow(key: key)
+    performPeekWindow(key: key)
     fnPeekedSessionIDs.insert(key)
     Logger.info("fn+hover peek \(entry.appName) key=\(key)", module: "EdgeDock")
   }
 
-  /// 全量拉回检测：检查所有吸附中（非呼出/非锁定）的会话是否被外部拉回屏内。
-  /// 由鼠标事件驱动（0.5s 节流），无常驻轮询。
+  /// 全量拉回检测 + 死会话清理：检查所有吸附中会话是否已关闭，以及隐藏态会话是否被外部拉回屏内。
+  /// 由鼠标事件驱动（0.5s 节流），无吸附会话时立即早退，无常驻轮询。
   private var lastHiddenVerifyTime: Date = .distantPast
   private func verifyDockedSessionsHidden() {
+    guard !sessions.isEmpty else { return }
     let now = Date()
     guard now.timeIntervalSince(lastHiddenVerifyTime) >= 0.5 else { return }
     lastHiddenVerifyTime = now
+    pruneDeadSessions(reason: "drag-verify")
     for session in sessions.values where session.isSnapped && !session.isLocked && !session.isPeeking {
       rehideIfUnexpectedlyVisible(session)
     }
@@ -2198,6 +2369,8 @@ class EdgeDockCoordinator {
   private func handleLineClicked(entry: DockedWindowEntry) {
     guard !settingsService.isPaused, settingsService.enableEdgeDock else { return }
     let key = "\(entry.pid)_\(entry.windowID)"
+    // 必须在写入任何锁定/双击状态前先核验窗口存活，已关闭窗口当场清理消掉高亮条
+    guard !removeIfWindowDead(key: key, reason: "line-click") else { return }
 
     if entry.isLocked || sessions[key]?.isLocked == true {
       // 双击灰线 = 彻底解除吸附（解锁 + restore）；单击 = 再次吸附。
@@ -2239,7 +2412,7 @@ class EdgeDockCoordinator {
     if peekedSessionIDs.contains(key), session.isPeeking {
       Logger.debug("Line click: already peeking, converted to locked \(session.appName)", module: "EdgeDock")
     } else {
-      peekWindow(key: key)
+      performPeekWindow(key: key)
       session.isPeeking = true
       peekedSessionIDs.insert(key)
     }
