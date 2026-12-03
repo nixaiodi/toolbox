@@ -217,18 +217,27 @@ class EdgeDockOverlayWindow: NSWindow {
 
   private func updateHoveredLine(index: Int?) {
     guard index != hoveredLineIndex else { return }
-    if let old = hoveredLineIndex, old < lineViews.count {
+    let previous = hoveredLineIndex
+    if let old = previous, old < lineViews.count {
       lineViews[old].setHovered(false)
     }
     if let new = index, new < lineViews.count {
-      lineViews[new].setHovered(true)
-      onLineHover?(lineViews[new].entry)
-      Logger.debug("Hover → \(lineViews[new].entry.appName)", module: "EdgeDockUI")
-    } else if hoveredLineIndex != nil, let old = hoveredLineIndex, old < lineViews.count {
-      onLineUnhover?(lineViews[old].entry)
+      // 先拷贝 entry 并更新 hoveredLineIndex：onLineHover 可能触发死会话清理
+      // 进而清空/重建 lineViews 并复位 hoveredLineIndex，回调后绝不再下标访问 lineViews
+      let targetView = lineViews[new]
+      let entry = targetView.entry
+      hoveredLineIndex = index
+      targetView.setHovered(true)
+      onLineHover?(entry)
+      Logger.debug("Hover → \(entry.appName)", module: "EdgeDockUI")
+    } else if let old = previous, old < lineViews.count {
+      let entry = lineViews[old].entry
+      hoveredLineIndex = nil
+      onLineUnhover?(entry)
       Logger.debug("Hover → none (unhover)", module: "EdgeDockUI")
+    } else {
+      hoveredLineIndex = index
     }
-    hoveredLineIndex = index
   }
 
   // MARK: - Hit Strip (EDGE-HIT-1)

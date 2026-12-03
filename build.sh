@@ -99,6 +99,17 @@ swiftc \
 "$ACTIVATION_GATE_TEST_BINARY"
 rm -f "$ACTIVATION_GATE_TEST_BINARY"
 
+# Run the EdgeDock session-liveness policy check（EDGE-DEAD-1，李工 2026-12-03 报修）。
+# 单窗关闭但 App 未退出时，必须通过 CGWindowListCreateDescriptionFromArray 识别死会话
+# 并静默清理，绝不残留孤儿高亮条或误弹「窗口吸附异常，请重试」，同时不得误杀屏外/跨 Space 活窗。
+SESSION_LIVENESS_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-sessionliveness-tests"
+swiftc \
+  "$SRC_DIR/EdgeDock/EdgeDockSessionLivenessPolicy.swift" \
+  "$TEST_DIR/EdgeDockSessionLivenessPolicyTests.swift" \
+  -o "$SESSION_LIVENESS_TEST_BINARY"
+"$SESSION_LIVENESS_TEST_BINARY"
+rm -f "$SESSION_LIVENESS_TEST_BINARY"
+
 # Run the EdgeDock window-level contract check（EDGE-MC-1，李工 2026-10-22 报修）。
 # MC 检测把 CGWindowLevel 2...19 一律当 MC 覆盖窗；EdgeDock 的 overlay/命中条若落进
 # 该区间，每次吸附/呼出都会产生假 MC 信号，最坏把 isMCActive 卡死数分钟 →
