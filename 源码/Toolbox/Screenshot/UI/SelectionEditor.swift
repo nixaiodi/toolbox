@@ -532,18 +532,8 @@ extension SelectionView {
                 NSBezierPath(rect: s).stroke()
             }
 
-            // 尺寸标签（复用选区阶段样式）
-            let label = "\(Int(r.width)) × \(Int(r.height))"
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
-                .foregroundColor: NSColor.white,
-                .backgroundColor: NSColor.black.withAlphaComponent(0.55),
-            ]
-            let size = label.size(withAttributes: attrs)
-            var origin = NSPoint(x: r.minX, y: r.maxY + 6)
-            if origin.y + size.height > bounds.maxY { origin.y = r.minY - size.height - 4 }
-            origin.x = min(origin.x, bounds.maxX - size.width - 4)
-            label.draw(at: origin, withAttributes: attrs)
+            // 尺寸标签（复用深空液态胶囊样式）
+            drawGlassSizePill(for: r)
         }
 
         // 光标指示环（两种模式都显示）

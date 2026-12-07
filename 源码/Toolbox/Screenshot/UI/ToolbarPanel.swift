@@ -86,24 +86,33 @@ private enum Spectrum {
     static let pill: [NSColor] = [blue, cyan]
 }
 
-/// 渐变药丸按钮：选中态/常驻态以 NSGradient 自绘背景。
-/// 不用 sublayer 做背景——CALayer 渲染序为 contents→sublayers，sublayer 会盖住图标。
+/// 渐变药丸按钮（支持物理按压微弹）：常驻保存键为渐变胶囊，工具按钮由滑动透镜承载选中态。
 final class GradientPillButton: NSButton {
 
-    /// 工具类按钮由 refresh 切换；保存键为常驻渐变
+    /// 工具类按钮由滑动透镜指示；下载/保存键为常驻渐变胶囊
     var isSelectedStyle = false { didSet { syncGlow(); needsDisplay = true } }
     var alwaysPill = false { didSet { syncGlow(); needsDisplay = true } }
 
-    private var pillOn: Bool { isSelectedStyle || alwaysPill }
+    private var pillOn: Bool { alwaysPill }
 
     override func draw(_ dirtyRect: NSRect) {
         if pillOn {
             let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
-                                    xRadius: 9, yRadius: 9)
+                                    xRadius: 10, yRadius: 10)
             NSGradient(starting: Spectrum.pill[0], ending: Spectrum.pill[1])!
                 .draw(in: path, angle: -45)          // 视觉：左上蓝 → 右下青（CSS 135deg 同向）
+            NSColor.white.withAlphaComponent(0.32).setStroke()
+            path.lineWidth = 0.8
+            path.stroke()
         }
         super.draw(dirtyRect)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { super.mouseDown(with: event); return }
+        LiquidMotion.animatePress(layer: layer, size: bounds.size, pressed: true)
+        super.mouseDown(with: event)
+        LiquidMotion.animatePress(layer: layer, size: bounds.size, pressed: false)
     }
 
     private func syncGlow() {
@@ -112,6 +121,118 @@ final class GradientPillButton: NSButton {
         l.shadowOpacity = pillOn ? 0.55 : 0
         l.shadowRadius = pillOn ? 7 : 0
         l.shadowOffset = .zero
+    }
+}
+
+/// 具备物理按压回弹手感的普通图标按钮（撤销/重做/贴图/复制/取消）
+private final class SpringIconButton: NSButton {
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { super.mouseDown(with: event); return }
+        LiquidMotion.animatePress(layer: layer, size: bounds.size, pressed: true)
+        super.mouseDown(with: event)
+        LiquidMotion.animatePress(layer: layer, size: bounds.size, pressed: false)
+    }
+}
+
+/// 滑动液态透镜：工具切换时在图标间以过冲弹簧轨迹平滑过渡
+private final class LiquidLensView: NSView {
+    private let grad = CAGradientLayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        layer?.shadowColor = Spectrum.blue.cgColor
+        layer?.shadowOpacity = 0.52
+        layer?.shadowRadius = 8
+        layer?.shadowOffset = .zero
+
+        grad.frame = bounds
+        grad.colors = [Spectrum.blue.cgColor, Spectrum.cyan.cgColor]
+        grad.startPoint = CGPoint(x: 0, y: 1)
+        grad.endPoint = CGPoint(x: 1, y: 0)
+        grad.cornerRadius = 10
+        grad.borderWidth = 0.85
+        grad.borderColor = NSColor.white.withAlphaComponent(0.36).cgColor
+        grad.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        layer?.addSublayer(grad)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        grad.frame = bounds
+        CATransaction.commit()
+    }
+}
+
+/// 玻璃边缘鼠标跟随微光层（纯事件驱动，悬停内移动才更新，零点击拦截）
+private final class RimGlareView: NSView {
+    private let glare = CAGradientLayer()
+    private let borderMask = CAShapeLayer()
+    private let cornerRadius: CGFloat
+
+    init(frame: NSRect, cornerRadius: CGFloat) {
+        self.cornerRadius = cornerRadius
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = true
+
+        glare.colors = [
+            NSColor.white.withAlphaComponent(0.06).cgColor,
+            Spectrum.cyan.withAlphaComponent(0.42).cgColor,
+            NSColor.white.withAlphaComponent(0.55).cgColor,
+            Spectrum.blue.withAlphaComponent(0.36).cgColor,
+            NSColor.white.withAlphaComponent(0.06).cgColor,
+        ]
+        glare.startPoint = CGPoint(x: 0, y: 0.5)
+        glare.endPoint = CGPoint(x: 1, y: 0.5)
+        glare.opacity = 0
+
+        borderMask.fillColor = nil
+        borderMask.strokeColor = NSColor.white.cgColor
+        borderMask.lineWidth = 1.2
+        glare.mask = borderMask
+        layer?.addSublayer(glare)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glare.frame = bounds
+        borderMask.frame = bounds
+        let inset = bounds.insetBy(dx: 0.6, dy: 0.6)
+        borderMask.path = CGPath(roundedRect: inset,
+                                 cornerWidth: cornerRadius,
+                                 cornerHeight: cornerRadius,
+                                 transform: nil)
+        CATransaction.commit()
+    }
+
+    func update(pointerXRatio: CGFloat, visible: Bool) {
+        let r = max(0.05, min(0.95, pointerXRatio))
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(visible ? 0.08 : 0.24)
+        glare.opacity = visible ? 1.0 : 0.0
+        if visible {
+            let span: CGFloat = 0.22
+            glare.locations = [
+                NSNumber(value: Double(max(0, r - span * 1.4))),
+                NSNumber(value: Double(max(0, r - span * 0.6))),
+                NSNumber(value: Double(r)),
+                NSNumber(value: Double(min(1, r + span * 0.6))),
+                NSNumber(value: Double(min(1, r + span * 1.4))),
+            ]
+        }
+        CATransaction.commit()
     }
 }
 
@@ -148,7 +269,13 @@ final class ToolbarView: NSView {
     var isOptionsPanelShown: Bool { optionsPanel != nil }
     /// refresh 回刷的最新状态（面板展开瞬间与同步用）
     private var refreshState = ToolPanelState()
-    private var tintBgLayer: CALayer?
+    private var contentHost: NSView!
+    private var backdropResult: GlassBackdrop.Result!
+    private let mainStack = NSStackView()
+    private let lensView = LiquidLensView(frame: .zero)
+    private var glareView: RimGlareView?
+    private var hasActiveLens = false
+    private var selectedToolIndex: Int?
     private var topBandLayer: CAGradientLayer?
     private var undoButton: NSButton!
     private var redoButton: NSButton!
@@ -160,37 +287,32 @@ final class ToolbarView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-
-        // 根层不裁剪：承载外部蓝色辉光（静态 shadow，无动画）
         layer?.masksToBounds = false
-        layer?.shadowColor = Spectrum.blue.cgColor
-        layer?.shadowOpacity = 0.22
-        layer?.shadowRadius = 16
-        layer?.shadowOffset = .zero
 
-        // 玻璃底座：直角 + 发丝描边（描边挂在裁剪层上）。
-        // 直角是用户裁定（2026-08-25）：macOS 26 液态玻璃下 layer.cornerRadius 与
-        // maskImage 都无法完整裁剪材质 backdrop 与窗口阴影，圆角外侧总会露出直角残影；
-        // 内容与窗口同为直角后两者形状恒一致，残影在几何上不可能出现。
-        let glass = NSVisualEffectView(frame: bounds)
-        glass.material = .hudWindow
-        glass.state = .active
-        glass.isEmphasized = true
-        glass.autoresizingMask = [.width, .height]
-        glass.wantsLayer = true
-        glass.layer?.masksToBounds = true
-        glass.layer?.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
-        glass.layer?.borderWidth = 1
-        addSubview(glass)
-        glass.layer.map { tintLayer($0) }
-        bandLayer()
+        // 液态玻璃底座：macOS 26+ 原生 NSGlassEffectView（真圆角折射，无残影），14–15 回退直角深空玻璃
+        let cornerR: CGFloat = 16
+        let tint = NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114, alpha: 0.52)
+        let res = GlassBackdrop.install(in: self, cornerRadius: cornerR, tintColor: tint)
+        backdropResult = res
+        contentHost = res.contentHost
+        if !res.usesNativeLiquidGlass {
+            layer?.shadowColor = Spectrum.blue.cgColor
+            layer?.shadowOpacity = 0.22
+            layer?.shadowRadius = 16
+            layer?.shadowOffset = .zero
+        }
 
-        let stack = NSStackView()
-        stack.orientation = .horizontal
-        stack.spacing = 7
-        stack.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
+        // 滑动液态透镜放于控件栈下方
+        lensView.alphaValue = 0
+        lensView.isHidden = true
+        contentHost.addSubview(lensView)
+        bandLayer(in: contentHost, inset: res.usesNativeLiquidGlass ? 22 : 16)
+
+        mainStack.orientation = .horizontal
+        mainStack.spacing = 7
+        mainStack.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
+        mainStack.translatesAutoresizingMaskIntoConstraints = false
+        contentHost.addSubview(mainStack)
 
         // —— 七个标注工具（单击 = 激活 + 展开二级选项面板，F4-12 决策#6）——
         let toolTips: [ToolKind: String] = [
@@ -209,13 +331,11 @@ final class ToolbarView: NSView {
             b.action = #selector(toolTapped(_:))
             toolButtons.append(b)
             registerHover(b, role: .normal)
-            stack.addArrangedSubview(b)
+            mainStack.addArrangedSubview(b)
         }
 
-        stack.addArrangedSubview(divider())
+        mainStack.addArrangedSubview(divider())
 
-        // —— 撤销 / 重做（F4-12 决策#2 重建：加底座保证任何状态肉眼可辨，
-        //     旧版禁用态 35% 透明度在深空玻璃上等于隐形——李工从未见过该按钮）——
         undoButton = iconButton(symbol: "arrow.uturn.backward", fallbackTitle: "↩",
                                 tip: "撤销 ⌘Z", size: 30)
         undoButton.action = #selector(undoTapped)
@@ -225,85 +345,89 @@ final class ToolbarView: NSView {
         redoButton.action = #selector(redoTapped)
         styleBacked(redoButton)
 
-        stack.addArrangedSubview(divider())
+        mainStack.addArrangedSubview(divider())
 
         // —— 动作 ——
         let pinBtn = iconButton(symbol: "pin", fallbackTitle: "📌",
                                 tip: "贴图：钉在屏幕原位置（双击 / ⌘W 关闭）", size: 30)
         pinBtn.action = #selector(pinTapped)
-        stack.addArrangedSubview(pinBtn)
+        mainStack.addArrangedSubview(pinBtn)
 
         let download = pillButton(symbol: "square.and.arrow.down", fallbackTitle: "存",
                                   tip: "下载：选择位置保存 PNG", size: 30)
         download.alwaysPill = true                               // 光谱签名：主行动作常驻渐变
         download.action = #selector(downloadTapped)
-        stack.addArrangedSubview(download)
+        mainStack.addArrangedSubview(download)
 
         let copy = iconButton(symbol: "doc.on.doc", fallbackTitle: "⧉",
                               tip: "复制到剪贴板 Enter", size: 30)
         copy.action = #selector(copyTapped)
-        stack.addArrangedSubview(copy)
+        mainStack.addArrangedSubview(copy)
 
         let cancel = iconButton(symbol: "xmark.circle.fill", fallbackTitle: "✕",
                                 tip: "取消 Esc", size: 30)
         cancel.action = #selector(cancelTapped)
         registerHover(cancel, role: .cancel)                     // 悬停红色警示（光谱细节）
-        stack.addArrangedSubview(cancel)
+        mainStack.addArrangedSubview(cancel)
 
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-            widthAnchor.constraint(greaterThanOrEqualToConstant: 460),
-            heightAnchor.constraint(equalToConstant: toolbarSize.height),
+            mainStack.topAnchor.constraint(equalTo: contentHost.topAnchor),
+            mainStack.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor),
+            mainStack.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor),
+            mainStack.trailingAnchor.constraint(lessThanOrEqualTo: contentHost.trailingAnchor),
         ])
+
+        // 玻璃边缘鼠标跟随微光（完全穿透点击）
+        let glare = RimGlareView(frame: bounds,
+                                 cornerRadius: res.usesNativeLiquidGlass ? cornerR : 0)
+        glare.autoresizingMask = [.width, .height]
+        contentHost.addSubview(glare)
+        glareView = glare
+
+        // 自身级跟踪区：仅鼠标位于工具栏内部移动时触发微光位置更新
+        addTrackingArea(NSTrackingArea(rect: .zero,
+                                       options: [.activeAlways, .mouseEnteredAndExited, .mouseMoved, .inVisibleRect],
+                                       owner: self, userInfo: ["glare": true]))
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    // MARK: 光谱装饰层（静态，一次性布局）
-
-    /// 深空色调层：压暗 HUD 材质贴近评审稿 rgba(22,22,29,.45)。
-    /// 直角（2026-08-25 用户裁定，理由见 init 内玻璃底座注释）。
-    private func tintLayer(_ below: CALayer) {
-        let tint = CALayer()
-        tint.frame = bounds
-        tint.backgroundColor = NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114,
-                                       alpha: 0.45).cgColor
-        layer?.insertSublayer(tint, above: below)
-        tintBgLayer = tint
+    override var fittingSize: NSSize {
+        let s = mainStack.fittingSize
+        return NSSize(width: max(460, s.width), height: toolbarSize.height)
     }
 
+    // MARK: 光谱装饰层（静态布局）
+
     /// 品牌光带：顶部 2pt 蓝→青→紫静态渐变（光谱主题的视觉签名）
-    private func bandLayer() {
+    private func bandLayer(in host: NSView, inset: CGFloat) {
         let band = CAGradientLayer()
-        band.frame = CGRect(x: 16, y: bounds.height - 2, width: max(0, bounds.width - 32), height: 2)
+        band.frame = CGRect(x: inset, y: bounds.height - 2,
+                            width: max(0, bounds.width - inset * 2), height: 2)
         band.colors = Spectrum.band
         band.startPoint = CGPoint(x: 0, y: 0.5)
         band.endPoint = CGPoint(x: 1, y: 0.5)
         band.cornerRadius = 1
-        layer?.addSublayer(band)
+        band.opacity = 0.85
+        host.layer?.addSublayer(band)
         topBandLayer = band
-        // 控件栈随后 addSubview，自然位于光带之上
     }
 
     override func layout() {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        tintBgLayer?.frame = bounds
-        topBandLayer?.frame = CGRect(x: 16, y: bounds.height - 2,
-                                     width: max(0, bounds.width - 32), height: 2)
+        let inset: CGFloat = backdropResult.usesNativeLiquidGlass ? 22 : 16
+        topBandLayer?.frame = CGRect(x: inset, y: bounds.height - 2,
+                                     width: max(0, bounds.width - inset * 2), height: 2)
         CATransaction.commit()
+        syncLensPosition(index: selectedToolIndex, animated: false)
     }
-
-    // MARK: 颜色二级色板（F4-8）已由 F4-12 二级选项面板取代：见 showOptions/closeOptions。
 
     // MARK: 控件工厂
 
     private func iconButton(symbol: String, fallbackTitle: String, tip: String, size: CGFloat) -> NSButton {
-        let b = NSButton(title: "", target: self, action: nil)
+        let b = SpringIconButton(title: "", target: self, action: nil)
         if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: tip) {
             b.image = img
             b.contentTintColor = .white
@@ -400,11 +524,27 @@ final class ToolbarView: NSView {
     }
 
     override public func mouseEntered(with event: NSEvent) {
+        if event.trackingArea?.userInfo?["glare"] != nil {
+            let p = convert(event.locationInWindow, from: nil)
+            glareView?.update(pointerXRatio: p.x / max(1, bounds.width), visible: true)
+            return
+        }
         guard let b = event.trackingArea?.userInfo?["btn"] as? NSButton else { return }
         applyHover(true, button: b)
     }
 
+    override public func mouseMoved(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        if bounds.contains(p) {
+            glareView?.update(pointerXRatio: p.x / max(1, bounds.width), visible: true)
+        }
+    }
+
     override public func mouseExited(with event: NSEvent) {
+        if event.trackingArea?.userInfo?["glare"] != nil {
+            glareView?.update(pointerXRatio: 0.5, visible: false)
+            return
+        }
         guard let b = event.trackingArea?.userInfo?["btn"] as? NSButton else { return }
         applyHover(false, button: b)
     }
@@ -417,14 +557,17 @@ final class ToolbarView: NSView {
                  mosaicRect: Bool = false, eraserRect: Bool = false) {
         // 无工具态（tool=nil）时所有药丸熄灭：拖动选区移动、点元素编辑
         let idx = tool.flatMap { ToolKind.allCases.firstIndex(of: $0) }
+        let idxChanged = (idx != selectedToolIndex)
+        selectedToolIndex = idx
         for (i, b) in toolButtons.enumerated() {
-            b.isSelectedStyle = (idx != nil && i == idx) // 光谱渐变药丸 + 辉光
+            b.isSelectedStyle = (idx != nil && i == idx)
             if b.isSelectedStyle { b.layer?.backgroundColor = nil }
             if let k = ToolKind.allCases[safe: i], k == .mosaic || k == .eraser {
                 let rect = (k == .mosaic) ? mosaicRect : eraserRect
                 b.image = toolIcon(k, rect: rect)       // 四态图标随模式切换
             }
         }
+        syncLensPosition(index: idx, animated: idxChanged)
         undoButton.isEnabled = canUndo
         redoButton.isEnabled = canRedo
         undoButton.alphaValue = canUndo ? 1 : 0.5       // F4-12：底座常在，禁用态仍可辨
@@ -437,8 +580,69 @@ final class ToolbarView: NSView {
                                       arrowLine: arrowLine, rectEllipse: rectEllipse,
                                       mosaicRect: mosaicRect, eraserRect: eraserRect)
         if optionsPanel != nil { optionsContent?.sync(state: refreshState) }
-        // 2026-09：马赛克/橡皮擦滑条恒常驻后，面板内容不再随子模式变化，
-        // 原「子模式变化 → 整面板重建」分支删除（sync 即可全覆盖，避免重建闪烁）。
+    }
+
+    /// 液态透镜弹性追踪选中工具（切换工具时过冲滑行，首次激活弹现，取消时缩隐）
+    private func syncLensPosition(index: Int?, animated: Bool) {
+        guard let idx = index, let btn = toolButtons[safe: idx], btn.bounds.width > 0 else {
+            guard hasActiveLens else { return }
+            hasActiveLens = false
+            if animated {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.16
+                    ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    lensView.animator().alphaValue = 0
+                } completionHandler: { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, !self.hasActiveLens else { return }
+                        self.lensView.isHidden = true
+                    }
+                }
+            } else {
+                lensView.alphaValue = 0
+                lensView.isHidden = true
+            }
+            return
+        }
+        let target = btn.convert(btn.bounds, to: contentHost)
+        guard target.width > 0, target.height > 0 else { return }
+        let wasVisible = hasActiveLens
+        hasActiveLens = true
+        lensView.isHidden = false
+        if !animated || !wasVisible {
+            lensView.frame = target
+            if animated && !wasVisible {
+                lensView.alphaValue = 0
+                lensView.layer?.sublayerTransform = LiquidMotion.centeredScaleTransform(size: target.size, scale: 0.78)
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.22
+                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.28, 0.36, 1)
+                    lensView.animator().alphaValue = 1
+                }
+                let spring = CASpringAnimation(keyPath: "sublayerTransform")
+                spring.fromValue = lensView.layer?.sublayerTransform
+                spring.toValue = CATransform3DIdentity
+                spring.mass = 0.9
+                spring.stiffness = 380
+                spring.damping = 24
+                spring.duration = spring.settlingDuration
+                lensView.layer?.add(spring, forKey: "lensPop")
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                lensView.layer?.sublayerTransform = CATransform3DIdentity
+                CATransaction.commit()
+            } else {
+                lensView.alphaValue = 1
+            }
+            return
+        }
+        guard lensView.frame != target else { return }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.30
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.24, 0.36, 1)
+            lensView.animator().alphaValue = 1
+            lensView.animator().frame = target
+        }
     }
 
     // MARK: 二级选项面板（F4-12）
@@ -470,7 +674,26 @@ final class ToolbarView: NSView {
         let origin = computeOptionsOrigin(btnFrame: btnFrame, panelSize: panel.frame.size, barWindow: barWindow)
         panel.setFrameOrigin(origin)
         barWindow.addChildWindow(panel, ordered: .above)
+        panel.alphaValue = 0
         panel.orderFrontRegardless()
+        content.layer?.sublayerTransform = LiquidMotion.centeredScaleTransform(size: panel.frame.size, scale: 0.94)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.20
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.25, 0.36, 1)
+            panel.animator().alphaValue = 1
+        }
+        let spring = CASpringAnimation(keyPath: "sublayerTransform")
+        spring.fromValue = content.layer?.sublayerTransform
+        spring.toValue = CATransform3DIdentity
+        spring.mass = 0.85
+        spring.stiffness = 380
+        spring.damping = 24
+        spring.duration = spring.settlingDuration
+        content.layer?.add(spring, forKey: "panelPop")
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        content.layer?.sublayerTransform = CATransform3DIdentity
+        CATransaction.commit()
         optionsPanel = panel
         installOptionsDismissMonitor()
     }

@@ -100,4 +100,98 @@ enum SaveFolder {
     static var displayPath: String { ToolboxStorage.displayPath(url) }
 }
 
+// MARK: - 原生液态玻璃底座与物理弹簧动效（2026-12-07 UI 美化升级）
+
+/// macOS 26+ 使用原生 NSGlassEffectView（真背景折射、无直角残影），
+/// macOS 14–15 自动回退直角深空 NSVisualEffectView；零常驻定时器和轮询。
+enum GlassBackdrop {
+
+    struct Result {
+        let backdropView: NSView
+        let contentHost: NSView
+        let usesNativeLiquidGlass: Bool
+    }
+
+    @MainActor
+    static func install(in container: NSView,
+                        cornerRadius: CGFloat,
+                        tintColor: NSColor) -> Result {
+        // 固定深空外观：确保无论桌面壁纸或系统明暗模式，白色图标与色板对比度恒定清晰
+        container.appearance = NSAppearance(named: .darkAqua)
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView(frame: container.bounds)
+            glass.autoresizingMask = [.width, .height]
+            glass.style = .regular
+            glass.cornerRadius = cornerRadius
+            glass.tintColor = tintColor
+            let host = NSView(frame: container.bounds)
+            host.autoresizingMask = [.width, .height]
+            host.wantsLayer = true
+            glass.contentView = host
+            container.addSubview(glass)
+            return Result(backdropView: glass, contentHost: host, usesNativeLiquidGlass: true)
+        } else {
+            // macOS 14–15 回退：直角深空玻璃，避免旧 NSVisualEffectView 圆角外露直角残影
+            let effect = NSVisualEffectView(frame: container.bounds)
+            effect.material = .hudWindow
+            effect.state = .active
+            effect.isEmphasized = true
+            effect.autoresizingMask = [.width, .height]
+            effect.wantsLayer = true
+            effect.layer?.masksToBounds = true
+            effect.layer?.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
+            effect.layer?.borderWidth = 1
+            let tint = CALayer()
+            tint.frame = effect.bounds
+            tint.backgroundColor = tintColor.cgColor
+            tint.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+            effect.layer?.addSublayer(tint)
+            container.addSubview(effect)
+            return Result(backdropView: effect, contentHost: container, usesNativeLiquidGlass: false)
+        }
+    }
+}
+
+/// 物理弹簧动画与围绕视图中心的安全缩放（不改 anchorPoint，不破坏 AutoLayout）
+enum LiquidMotion {
+
+    static func centeredScaleTransform(size: CGSize, scale: CGFloat) -> CATransform3D {
+        let cx = size.width * 0.5
+        let cy = size.height * 0.5
+        var t = CATransform3DIdentity
+        t = CATransform3DTranslate(t, cx, cy, 0)
+        t = CATransform3DScale(t, scale, scale, 1)
+        t = CATransform3DTranslate(t, -cx, -cy, 0)
+        return t
+    }
+
+    static func animatePress(layer: CALayer?, size: CGSize, pressed: Bool) {
+        guard let layer, size.width > 0, size.height > 0 else { return }
+        let target = pressed
+            ? centeredScaleTransform(size: size, scale: 0.88)
+            : CATransform3DIdentity
+        if pressed {
+            let anim = CABasicAnimation(keyPath: "sublayerTransform")
+            anim.fromValue = layer.presentation()?.sublayerTransform ?? layer.sublayerTransform
+            anim.toValue = target
+            anim.duration = 0.08
+            anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            layer.add(anim, forKey: "pressScale")
+        } else {
+            let spring = CASpringAnimation(keyPath: "sublayerTransform")
+            spring.fromValue = layer.presentation()?.sublayerTransform ?? layer.sublayerTransform
+            spring.toValue = target
+            spring.mass = 0.85
+            spring.stiffness = 460
+            spring.damping = 22
+            spring.duration = spring.settlingDuration
+            layer.add(spring, forKey: "pressScale")
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.sublayerTransform = target
+        CATransaction.commit()
+    }
+}
+
 // F-1：上次区域（LastRegion/LastRegionStore）已随「上次区域截图」功能整删

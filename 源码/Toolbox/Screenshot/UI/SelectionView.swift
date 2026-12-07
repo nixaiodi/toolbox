@@ -726,17 +726,24 @@ final class SelectionView: NSView {
         border.lineWidth = 1
         border.stroke()
 
-        // 坐标小标签
+        // 坐标小胶囊
         let pxX = Int(max(0, min(pt.x, bounds.width)) * frozenFrame.actualScale(viewSize: bounds.size))
         let pxY = Int(max(0, bounds.height - min(pt.y, bounds.height)) * frozenFrame.actualScale(viewSize: bounds.size))
         let coordText = "(\(pxX), \(pxY))"
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium),
             .foregroundColor: NSColor.white,
-            .backgroundColor: NSColor.black.withAlphaComponent(0.65),
         ]
         let tSize = coordText.size(withAttributes: attrs)
-        coordText.draw(at: NSPoint(x: box.midX - tSize.width / 2, y: box.minY + 4), withAttributes: attrs)
+        let pillRect = NSRect(x: box.midX - tSize.width / 2 - 5, y: box.minY + 4,
+                              width: tSize.width + 10, height: tSize.height + 3)
+        let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 5, yRadius: 5)
+        NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114, alpha: 0.78).setFill()
+        pillPath.fill()
+        NSColor.white.withAlphaComponent(0.18).setStroke()
+        pillPath.lineWidth = 0.8
+        pillPath.stroke()
+        coordText.draw(at: NSPoint(x: pillRect.minX + 5, y: pillRect.minY + 1.5), withAttributes: attrs)
     }
 
     /// 注释编辑中的尾巴+锚点实时预览（方案④迷你圆头尾）。
@@ -1032,29 +1039,46 @@ final class SelectionView: NSView {
     }
 
     private func drawBorderAndHandles(_ sel: NSRect, showSize: Bool) {
-        NSColor.systemBlue.setStroke()
+        let accent = NSColor(srgbRed: 0.04, green: 0.52, blue: 1.00, alpha: 1)
+        accent.setStroke()
         let border = NSBezierPath(rect: sel.insetBy(dx: 1, dy: 1))
         border.lineWidth = 2
         border.stroke()
-        NSColor.white.setFill()
-        NSColor.systemBlue.setStroke()
         for corner in Self.handlePoints(for: sel) {
-            NSBezierPath(rect: corner).fill()
-            NSBezierPath(rect: corner).stroke()
+            let hp = NSBezierPath(roundedRect: corner, xRadius: 2, yRadius: 2)
+            NSColor.white.setFill()
+            hp.fill()
+            accent.setStroke()
+            hp.stroke()
         }
         if showSize {
-            let label = "\(Int(sel.width)) × \(Int(sel.height))"
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
-                .foregroundColor: NSColor.white,
-                .backgroundColor: NSColor.black.withAlphaComponent(0.55),
-            ]
-            let size = label.size(withAttributes: attrs)
-            var origin = NSPoint(x: sel.minX, y: sel.maxY + 6)
-            if origin.y + size.height > bounds.maxY { origin.y = sel.minY - size.height - 4 }
-            origin.x = min(origin.x, bounds.maxX - size.width - 4)
-            label.draw(at: origin, withAttributes: attrs)
+            drawGlassSizePill(for: sel)
         }
+    }
+
+    /// 深空液态胶囊尺寸徽章（选区与框选橡皮擦共用）
+    func drawGlassSizePill(for rect: NSRect) {
+        let label = "\(Int(rect.width)) × \(Int(rect.height))"
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold),
+            .foregroundColor: NSColor.white,
+        ]
+        let textSize = label.size(withAttributes: attrs)
+        let padX: CGFloat = 8, padY: CGFloat = 3.5
+        let pillW = textSize.width + padX * 2
+        let pillH = textSize.height + padY * 2
+        var origin = NSPoint(x: rect.minX, y: rect.maxY + 6)
+        if origin.y + pillH > bounds.maxY - 4 { origin.y = rect.minY - pillH - 6 }
+        if origin.y < bounds.minY + 4 { origin.y = rect.minY + 6 }
+        origin.x = max(bounds.minX + 4, min(origin.x, bounds.maxX - pillW - 4))
+        let pillRect = NSRect(origin: origin, size: NSSize(width: pillW, height: pillH))
+        let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 7, yRadius: 7)
+        NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114, alpha: 0.78).setFill()
+        pillPath.fill()
+        NSColor.white.withAlphaComponent(0.18).setStroke()
+        pillPath.lineWidth = 0.9
+        pillPath.stroke()
+        label.draw(at: NSPoint(x: pillRect.minX + padX, y: pillRect.minY + padY), withAttributes: attrs)
     }
 
     private static func handlePoints(for sel: NSRect) -> [NSRect] {
