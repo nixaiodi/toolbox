@@ -45,25 +45,30 @@ final class ScrollDeviceClassifier {
 
   /// 识别给定滚轮事件的硬件设备类别；高性能热路径，命中缓存仅需一次纳秒级锁查表
   func classify(event: CGEvent) -> ScrollDeviceSource {
-    guard let symbols else { return .unknown }
+    classifyWithSenderID(event: event).source
+  }
+
+  /// 同时返回硬件设备类别与底层 HID SenderID（供诊断追踪，无额外开销）
+  func classifyWithSenderID(event: CGEvent) -> (source: ScrollDeviceSource, senderID: UInt64) {
+    guard let symbols else { return (.unknown, 0) }
     guard let hidEventRef = symbols.copyIOHIDEvent(event)?.takeRetainedValue() else {
-      return .unknown
+      return (.unknown, 0)
     }
     let senderID = symbols.getSenderID(hidEventRef)
     guard senderID != 0 else {
-      return .unknown
+      return (.unknown, 0)
     }
 
     os_unfair_lock_lock(&lock)
     if let cached = cache[senderID] {
       os_unfair_lock_unlock(&lock)
-      return cached
+      return (cached, senderID)
     }
     os_unfair_lock_unlock(&lock)
 
     let resolved = Self.resolveDeviceSource(senderID: senderID)
     guard resolved != .unknown else {
-      return .unknown
+      return (.unknown, senderID)
     }
 
     os_unfair_lock_lock(&lock)
@@ -72,7 +77,7 @@ final class ScrollDeviceClassifier {
     }
     cache[senderID] = resolved
     os_unfair_lock_unlock(&lock)
-    return resolved
+    return (resolved, senderID)
   }
 
   // MARK: - Private
