@@ -17,6 +17,10 @@ enum AppSettings {
   static let isPaused = "isPaused"
   /// 窗口吸附开关
   static let enableEdgeDock = "enableEdgeDock"
+  /// 鼠标滚轮纯方向反转开关（SCROLL-PURE-1 测试版）
+  static let enableScrollWheelFlip = "enableScrollWheelFlip"
+  /// 编码器回弹杂散过滤诊断逃生门（默认 true，无 UI，可通过 defaults write 关闭对比）
+  static let enableScrollBounceFilter = "enableScrollBounceFilter"
   /// 外接屏息屏「兼容模式」：只遮黑、不发 DDC 硬件指令。
   /// 默认 false；显示器不认 DDC 或 DDC 指令引起闪屏时由用户手动打开。
   static let externalDisplaySoftwareOnly = "externalDisplaySoftwareOnly"

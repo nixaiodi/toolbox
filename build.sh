@@ -197,6 +197,16 @@ swiftc \
 "$MC_EXIT_TEST_BINARY"
 rm -f "$MC_EXIT_TEST_BINARY"
 
+# Run the pure scroll-flip policy gate（SCROLL-PURE-1）.
+# 保护设备归因回退、三字段写回顺序契约及 85ms 编码器物理回弹杂散去抖状态机。
+SCROLL_FLIP_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-scrollflip-tests"
+swiftc \
+  "$SRC_DIR/Core/ScrollFlipPolicy.swift" \
+  "$TEST_DIR/ScrollFlipPolicyTests.swift" \
+  -o "$SCROLL_FLIP_TEST_BINARY"
+"$SCROLL_FLIP_TEST_BINARY"
+rm -f "$SCROLL_FLIP_TEST_BINARY"
+
 # ============================================================
 # 截图模块回归门禁（F3，原轻截图 SelfTest 并入）：
 # 82 个像素级/坐标语义用例（外接屏基准、渲染方向、橡皮擦时序、序号回收等

@@ -34,6 +34,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   private var cleaningModeController: CleaningModeController?
 
+  // MARK: - 鼠标滚轮纯方向反转（SCROLL-PURE-1）
+
+  private var scrollWheelFlipper: ScrollWheelFlipper?
+
   // MARK: - 截图（F3，原独立应用「轻截图」并入）
 
   private var screenshotModule: ScreenshotModule?
@@ -176,6 +180,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // 外接屏若处于息屏/遮黑状态，先恢复，避免唤醒后留下一块黑屏
     ExternalDisplaySleepController.shared.handleSystemWillSleep()
     edgeDockCoordinator?.suspend()
+    scrollWheelFlipper?.suspend()
     missionControlDetector?.stopDetection()
     windowHoverTracker?.stopTracking()
     highlightManager?.endSession()   // BUG-2i：睡眠前收口 MC 会话（隐藏红点 + 注销会话期 tap），与正常失活路径对称
@@ -187,6 +192,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     isSleeping = false
     // 开盖时：恢复所有组件
     edgeDockCoordinator?.resume()
+    scrollWheelFlipper?.resume()
     missionControlDetector?.startDetection()  // 重启MC检测（含Dock observer注册 + 状态重置）
     eventTapManager?.install()
     Logger.info("System woke up — all components resumed", module: "AppDelegate")
@@ -213,6 +219,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   /// B-4：权限吊销时挂起核心引擎（可逆；保持 coreEngineInitialized，补授后走 resume）
   private func suspendEngineForPermissionLoss() {
     edgeDockCoordinator?.suspend()
+    scrollWheelFlipper?.suspend()
     missionControlDetector?.stopDetection()
     windowHoverTracker?.stopTracking()
     highlightManager?.endSession()   // BUG-2i：挂起即收口 MC 会话（隐藏红点 + 注销会话期 tap），与正常失活路径对称
@@ -225,6 +232,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   private func resumeEngineAfterPermissionRestore() {
     guard coreEngineInitialized else { return }
     edgeDockCoordinator?.resume()
+    scrollWheelFlipper?.resume()
     missionControlDetector?.startDetection()
     eventTapManager?.install()
     Logger.info("Core engine resumed after permission restore", module: "AppDelegate")
@@ -276,6 +284,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     let cleaningMode = CleaningModeController(settingsService: settings)
     cleaningMode.register(with: tapManager)
     self.cleaningModeController = cleaningMode
+
+    // --- 鼠标滚轮纯方向反转（SCROLL-PURE-1 测试版：独立专用线程，掩码仅 scrollWheel）---
+    let scrollFlipper = ScrollWheelFlipper(settingsService: settings)
+    scrollFlipper.install()
+    self.scrollWheelFlipper = scrollFlipper
 
     // --- MC 会话期 Esc/左键探测（空闲不挂；F3/⌃↑ 走 Carbon 门铃）---
     let mcSessionWatcher = MCOpenKeyWatcher()
@@ -405,6 +418,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     mcSessionWatcher = nil
     cleaningModeController?.uninstall()
     cleaningModeController = nil
+    scrollWheelFlipper?.uninstall()
+    scrollWheelFlipper = nil
     keyboardInterceptor?.uninstall()
     edgeDockCoordinator?.uninstall()
     highlightManager?.endSession()   // P-7：会话期 tap 一并注销（eventTapManager.uninstall 也会整体拆，双保险）

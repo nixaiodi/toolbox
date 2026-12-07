@@ -65,6 +65,13 @@ class SettingsService: ObservableObject {
     }
   }
 
+  /// 是否启用鼠标滚轮纯方向反转（默认 true，测试期间可随时关闭对比）
+  @Published var enableScrollWheelFlip: Bool {
+    didSet {
+      UserDefaults.standard.set(enableScrollWheelFlip, forKey: AppSettings.enableScrollWheelFlip)
+    }
+  }
+
   // MARK: - 清理模式（F2）
 
   /// 清理模式：键盘锁定运行时状态。
@@ -121,6 +128,7 @@ class SettingsService: ObservableObject {
     UserDefaults.standard.set(actualAutoLaunch, forKey: AppSettings.autoLaunch)
     self.isPaused = UserDefaults.standard.object(forKey: AppSettings.isPaused) as? Bool ?? false
     self.enableEdgeDock = UserDefaults.standard.object(forKey: AppSettings.enableEdgeDock) as? Bool ?? true
+    self.enableScrollWheelFlip = UserDefaults.standard.object(forKey: AppSettings.enableScrollWheelFlip) as? Bool ?? true
     self.toolboxStorageRoot = UserDefaults.standard.string(forKey: AppSettings.toolboxStorageRoot) ?? ""
     self.enableScreenshot = UserDefaults.standard.object(forKey: AppSettings.enableScreenshot) as? Bool ?? true
     self.enableMCCloseEffect = UserDefaults.standard.object(forKey: AppSettings.enableMCCloseEffect) as? Bool ?? true
@@ -130,10 +138,9 @@ class SettingsService: ObservableObject {
     // A-2：启动时对已有数据目录补一次 700（旧版创建的可能是 755）
     ToolboxStorage.ensureProtectedDirectory(ToolboxStorage.root)
     ToolboxStorage.ensureProtectedDirectory(ToolboxStorage.screenshotSaveDirectory)
-    // 清理已下线功能（音量、滚轮翻转、窗口排列、清理模式误持久化、v1 吸附、上次截图区域）的僵尸键
+    // 清理已下线功能（音量、窗口排列、清理模式误持久化、v1 吸附、上次截图区域）的僵尸键
     for obsoleteKey in [
       "enableAudioVolume",
-      "enableScrollWheelFlip",
       "enableWindowArrangement",
       "isCleanModeActive",
       "com.toolbox.edgeDock.sessions",

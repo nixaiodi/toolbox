@@ -217,8 +217,10 @@ struct PopoverView: View {
         settingToggle(label: "暂停", isOn: $settingsService.isPaused)
         Spacer()
         settingToggle(label: "自启", isOn: $settingsService.autoLaunch)
+        Spacer()
+        settingToggle(label: "翻转滚轮", isOn: $settingsService.enableScrollWheelFlip)
       }
-      .padding(.horizontal, 20)
+      .padding(.horizontal, 14)
       .padding(.vertical, 14)
 
       Divider()
@@ -266,9 +268,10 @@ struct PopoverView: View {
   // MARK: - Helpers
 
   private func settingToggle(label: String, isOn: Binding<Bool>) -> some View {
-    HStack(spacing: 8) {
+    HStack(spacing: 7) {
       Text(label)
         .font(.system(size: 12))
+        .lineLimit(1)
         .foregroundColor(.white)
       GlassToggle(isOn: isOn)
     }

@@ -295,7 +295,7 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     lines.append("版本：\(version)（\(build)）")
     lines.append("系统：\(os)")
     lines.append("权限：辅助功能=\(accessibilityService.isAccessibilityTrusted) 屏幕录制=\(accessibilityService.isScreenRecordingGranted)")
-    lines.append("暂停=\(settingsService.isPaused) 吸附会话=\(docked)")
+    lines.append("暂停=\(settingsService.isPaused) 翻转滚轮=\(settingsService.enableScrollWheelFlip) 吸附会话=\(docked)")
     // 最近日志尾部：不含完整窗口标题以外的用户内容仍可能在日志里，只取计数与级别摘要
     let logURL = FileManager.default.homeDirectoryForCurrentUser
       .appendingPathComponent("Library/Logs/Toolbox/debug.log")
