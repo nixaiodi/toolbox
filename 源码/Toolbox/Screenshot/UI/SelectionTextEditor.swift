@@ -243,7 +243,7 @@ extension SelectionView {
         ed.drawsBackground = false
         ed.typingAttributes = [.font: ed.font!, .foregroundColor: textColor]
         ed.wantsLayer = true
-        ed.layer?.backgroundColor = NSColor(cgColor: Palette.cgColor(5).copy(alpha: 0.96)!)?.cgColor
+        ed.layer?.backgroundColor = CalloutLayout.bubbleFillCGColor
         ed.layer?.cornerRadius = CalloutLayout.boxCornerRadius
         ed.layer?.masksToBounds = false
         ed.textContainerInset = NSSize(width: CalloutLayout.hPadding(fontSize: fontSize),

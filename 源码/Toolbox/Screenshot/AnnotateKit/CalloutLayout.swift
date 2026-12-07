@@ -29,7 +29,17 @@ public enum CalloutLayout {
     public static let boxCornerRadius: CGFloat = 10
     public static func cornerRadius(fontSize: CGFloat) -> CGFloat { boxCornerRadius }
 
-    /// 框内文字颜色（跟色板打通；黑色在深框上不可读 → 回落白色）。
+    /// 气泡底色（深空夜蓝 #161822，与光谱工具栏/二级面板/尺寸胶囊视觉统一）
+    public static var bubbleFillCGColor: CGColor {
+        CGColor(srgbRed: 0.086, green: 0.094, blue: 0.133, alpha: 0.96)
+    }
+
+    /// 气泡外缘玻璃发丝高光描边（冷青白，保证深浅背景均轮廓分明）
+    public static var bubbleRimCGColor: CGColor {
+        CGColor(srgbRed: 0.56, green: 0.80, blue: 1.00, alpha: 0.36)
+    }
+
+    /// 框内文字颜色（跟色板打通；黑色在深框上不可读 → 回落纯净亮白）。
     /// 越界索引（≥colors.count，本质是被钳到"黑"）同样回落白色，杜绝"黑字黑框"隐形。
     public static func textColor(paletteIndex: Int) -> NSColor {
         if paletteIndex < 0 || paletteIndex >= Palette.colors.count { return NSColor.white }

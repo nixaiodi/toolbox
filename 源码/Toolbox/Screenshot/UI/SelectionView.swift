@@ -766,22 +766,37 @@ final class SelectionView: NSView {
         let fontSize = CalloutLayout.fontSize(strokeWidth: ed.baseDriveWidth)
         let anchorView = viewPoint(fromNormalized: anchorN)
         let boxRect = ed.frame
-        let dark = NSColor(cgColor: Palette.cgColor(5).copy(alpha: 0.96)!) ?? .darkGray
+        let dark = NSColor(cgColor: CalloutLayout.bubbleFillCGColor) ?? .darkGray
+        let rim = NSColor(cgColor: CalloutLayout.bubbleRimCGColor) ?? .white.withAlphaComponent(0.35)
         let attach = CalloutLayout.tailAttach(dot: anchorView, boxRect: boxRect)
         let swoosh = CalloutLayout.tailSwoosh(attach: attach, dot: anchorView)
-        let path = NSBezierPath()
-        path.move(to: swoosh.base1)
-        path.curve(to: swoosh.tip,
-                   controlPoint1: swoosh.ctrl1, controlPoint2: swoosh.ctrl1)
-        path.curve(to: swoosh.base2,
-                   controlPoint1: swoosh.ctrl2, controlPoint2: swoosh.ctrl2)
-        path.close()
+        let tailPath = NSBezierPath()
+        tailPath.move(to: swoosh.base1)
+        tailPath.curve(to: swoosh.tip,
+                       controlPoint1: swoosh.ctrl1, controlPoint2: swoosh.ctrl1)
+        tailPath.curve(to: swoosh.base2,
+                       controlPoint1: swoosh.ctrl2, controlPoint2: swoosh.ctrl2)
+        tailPath.close()
+
+        let bodyPath = NSBezierPath(roundedRect: boxRect,
+                                    xRadius: CalloutLayout.boxCornerRadius,
+                                    yRadius: CalloutLayout.boxCornerRadius)
+
+        // 1) 底层外扩发丝轮廓（与渲染器同构，确保框+尾接缝处无缝包裹）
+        rim.setStroke()
+        tailPath.lineWidth = CalloutLayout.tailRounding * 2 + 2.0
+        tailPath.lineJoinStyle = .round
+        tailPath.stroke()
+        bodyPath.lineWidth = 2.0
+        bodyPath.stroke()
+
+        // 2) 中层深空夜蓝填充尾巴（框体由编辑器自身背景覆盖）
         dark.setFill()
-        path.fill()
+        tailPath.fill()
         dark.setStroke()
-        path.lineWidth = CalloutLayout.tailRounding * 2
-        path.lineJoinStyle = .round
-        path.stroke()
+        tailPath.lineWidth = CalloutLayout.tailRounding * 2
+        tailPath.lineJoinStyle = .round
+        tailPath.stroke()
         // 锚点红点（色板色 + 白描边；尺寸封顶约一个句号，不随字号狂涨）
         let dotR = CalloutLayout.dotRadius(fontSize: fontSize)
         let dot = NSBezierPath(ovalIn: NSRect(x: anchorView.x - dotR, y: anchorView.y - dotR,

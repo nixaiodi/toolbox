@@ -443,14 +443,19 @@ public enum AnnotationRenderer {
                 }
                 let box = CGRect(x: originRaw.x, y: boxTopY - size.height,
                                  width: size.width, height: size.height)
-                let dark = Palette.cgColor(5).copy(alpha: 0.96) ?? Palette.cgColor(5)
+                let dark = CalloutLayout.bubbleFillCGColor
+                let rim = CalloutLayout.bubbleRimCGColor
+                let cr = CalloutLayout.cornerRadius(fontSize: fs) * scale
 
-                // 气泡整体去投影（gstate 包裹，不污染后续标注的共享阴影）
+                // 气泡卡片漂浮投影（TransparencyLayer 合并框+尾+发丝边为一体后整体投影，零接缝重叠）
                 ctx.saveGState()
+                ctx.setShadow(offset: CGSize(width: 0, height: -2 * scale),
+                              blur: 6 * scale,
+                              color: CGColor(srgbRed: 0.02, green: 0.04, blue: 0.12, alpha: 0.36))
+                ctx.beginTransparencyLayer(auxiliaryInfo: nil)
                 ctx.setShadow(offset: .zero, blur: 0, color: nil)
 
-                // 方案④迷你圆头尾（纯相对几何，y-up 像素空间直接算）：
-                // 两条二次贝塞尔 + 同色圆角描边（尖端圆角），底边塞进框内由框体盖住遮缝
+                // 方案④迷你圆头尾 + 框体：先在底层画外扩冷青发丝轮廓，再用实心深空夜蓝完整覆盖接缝
                 let attach = CalloutLayout.tailAttach(dot: anchorRaw, boxRect: box)
                 let swoosh = CalloutLayout.tailSwoosh(attach: attach, dot: anchorRaw)
                 let tailPath = CGMutablePath()
@@ -458,21 +463,33 @@ public enum AnnotationRenderer {
                 tailPath.addQuadCurve(to: swoosh.tip, control: swoosh.ctrl1)
                 tailPath.addQuadCurve(to: swoosh.base2, control: swoosh.ctrl2)
                 tailPath.closeSubpath()
+
+                let body = CGMutablePath()
+                body.addRoundedRect(in: box, cornerWidth: cr, cornerHeight: cr)
+
+                // 1) 底层：外缘玻璃发丝高光轮廓（外露 ~1pt，内半边随后被深空夜蓝盖住）
+                ctx.setStrokeColor(rim)
+                ctx.setLineJoin(.round)
+                ctx.setLineWidth((CalloutLayout.tailRounding * 2 + 2.0) * scale)
+                ctx.addPath(tailPath)
+                ctx.strokePath()
+                ctx.setLineWidth(2.0 * scale)
+                ctx.addPath(body)
+                ctx.strokePath()
+
+                // 2) 中层：深空夜蓝填充尾巴与框体
                 ctx.setFillColor(dark)
                 ctx.addPath(tailPath)
                 ctx.fillPath()
                 ctx.setStrokeColor(dark)
                 ctx.setLineWidth(CalloutLayout.tailRounding * 2 * scale)
-                ctx.setLineJoin(.round)
                 ctx.addPath(tailPath)
                 ctx.strokePath()
 
-                // 框体（后画=盖住尾巴基座，无拼接缝；圆角随 scale 同步放大）
-                let body = CGMutablePath()
-                let cr = CalloutLayout.cornerRadius(fontSize: fs) * scale
-                body.addRoundedRect(in: box, cornerWidth: cr, cornerHeight: cr)
                 ctx.addPath(body)
                 ctx.fillPath()
+                ctx.endTransparencyLayer()
+                ctx.setShadow(offset: .zero, blur: 0, color: nil)
 
                 // 多行文字（色板色，黑回落白）：CTFramesetter 从内框顶部向下排版
                 let font = NSFont.systemFont(ofSize: fs, weight: .semibold)
