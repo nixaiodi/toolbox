@@ -48,6 +48,9 @@ extension SelectionView {
         case .mosaic:
             ensureMosaicBaseIfNeeded()
             HUD.show("已选 马赛克 · \(mosaicMode == .rect ? "方框遮盖" : "画笔涂抹")（面板可切换）")
+        case .callout:
+            ensureGlassBackdropIfNeeded()
+            HUD.show("已选 \(k.displayName)")
         case .eraser:
             HUD.show("已选 橡皮擦 · \(eraserMode == .rect ? "框选擦除" : "画笔擦除")（面板可切换）")
         case .arrow:

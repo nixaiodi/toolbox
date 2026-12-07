@@ -243,7 +243,9 @@ extension SelectionView {
         ed.drawsBackground = false
         ed.typingAttributes = [.font: ed.font!, .foregroundColor: textColor]
         ed.wantsLayer = true
-        ed.layer?.backgroundColor = CalloutLayout.bubbleFillCGColor
+        // 框体+尾巴统一由 SelectionView.drawCalloutTailPreview 使用共享液态玻璃逻辑绘制，
+        // 编辑器保持透明以做到所见即所得，同时从根源杜绝「框体消失、只剩箭头」的状态分裂。
+        ed.layer?.backgroundColor = nil
         ed.layer?.cornerRadius = CalloutLayout.boxCornerRadius
         ed.layer?.masksToBounds = false
         ed.textContainerInset = NSSize(width: CalloutLayout.hPadding(fontSize: fontSize),
@@ -334,6 +336,10 @@ extension SelectionView {
         editingCalloutColorIndex = nil
         ed.removeFromSuperview()
         if window?.firstResponder === ed { window?.makeFirstResponder(self) }
+        // 无条件触发重绘（含 Esc 取消、空文本直接切工具/点别处丢弃场景），
+        // 避免仅靠子视图移除触发的局部脏矩形重绘遗留边框外的小尾巴箭头残影。
+        overlayDirty = true
+        needsDisplay = true
         guard committing, let anchor else { return true }
         let boxSize = ed.frame.size
         let topLeftView = NSPoint(x: ed.frame.origin.x, y: ed.frame.origin.y + ed.frame.height)

@@ -558,6 +558,28 @@ MainActor.assumeIsolated {
         check(false, "单击部分出屏窗口应确认钳制后选区")
     }
 
+    // 5) 空白引用气泡未输入时，切换工具或 Esc 必须立即清除并触发父视图重绘（杜绝只剩尾巴箭头残影）
+    clearSelection()
+    _ = view.applyToolSelection(.callout)
+    let calloutPt = NSPoint(x: 240, y: 240)
+    view.mouseDown(with: mouse(.leftMouseDown, calloutPt))
+    check(view.activeCalloutEditor != nil, "引用标注点击后进入编辑态")
+    view.needsDisplay = false
+    let itemsCountBeforeSwitch = view.engine.items.count
+    _ = view.applyToolSelection(.arrow)
+    check(view.activeCalloutEditor == nil && view.pendingCalloutAnchor == nil,
+          "未输入切换工具时空白气泡编辑器完整退出")
+    check(view.engine.items.count == itemsCountBeforeSwitch, "未输入切换工具时不落库空气泡")
+    check(view.needsDisplay, "空白气泡切换工具退场必须触发父视图全量重绘（清除尾巴箭头）")
+
+    _ = view.applyToolSelection(.callout)
+    view.mouseDown(with: mouse(.leftMouseDown, calloutPt))
+    check(view.activeCalloutEditor != nil, "再次点击放置空白引用气泡")
+    view.needsDisplay = false
+    view.escRequest()
+    check(view.activeCalloutEditor == nil && view.pendingCalloutAnchor == nil && view.needsDisplay,
+          "未输入 Esc 退出时清除编辑器并触发重绘")
+
     print(failures == 0 ? "\n✅ UIProbe 全部通过" : "\n❌ UIProbe 失败 \(failures) 项")
     exit(failures == 0 ? 0 : 1)
 }

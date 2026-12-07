@@ -29,14 +29,19 @@ public enum CalloutLayout {
     public static let boxCornerRadius: CGFloat = 10
     public static func cornerRadius(fontSize: CGFloat) -> CGFloat { boxCornerRadius }
 
-    /// 气泡底色（深空夜蓝 #161822，与光谱工具栏/二级面板/尺寸胶囊视觉统一）
+    /// 气泡玻璃染色底色（与工具栏 / 二级面板同源深空灰 #16161D，叠于磨砂底层上呈一致液态玻璃质感）
     public static var bubbleFillCGColor: CGColor {
-        CGColor(srgbRed: 0.086, green: 0.094, blue: 0.133, alpha: 0.96)
+        CGColor(srgbRed: 0.086, green: 0.086, blue: 0.114, alpha: 0.68)
     }
 
-    /// 气泡外缘玻璃发丝高光描边（冷青白，保证深浅背景均轮廓分明）
+    /// 无背景底层（如孤立透明层渲染测试）时的回退气泡底色，维持工具栏同色号且具备高对比度
+    public static var bubbleFallbackFillCGColor: CGColor {
+        CGColor(srgbRed: 0.086, green: 0.086, blue: 0.114, alpha: 0.84)
+    }
+
+    /// 气泡外缘玻璃发丝高光描边（与工具栏 / 尺寸胶囊同源纯白高光边）
     public static var bubbleRimCGColor: CGColor {
-        CGColor(srgbRed: 0.56, green: 0.80, blue: 1.00, alpha: 0.36)
+        CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.25)
     }
 
     /// 框内文字颜色（跟色板打通；黑色在深框上不可读 → 回落纯净亮白）。

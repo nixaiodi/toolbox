@@ -31,6 +31,17 @@ public enum AnnotationRenderer {
         guard let ctx = makeContext(width: w, height: h, colorSpace: base.colorSpace) else { return nil }
         ctx.draw(base, in: canvasRect)
 
+        let resolvedMosaics: [MosaicStyle: CGImage]?
+        if annotations.contains(where: { $0.kind == .callout }),
+           mosaicImages?[.blur] == nil,
+           let blurBase = styledMosaic(base, style: .blur) {
+            var merged = mosaicImages ?? [:]
+            merged[.blur] = blurBase
+            resolvedMosaics = merged
+        } else {
+            resolvedMosaics = mosaicImages
+        }
+
         let hasErase = annotations.contains { $0.kind == .eraser }
         if hasErase {
             // 两通道：透明叠加层绘制 → 抠洞 → 盖回底图
@@ -38,14 +49,14 @@ public enum AnnotationRenderer {
                                               canvasRect: canvasRect,
                                               scale: scale,
                                               mosaicImage: mosaicImage,
-                                              mosaicImages: mosaicImages,
+                                              mosaicImages: resolvedMosaics,
                                               colorSpace: base.colorSpace) else { return nil }
             ctx.draw(layer, in: canvasRect)
         } else {
             drawAnnotations(items: annotations, in: ctx,
                             canvasRect: canvasRect, pointToPixel: scale,
                             mosaicImage: mosaicImage,
-                            mosaicImages: mosaicImages)
+                            mosaicImages: resolvedMosaics)
         }
         return ctx.makeImage()
     }
@@ -443,55 +454,16 @@ public enum AnnotationRenderer {
                 }
                 let box = CGRect(x: originRaw.x, y: boxTopY - size.height,
                                  width: size.width, height: size.height)
-                let dark = CalloutLayout.bubbleFillCGColor
-                let rim = CalloutLayout.bubbleRimCGColor
-                let cr = CalloutLayout.cornerRadius(fontSize: fs) * scale
-
-                // 气泡卡片漂浮投影（TransparencyLayer 合并框+尾+发丝边为一体后整体投影，零接缝重叠）
-                ctx.saveGState()
-                ctx.setShadow(offset: CGSize(width: 0, height: -2 * scale),
-                              blur: 6 * scale,
-                              color: CGColor(srgbRed: 0.02, green: 0.04, blue: 0.12, alpha: 0.36))
-                ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-                ctx.setShadow(offset: .zero, blur: 0, color: nil)
-
-                // 方案④迷你圆头尾 + 框体：先在底层画外扩冷青发丝轮廓，再用实心深空夜蓝完整覆盖接缝
-                let attach = CalloutLayout.tailAttach(dot: anchorRaw, boxRect: box)
-                let swoosh = CalloutLayout.tailSwoosh(attach: attach, dot: anchorRaw)
-                let tailPath = CGMutablePath()
-                tailPath.move(to: swoosh.base1)
-                tailPath.addQuadCurve(to: swoosh.tip, control: swoosh.ctrl1)
-                tailPath.addQuadCurve(to: swoosh.base2, control: swoosh.ctrl2)
-                tailPath.closeSubpath()
-
-                let body = CGMutablePath()
-                body.addRoundedRect(in: box, cornerWidth: cr, cornerHeight: cr)
-
-                // 1) 底层：外缘玻璃发丝高光轮廓（外露 ~1pt，内半边随后被深空夜蓝盖住）
-                ctx.setStrokeColor(rim)
-                ctx.setLineJoin(.round)
-                ctx.setLineWidth((CalloutLayout.tailRounding * 2 + 2.0) * scale)
-                ctx.addPath(tailPath)
-                ctx.strokePath()
-                ctx.setLineWidth(2.0 * scale)
-                ctx.addPath(body)
-                ctx.strokePath()
-
-                // 2) 中层：深空夜蓝填充尾巴与框体
-                ctx.setFillColor(dark)
-                ctx.addPath(tailPath)
-                ctx.fillPath()
-                ctx.setStrokeColor(dark)
-                ctx.setLineWidth(CalloutLayout.tailRounding * 2 * scale)
-                ctx.addPath(tailPath)
-                ctx.strokePath()
-
-                ctx.addPath(body)
-                ctx.fillPath()
-                ctx.endTransparencyLayer()
-                ctx.setShadow(offset: .zero, blur: 0, color: nil)
+                let glassBase = mosaicImages?[.blur]
+                drawCalloutBubble(in: ctx,
+                                  box: box,
+                                  anchor: anchorRaw,
+                                  scale: scale,
+                                  glassBackdrop: glassBase,
+                                  backdropRect: canvasRect)
 
                 // 多行文字（色板色，黑回落白）：CTFramesetter 从内框顶部向下排版
+                ctx.saveGState()
                 let font = NSFont.systemFont(ofSize: fs, weight: .semibold)
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: font, .foregroundColor: CalloutLayout.textColor(paletteIndex: item.colorIndex)]
@@ -530,6 +502,111 @@ public enum AnnotationRenderer {
                                              width: dotR * 2, height: dotR * 2))
                 ctx.restoreGState()   // 恢复共享阴影（gstate 配对）
             }
+    }
+
+    /// 绘制一体成型的工具栏同款液态玻璃气泡（框体 + 尾巴 + 磨砂透底 + 白色外高光边 + 漂浮投影）。
+    /// 由最终合成渲染与实时编辑预览共同调用：内部采用单一不透明轮廓蒙版着色，外轮廓采用内挖空描边，
+    /// 从机制上彻底消除半透明状态下尾巴与框体交界处的叠色黑影，并保持与工具栏高度一致的质感。
+    public static func drawCalloutBubble(in ctx: CGContext,
+                                         box: CGRect,
+                                         anchor: CGPoint,
+                                         scale: CGFloat,
+                                         glassBackdrop: CGImage? = nil,
+                                         backdropRect: CGRect = .zero) {
+        let cr = CalloutLayout.cornerRadius(fontSize: 18) * scale
+        let attach = CalloutLayout.tailAttach(dot: anchor, boxRect: box)
+        let swoosh = CalloutLayout.tailSwoosh(attach: attach, dot: anchor)
+
+        let tailPath = CGMutablePath()
+        tailPath.move(to: swoosh.base1)
+        tailPath.addQuadCurve(to: swoosh.tip, control: swoosh.ctrl1)
+        tailPath.addQuadCurve(to: swoosh.base2, control: swoosh.ctrl2)
+        tailPath.closeSubpath()
+
+        let body = CGMutablePath()
+        body.addRoundedRect(in: box, cornerWidth: cr, cornerHeight: cr)
+        let cardBounds = box.union(tailPath.boundingBoxOfPath).insetBy(dx: -8 * scale, dy: -8 * scale)
+
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: -2 * scale),
+                      blur: 6 * scale,
+                      color: CGColor(srgbRed: 0.02, green: 0.03, blue: 0.08, alpha: 0.28))
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        ctx.setShadow(offset: .zero, blur: 0, color: nil)
+
+        // 1) 外缘纯白玻璃发丝高光：先画外扩轮廓，再 .clear 挖去内部主体，只留最外一圈 1pt 高光
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        ctx.setStrokeColor(CalloutLayout.bubbleRimCGColor)
+        ctx.setLineJoin(.round)
+        ctx.setLineWidth((CalloutLayout.tailRounding * 2 + 2.0) * scale)
+        ctx.addPath(tailPath)
+        ctx.strokePath()
+        ctx.setLineWidth(2.0 * scale)
+        ctx.addPath(body)
+        ctx.strokePath()
+
+        ctx.setBlendMode(.clear)
+        let erase = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+        ctx.setFillColor(erase)
+        ctx.setStrokeColor(erase)
+        ctx.addPath(tailPath)
+        ctx.fillPath()
+        ctx.setLineWidth(CalloutLayout.tailRounding * 2 * scale)
+        ctx.addPath(tailPath)
+        ctx.strokePath()
+        ctx.addPath(body)
+        ctx.fillPath()
+        ctx.endTransparencyLayer()
+
+        // 2) 主体玻璃填充：先建立 100% 不透明无缝形状蒙版，再一次性填充磨砂底层与工具栏同色染色层
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        let opaqueMask = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+        ctx.setFillColor(opaqueMask)
+        ctx.setStrokeColor(opaqueMask)
+        ctx.setLineJoin(.round)
+        ctx.addPath(tailPath)
+        ctx.fillPath()
+        ctx.setLineWidth(CalloutLayout.tailRounding * 2 * scale)
+        ctx.addPath(tailPath)
+        ctx.strokePath()
+        ctx.addPath(body)
+        ctx.fillPath()
+
+        if let glassBackdrop, !backdropRect.isEmpty {
+            ctx.setBlendMode(.sourceIn)
+            ctx.draw(glassBackdrop, in: backdropRect)
+
+            ctx.setBlendMode(.sourceAtop)
+            ctx.setFillColor(CalloutLayout.bubbleFillCGColor)
+            ctx.fill(cardBounds)
+
+            if let grad = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [
+                    CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.12),
+                    CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.00),
+                ] as CFArray,
+                locations: [0.0, 1.0]
+            ) {
+                ctx.saveGState()
+                ctx.clip(to: cardBounds)
+                ctx.drawLinearGradient(
+                    grad,
+                    start: CGPoint(x: cardBounds.midX, y: cardBounds.maxY),
+                    end: CGPoint(x: cardBounds.midX, y: cardBounds.midY),
+                    options: []
+                )
+                ctx.restoreGState()
+            }
+        } else {
+            ctx.setBlendMode(.sourceIn)
+            ctx.setFillColor(CalloutLayout.bubbleFallbackFillCGColor)
+            ctx.fill(cardBounds)
+        }
+        ctx.endTransparencyLayer()
+
+        ctx.endTransparencyLayer()
+        ctx.restoreGState()
     }
 
     // MARK: - 橡皮擦（像素语义，按栈序单项抠洞）

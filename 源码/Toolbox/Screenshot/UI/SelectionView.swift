@@ -34,6 +34,10 @@ final class SelectionView: NSView {
                 let c = CalloutLayout.textColor(paletteIndex: colorIndex)
                 ed.textColor = c
                 ed.insertionPointColor = c
+                var attrs = ed.typingAttributes
+                attrs[.foregroundColor] = c
+                ed.typingAttributes = attrs
+                needsDisplay = true
             }
             // F4-12：文字编辑器同样跟面板颜色实时联动
             if let tf = activeTextEditor {
@@ -679,7 +683,7 @@ final class SelectionView: NSView {
         } else if let sel = confirmedRect {
             drawComposedPreview(sel)   // 预览=导出同一函数，位级一致（所见即所得）
             drawBorderAndHandles(sel, showSize: false)
-            drawCalloutTailPreview()   // 方案④：编辑期只补画尾巴+红点（框体=编辑器深色圆角底）
+            drawCalloutTailPreview(in: sel)   // 方案④：统一绘制液态玻璃框体+尾巴+红点（编辑层透明无接缝）
             if let idx = selectedIndex { drawSelectionUI(forItemAt: idx) }
             if tool == .eraser { drawEraserFeedback() }
         }
@@ -757,46 +761,41 @@ final class SelectionView: NSView {
         coordText.draw(at: NSPoint(x: pillRect.minX + 5, y: pillRect.minY + 1.5), withAttributes: attrs)
     }
 
-    /// 注释编辑中的尾巴+锚点实时预览（方案④迷你圆头尾）。
-    /// 框体由编辑器自身 layer 绘制（所见即所得），本函数只画框外部分：
-    /// 尾巴（同色圆角描边实现尖端圆角，底边塞进框下遮缝）+ 色板色红点。
-    /// 尾巴函数为纯相对几何，直接在视图空间计算。子视图（编辑器）合成在视图自绘之上。
-    private func drawCalloutTailPreview() {
-        guard let ed = activeCalloutEditor, let anchorN = pendingCalloutAnchor else { return }
+    /// 注释编辑中的液态玻璃框体+尾巴+锚点实时预览（方案④迷你圆头尾）。
+    /// 与导出渲染共用 `AnnotationRenderer.drawCalloutBubble`，编辑器层本身透明，彻底消除
+    /// 框体与尾巴交界处接缝暗块，并保证所见即所得。
+    private func drawCalloutTailPreview(in sel: NSRect) {
+        guard let ed = activeCalloutEditor, let anchorN = pendingCalloutAnchor,
+              let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ensureGlassBackdropIfNeeded()
         let fontSize = CalloutLayout.fontSize(strokeWidth: ed.baseDriveWidth)
         let anchorView = viewPoint(fromNormalized: anchorN)
         let boxRect = ed.frame
-        let dark = NSColor(cgColor: CalloutLayout.bubbleFillCGColor) ?? .darkGray
-        let rim = NSColor(cgColor: CalloutLayout.bubbleRimCGColor) ?? .white.withAlphaComponent(0.35)
-        let attach = CalloutLayout.tailAttach(dot: anchorView, boxRect: boxRect)
-        let swoosh = CalloutLayout.tailSwoosh(attach: attach, dot: anchorView)
-        let tailPath = NSBezierPath()
-        tailPath.move(to: swoosh.base1)
-        tailPath.curve(to: swoosh.tip,
-                       controlPoint1: swoosh.ctrl1, controlPoint2: swoosh.ctrl1)
-        tailPath.curve(to: swoosh.base2,
-                       controlPoint1: swoosh.ctrl2, controlPoint2: swoosh.ctrl2)
-        tailPath.close()
 
-        let bodyPath = NSBezierPath(roundedRect: boxRect,
-                                    xRadius: CalloutLayout.boxCornerRadius,
-                                    yRadius: CalloutLayout.boxCornerRadius)
+        let glassBackdrop: CGImage?
+        let backdropRect: CGRect
+        if let crop = cropImage(for: sel), let pixel = cachedCropPixel,
+           let blur = mosaicCache[.blur],
+           blur.width == crop.width, blur.height == crop.height {
+            glassBackdrop = blur
+            backdropRect = pixelExactRect(for: pixel)
+        } else {
+            glassBackdrop = nil
+            backdropRect = .zero
+        }
 
-        // 1) 底层外扩发丝轮廓（与渲染器同构，确保框+尾接缝处无缝包裹）
-        rim.setStroke()
-        tailPath.lineWidth = CalloutLayout.tailRounding * 2 + 2.0
-        tailPath.lineJoinStyle = .round
-        tailPath.stroke()
-        bodyPath.lineWidth = 2.0
-        bodyPath.stroke()
+        ctx.saveGState()
+        ctx.clip(to: sel)
+        AnnotationRenderer.drawCalloutBubble(
+            in: ctx,
+            box: boxRect,
+            anchor: anchorView,
+            scale: 1.0,
+            glassBackdrop: glassBackdrop,
+            backdropRect: backdropRect
+        )
+        ctx.restoreGState()
 
-        // 2) 中层深空夜蓝填充尾巴（框体由编辑器自身背景覆盖）
-        dark.setFill()
-        tailPath.fill()
-        dark.setStroke()
-        tailPath.lineWidth = CalloutLayout.tailRounding * 2
-        tailPath.lineJoinStyle = .round
-        tailPath.stroke()
         // 锚点红点（色板色 + 白描边；尺寸封顶约一个句号，不随字号狂涨）
         let dotR = CalloutLayout.dotRadius(fontSize: fontSize)
         let dot = NSBezierPath(ovalIn: NSRect(x: anchorView.x - dotR, y: anchorView.y - dotR,
@@ -850,6 +849,12 @@ final class SelectionView: NSView {
     func ensureMosaicBaseIfNeeded() {
         guard let sel = confirmedRect, let crop = cropImage(for: sel) else { return }
         ensureMosaicStyleIfNeeded(mosaicStyle, crop: crop)
+    }
+
+    /// 引用气泡激活或存在时按需预热毛玻璃折射底图（与工具栏一致质感）
+    func ensureGlassBackdropIfNeeded() {
+        guard let sel = confirmedRect, let crop = cropImage(for: sel) else { return }
+        ensureMosaicStyleIfNeeded(.blur, crop: crop)
     }
 
     func ensureMosaicStyleIfNeeded(_ style: MosaicStyle, crop: CGImage) {
@@ -907,10 +912,14 @@ final class SelectionView: NSView {
         }
 
         // 静态已提交层缓存：拖动画新箭头/框/圆/马赛克时此处直接命中缓存，零重新合成
-        // 原位再编辑文字时隐去底层旧文字，杜绝与透明编辑器重影
-        let committedItems = editingTextID.map { id in
+        // 原位再编辑文字或气泡时隐去底层旧标注，杜绝与半透明编辑器重影
+        let hiddenEditID = editingTextID ?? editingCalloutID
+        let committedItems = hiddenEditID.map { id in
             engine.items.filter { $0.id != id }
         } ?? engine.items
+        if committedItems.contains(where: { $0.kind == .callout }) {
+            ensureGlassBackdropIfNeeded()
+        }
         let committedSig = Self.identitySignature(committedItems)
             + "|mosaics:\(mosaicKeySig)|crop:\(pixel.intHash)"
         if overlayDirty || cachedComposed?.sig != committedSig {

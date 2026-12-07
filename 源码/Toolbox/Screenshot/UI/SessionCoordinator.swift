@@ -406,8 +406,9 @@ final class SessionCoordinator {
         teardown()
 
         Task.detached(priority: .userInitiated) {
-            // 仅按需生成本次截图真正使用到的马赛克风格底图
-            let usedStyles = Set(snap.annotations.filter { $0.kind == .mosaic }.map(\.mosaicStyle))
+            // 仅按需生成本次截图真正使用到的马赛克风格底图（引用气泡复用 .blur 磨砂底）
+            var usedStyles = Set(snap.annotations.filter { $0.kind == .mosaic }.map(\.mosaicStyle))
+            if snap.annotations.contains(where: { $0.kind == .callout }) { usedStyles.insert(.blur) }
             var mosaicMap: [MosaicStyle: CGImage] = [:]
             for s in usedStyles {
                 if let img = AnnotationRenderer.styledMosaic(snap.base, style: s) {
@@ -455,7 +456,8 @@ final class SessionCoordinator {
 
         let feedback = self.onFeedback
         Task.detached(priority: .userInitiated) {
-            let usedStyles = Set(snap.annotations.filter { $0.kind == .mosaic }.map(\.mosaicStyle))
+            var usedStyles = Set(snap.annotations.filter { $0.kind == .mosaic }.map(\.mosaicStyle))
+            if snap.annotations.contains(where: { $0.kind == .callout }) { usedStyles.insert(.blur) }
             var mosaicMap: [MosaicStyle: CGImage] = [:]
             for s in usedStyles {
                 if let img = AnnotationRenderer.styledMosaic(snap.base, style: s) {
