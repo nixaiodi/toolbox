@@ -192,6 +192,18 @@ public enum CalloutLayout {
                           selectionBounds: selectionBounds)
     }
 
+    /// 由存量几何推导气泡相对锚点的方位（框中心相对锚点）。
+    /// - Parameter isYUp: true 表示传入的 `anchor` 与 `boxRect` 处于 y 向上坐标系（NSView / CGContext）；
+    ///                    false 表示 y 向下坐标系。
+    public static func derivedSide(anchor: CGPoint, boxRect: CGRect, isYUp: Bool = true) -> Side {
+        let dx = boxRect.midX - anchor.x
+        let dy = boxRect.midY - anchor.y
+        if abs(dx) >= abs(dy) {
+            return dx >= 0 ? .right : .left
+        }
+        return isYUp ? (dy >= 0 ? .top : .bottom) : (dy >= 0 ? .bottom : .top)
+    }
+
     // MARK: - 方案④ 迷你圆头尾（纯相对几何，坐标空间无关）
 
     /// 尾巴吸附点：框边上离红点最近的点（沿边避开圆角区）

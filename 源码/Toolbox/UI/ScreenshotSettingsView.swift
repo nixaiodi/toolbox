@@ -68,11 +68,30 @@ struct ScreenshotSettingsView: View {
             hotkeyCell(action)
           }
         }
-        if recordingAction != nil {
-          Text(recordHint ?? "正在录制「\(recordingAction?.displayName ?? "")」…新组合键需含 ⌘ / ⌥ / ⌃，或直接按 F1–F12 单键；Esc 取消")
-            .font(.system(size: 10))
-            .foregroundColor(recordHint != nil ? Color.orange.opacity(0.9) : .white.opacity(0.55))
-            .frame(maxWidth: .infinity, alignment: .leading)
+        HStack {
+          if recordingAction != nil {
+            Text(recordHint ?? "正在录制「\(recordingAction?.displayName ?? "")」…新组合键需含 ⌘ / ⌥ / ⌃，或直接按 F1–F12 单键；Esc 取消")
+              .font(.system(size: 10))
+              .foregroundColor(recordHint != nil ? Color.orange.opacity(0.9) : .white.opacity(0.55))
+          } else {
+            Text("点击对应格即可录制；单键支持 F1–F12")
+              .font(.system(size: 10))
+              .foregroundColor(.white.opacity(0.45))
+          }
+          Spacer()
+          Button(action: {
+            stopRecording()
+            ScreenshotModule.active?.resetCombosToDefaults()
+            refresh()
+          }) {
+            Text("恢复默认")
+              .font(.system(size: 10, weight: .medium))
+              .foregroundColor(.white.opacity(0.75))
+              .padding(.horizontal, 8)
+              .padding(.vertical, 3)
+              .background(Capsule().fill(Color.white.opacity(0.1)))
+          }
+          .buttonStyle(.plain)
         }
       }
       .padding(.horizontal, 12)
@@ -126,7 +145,7 @@ struct ScreenshotSettingsView: View {
       VStack(spacing: 0) {
         dataRow(
           icon: "folder",
-          label: "贴图保存目录",
+          label: "贴图右键保存目录",
           subtitle: SaveFolder.displayPath
         ) {
           ScreenshotModule.active?.openSaveFolder()

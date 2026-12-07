@@ -128,7 +128,7 @@ extension SelectionView {
     }
 
     /// 冻结帧像素网格（点 → 像素的吸附比例）：标注重映射时按它吸附，每帧落点恒定
-    private var pixelSnapScale: CGSize {
+    var pixelSnapScale: CGSize {
         CGSize(width: CGFloat(frozenFrame.image.width) / max(bounds.width, 1),
                height: CGFloat(frozenFrame.image.height) / max(bounds.height, 1))
     }
@@ -201,13 +201,22 @@ extension SelectionView {
         for i in engine.items.indices { engine.mutateItem(at: i) { $0 = mapped[i] } }
     }
 
-    /// 选区变化后重建马赛克底图（异步一次，编辑期零重复计算——设计文档 §5.2）
+    /// 选区变化后按需重建马赛克底图：仅当选用了马赛克工具或已有马赛克标注时才算，否则直接清空节省 CPU/内存
     func regenerateMosaicBase() {
         guard let sel = confirmedRect, let crop = cropImage(for: sel) else { return }
+        guard tool == .mosaic || engine.items.contains(where: { $0.kind == .mosaic }) else {
+            mosaicBase = nil
+            return
+        }
+        let targetSize = CGSize(width: crop.width, height: crop.height)
         Task.detached(priority: .userInitiated) { [weak self] in
             let mosaic = AnnotationRenderer.pixelated(crop)
             await MainActor.run { [weak self] in
-                self?.mosaicBase = mosaic   // 会话若已结束，视图已释放，安全忽略
+                guard let self,
+                      let currentSel = self.confirmedRect,
+                      let currentCrop = self.cropImage(for: currentSel),
+                      CGSize(width: currentCrop.width, height: currentCrop.height) == targetSize else { return }
+                self.mosaicBase = mosaic   // 仅当选区尺寸未再次变化时落位，防错位拉伸
             }
         }
     }

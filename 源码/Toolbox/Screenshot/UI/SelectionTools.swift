@@ -22,6 +22,8 @@ extension SelectionView {
     /// - 马赛克/橡皮的矩形⇄画笔改由面板点选（决策#5：三段式循环废除）
     @discardableResult
     func applyToolSelection(_ kind: ToolKind?) -> String? {
+        // 切工具前落库进行中的滚轮/滑条调整与打开中的行内编辑器
+        commitWidthEdit()
         // F4-12 优化#2：切工具前提交打开中的注释/文字编辑器（输入不丢、直接落库）。
         // 否则编辑器开着时气泡预览盖在视图层——橡皮擦"擦不掉"的假象与首笔被吞的根源。
         finishCalloutEditor(committing: true, announceSelection: false)
@@ -44,6 +46,7 @@ extension SelectionView {
         // 粗细不恢复（2026-09-07 用户裁定）：会话级全局粗细跨工具统一，切换不串值
         switch k {
         case .mosaic:
+            ensureMosaicBaseIfNeeded()
             HUD.show("已选 马赛克 · \(mosaicMode == .rect ? "方框遮盖" : "画笔涂抹")（面板可切换）")
         case .eraser:
             HUD.show("已选 橡皮擦 · \(eraserMode == .rect ? "框选擦除" : "画笔擦除")（面板可切换）")

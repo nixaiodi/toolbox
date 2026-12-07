@@ -78,6 +78,11 @@ public struct ScreenCaptor: Sendable {
         return FrozenFrame(displayID: displayID, image: image, geometry: geometry)
     }
 
+    /// 会话结束主动释放 SCShareableContent 缓存，避免滞留系统窗口引用
+    public func invalidateCache() async {
+        await contentCache.invalidate()
+    }
+
     // MARK: - 裁剪 / 编码
 
     /// 按像素 rect 裁剪（rect 需落在图像范围内，超界部分被钳制）。

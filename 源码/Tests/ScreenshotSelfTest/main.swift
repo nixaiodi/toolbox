@@ -677,6 +677,46 @@ do {
     }
 }
 
+print("== 2026-12-07 截图优化回归（Callout 方位 / 短箭头）==")
+do {
+    // 1) derivedSide 在 y-up 坐标系下框在锚点上方应判定为 .top（旧实现误返 .bottom）
+    let anchor = CGPoint(x: 100, y: 100)
+    let boxAbove = CGRect(x: 70, y: 120, width: 60, height: 30)
+    let boxBelow = CGRect(x: 70, y: 50, width: 60, height: 30)
+    let boxLeft  = CGRect(x: 20, y: 85, width: 60, height: 30)
+    let boxRight = CGRect(x: 120, y: 85, width: 60, height: 30)
+    check(CalloutLayout.derivedSide(anchor: anchor, boxRect: boxAbove, isYUp: true) == .top,
+          "y-up 框在锚点上方判定为 .top")
+    check(CalloutLayout.derivedSide(anchor: anchor, boxRect: boxBelow, isYUp: true) == .bottom,
+          "y-up 框在锚点下方判定为 .bottom")
+    check(CalloutLayout.derivedSide(anchor: anchor, boxRect: boxLeft, isYUp: true) == .left,
+          "y-up 框在锚点左侧判定为 .left")
+    check(CalloutLayout.derivedSide(anchor: anchor, boxRect: boxRight, isYUp: true) == .right,
+          "y-up 框在锚点右侧判定为 .right")
+
+    // 2) 短箭头不向尾部反穿：在 (0.5, 0.5) → (0.54, 0.5) 极短箭头左侧不应出现杆尾像素
+    let w = 100, h = 100
+    let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+    ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+    let whiteBase = ctx.makeImage()!
+    if let shortImg = AnnotationRenderer.composite(
+        base: whiteBase,
+        annotations: [Annotation(kind: .arrow,
+                                 points: [CGPoint(x: 0.5, y: 0.5), CGPoint(x: 0.54, y: 0.5)],
+                                 colorIndex: 0, width: 10)],
+        selectionPointWidth: CGFloat(w), mosaicImage: nil) {
+        let rep = NSBitmapImageRep(cgImage: shortImg)
+        let tailBehind = rep.colorAt(x: 35, y: 50)
+        check((tailBehind?.redComponent ?? 0) > 0.9 && (tailBehind?.greenComponent ?? 0) > 0.9,
+              "短箭头杆尾不反向穿出三角底边")
+    } else {
+        check(false, "短箭头渲染合成成功")
+    }
+}
+
 print("\n结果: 通过 \(passed)，失败 \(failures.count)")
 if !failures.isEmpty {
     print("失败用例:")

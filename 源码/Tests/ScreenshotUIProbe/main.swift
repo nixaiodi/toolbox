@@ -445,6 +445,119 @@ MainActor.assumeIsolated {
     let snapCrop = viewCrop.exportSnapshot()
     check(snapCrop?.base.width == 500 && snapCrop?.base.height == 350,
           "正常选区裁剪尺寸 500x350（未被整帧兜底吞掉）")
+
+    print("== 2026-12-07 截图优化回归（气泡不反转/保色 · 文字再编辑 · 微调 · 出屏整窗钳制） ==")
+    // 1) 上/下气泡再编辑或滚轮调字号不反转，且不丢失原颜色
+    clearSelection()
+    view.strokeWidth = 4
+    view.panelSetColor(2)   // 绿色（colorIndex=2）
+    let topCallout = Annotation(
+        kind: .callout,
+        points: [CGPoint(x: 0.5, y: 0.6), CGPoint(x: 0.4, y: 0.45)],   // 视图中框中心在锚点上方
+        colorIndex: 2, width: 4,
+        calloutBoxSize: CGSize(width: 80, height: 32), text: "上方气泡"
+    )
+    view.engine.perform(AddAnnotationCommand(topCallout))
+    let topIdx = view.engine.items.count - 1
+    check(view.derivedCalloutSide(of: view.engine.items[topIdx]) == .top,
+          "上方气泡 derivedCalloutSide 判定为 .top")
+    view.colorIndex = 0   // 切回全局红色，模拟之后再编辑绿色气泡
+    let topRect = view.calloutBoxViewRect(view.engine.items[topIdx])
+    view.mouseDown(with: mouse(.leftMouseDown, NSPoint(x: topRect.midX, y: topRect.midY)))
+    view.mouseUp(with: mouse(.leftMouseUp, NSPoint(x: topRect.midX, y: topRect.midY)))
+    _ = view.applyToolSelection(.arrow)   // 自动提交
+    if let updatedTop = view.engine.items.first(where: { $0.id == topCallout.id }) {
+        check(updatedTop.colorIndex == 2, "再编辑注释气泡不改色时保留原色（colorIndex=2）")
+        check(view.derivedCalloutSide(of: updatedTop) == .top, "再编辑后上方气泡仍维持 .top 不下跳")
+    } else {
+        check(false, "再编辑上方气泡保留在标注栈")
+    }
+
+    // 2) 文字标注：提交 → 原位单击再编辑 → 修改文本保持原色与ID（独立干净画布，避免历史标注碰撞）
+    let winText = NSWindow(contentRect: NSRect(x: 0, y: 0, width: w, height: h),
+                           styleMask: [.borderless], backing: .buffered, defer: false)
+    let viewText = SelectionView(frame: NSRect(x: 0, y: 0, width: w, height: h), frozenFrame: frame)
+    winText.contentView = viewText
+    viewText.debugConfirmAndExport(rect: NSRect(x: 100, y: 150, width: 500, height: 350))
+    _ = viewText.applyToolSelection(.text)
+    viewText.panelSetColor(1)   // 蓝色
+    viewText.mouseDown(with: NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: 220, y: 260), modifierFlags: [],
+                                                timestamp: 0, windowNumber: winText.windowNumber, context: nil,
+                                                eventNumber: 0, clickCount: 1, pressure: 1)!)
+    viewText.mouseUp(with: NSEvent.mouseEvent(with: .leftMouseUp, location: NSPoint(x: 220, y: 260), modifierFlags: [],
+                                              timestamp: 0, windowNumber: winText.windowNumber, context: nil,
+                                              eventNumber: 0, clickCount: 1, pressure: 1)!)
+    if let ted = viewText.subviews.compactMap({ $0 as? CalloutEditorView }).first {
+        ted.string = "初始文本"
+        ted.onTextChange?()
+        ted.onCommit?()
+    }
+    if let textItem = viewText.engine.items.last, textItem.kind == .text {
+        let countBeforeReedit = viewText.engine.items.count
+        viewText.colorIndex = 0   // 全局改红色，测再编辑是否保留蓝色
+        let hitPt = viewText.viewPoint(fromNormalized: textItem.points[0])
+        let clickPt = NSPoint(x: hitPt.x + 8, y: hitPt.y - 6)
+        viewText.mouseDown(with: NSEvent.mouseEvent(with: .leftMouseDown, location: clickPt, modifierFlags: [],
+                                                    timestamp: 0, windowNumber: winText.windowNumber, context: nil,
+                                                    eventNumber: 0, clickCount: 1, pressure: 1)!)
+        viewText.mouseUp(with: NSEvent.mouseEvent(with: .leftMouseUp, location: clickPt, modifierFlags: [],
+                                                  timestamp: 0, windowNumber: winText.windowNumber, context: nil,
+                                                  eventNumber: 0, clickCount: 1, pressure: 1)!)
+        if let ted2 = viewText.subviews.compactMap({ $0 as? CalloutEditorView }).first {
+            ted2.string = "已修改文本"
+            ted2.onTextChange?()
+            ted2.onCommit?()
+            check(viewText.engine.items.count == countBeforeReedit, "文字原位再编辑不新增冗余条目")
+            if let afterEdit = viewText.engine.items.first(where: { $0.id == textItem.id }) {
+                check(afterEdit.text == "已修改文本" && afterEdit.colorIndex == 1,
+                      "文字再编辑更新文本且保留原色(colorIndex=1)")
+            } else {
+                check(false, "文字再编辑保持原条目 ID")
+            }
+        } else {
+            check(false, "单击文字标注应弹出原位再编辑器")
+        }
+    } else {
+        check(false, "文字标注提交落库前置")
+    }
+
+    // 3) 方向键 1pt 微调选中标注（可撤销）
+    if let arrowIdx2 = view.engine.items.firstIndex(where: { $0.kind == .arrow }) {
+        view.selectedIndex = arrowIdx2
+        view.selectedID = view.engine.items[arrowIdx2].id
+        let xBefore = view.engine.items[arrowIdx2].points[0].x
+        let rightArrow = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                          timestamp: 0, windowNumber: win.windowNumber, context: nil,
+                                          characters: "", charactersIgnoringModifiers: "",
+                                          isARepeat: false, keyCode: 124)!
+        view.keyDown(with: rightArrow)
+        check(view.engine.items[arrowIdx2].points[0].x > xBefore, "方向键 → 微调选中标注右移")
+        view.undo()
+        check(abs(view.engine.items[arrowIdx2].points[0].x - xBefore) < 1e-6, "方向键微调可一步撤销")
+    }
+
+    // 4) 单击部分出屏窗口时 confirmedRect 自动钳制到 bounds 内（防止标注错位）
+    let win2 = NSWindow(contentRect: NSRect(x: 0, y: 0, width: w, height: h),
+                        styleMask: [.borderless], backing: .buffered, defer: false)
+    let viewClip = SelectionView(frame: NSRect(x: 0, y: 0, width: w, height: h), frozenFrame: frame)
+    win2.contentView = viewClip
+    viewClip.windows = [WindowInfo(rect: CGRect(x: -100, y: 100, width: 400, height: 300),
+                                   title: "出屏窗", ownerName: "Test", ownerPID: 9999, windowID: 1)]
+    let hoverPt = NSPoint(x: 50, y: 200)
+    viewClip.externalHoverUpdate(globalPoint: hoverPt)
+    viewClip.mouseDown(with: NSEvent.mouseEvent(with: .leftMouseDown, location: hoverPt, modifierFlags: [],
+                                                timestamp: 0, windowNumber: win2.windowNumber, context: nil,
+                                                eventNumber: 0, clickCount: 1, pressure: 1)!)
+    viewClip.mouseUp(with: NSEvent.mouseEvent(with: .leftMouseUp, location: hoverPt, modifierFlags: [],
+                                              timestamp: 0, windowNumber: win2.windowNumber, context: nil,
+                                              eventNumber: 0, clickCount: 1, pressure: 1)!)
+    if let cr = viewClip.confirmedRect {
+        check(cr.minX >= 0 && cr.maxX <= CGFloat(w) && cr.width == 300,
+              "单击部分出屏窗口：confirmedRect 钳制在屏幕 bounds 内（宽=\(Int(cr.width))）")
+    } else {
+        check(false, "单击部分出屏窗口应确认钳制后选区")
+    }
+
     print(failures == 0 ? "\n✅ UIProbe 全部通过" : "\n❌ UIProbe 失败 \(failures) 项")
     exit(failures == 0 ? 0 : 1)
 }

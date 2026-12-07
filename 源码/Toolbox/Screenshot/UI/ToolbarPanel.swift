@@ -145,13 +145,11 @@ final class ToolbarView: NSView {
     private var optionsContent: ToolOptionsContentView?
     private var optionsDismissMonitor: Any?
     private(set) var optionsTool: ToolKind?
-    /// 面板构建时记录的子模式态（2026-09-08 修复：马赛克/橡皮擦子模式切换后面板内容结构不同——
-    /// 画笔态多一条滑条行，仅靠 sync 隐藏/显示无法补救「构建时根本没创建」的行，需检测变化后重建）
-    private var shownMosaicRect: Bool?
-    private var shownEraserRect: Bool?
     var isOptionsPanelShown: Bool { optionsPanel != nil }
     /// refresh 回刷的最新状态（面板展开瞬间与同步用）
     private var refreshState = ToolPanelState()
+    private var tintBgLayer: CALayer?
+    private var topBandLayer: CAGradientLayer?
     private var undoButton: NSButton!
     private var redoButton: NSButton!
 
@@ -274,18 +272,30 @@ final class ToolbarView: NSView {
         tint.backgroundColor = NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114,
                                        alpha: 0.45).cgColor
         layer?.insertSublayer(tint, above: below)
+        tintBgLayer = tint
     }
 
     /// 品牌光带：顶部 2pt 蓝→青→紫静态渐变（光谱主题的视觉签名）
     private func bandLayer() {
         let band = CAGradientLayer()
-        band.frame = CGRect(x: 16, y: bounds.height - 2, width: bounds.width - 32, height: 2)
+        band.frame = CGRect(x: 16, y: bounds.height - 2, width: max(0, bounds.width - 32), height: 2)
         band.colors = Spectrum.band
         band.startPoint = CGPoint(x: 0, y: 0.5)
         band.endPoint = CGPoint(x: 1, y: 0.5)
         band.cornerRadius = 1
         layer?.addSublayer(band)
+        topBandLayer = band
         // 控件栈随后 addSubview，自然位于光带之上
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        tintBgLayer?.frame = bounds
+        topBandLayer?.frame = CGRect(x: 16, y: bounds.height - 2,
+                                     width: max(0, bounds.width - 32), height: 2)
+        CATransaction.commit()
     }
 
     // MARK: 颜色二级色板（F4-8）已由 F4-12 二级选项面板取代：见 showOptions/closeOptions。
@@ -368,19 +378,22 @@ final class ToolbarView: NSView {
     }
 
     private func applyHover(_ entered: Bool, button: NSButton) {
-        guard button.isEnabled else { return }
+        let activeHighlight = entered && button.isEnabled
         switch hoverRoles[ObjectIdentifier(button)] {
         case .cancel:
-            button.layer?.backgroundColor = entered
+            button.layer?.backgroundColor = activeHighlight
                 ? NSColor(srgbRed: 1.00, green: 0.27, blue: 0.23, alpha: 0.25).cgColor
                 : nil
-            button.contentTintColor = entered
+            button.contentTintColor = activeHighlight
                 ? NSColor(srgbRed: 1.00, green: 0.50, blue: 0.47, alpha: 1) : .white
         default:
-            // 选中药丸自身已有强背景，悬停不加底色避免脏色
-            if let pill = button as? GradientPillButton, pill.pillVisible { return }
+            // 选中药丸自身已有强背景，移入不加底色；移出/失活一律清掉残留底色
+            if let pill = button as? GradientPillButton, pill.pillVisible {
+                button.layer?.backgroundColor = nil
+                return
+            }
             let backed = (button === undoButton || button === redoButton)   // F4-12：底座常在
-            button.layer?.backgroundColor = entered
+            button.layer?.backgroundColor = activeHighlight
                 ? NSColor.white.withAlphaComponent(0.18).cgColor
                 : (backed ? NSColor.white.withAlphaComponent(0.10).cgColor : nil)
         }
@@ -406,6 +419,7 @@ final class ToolbarView: NSView {
         let idx = tool.flatMap { ToolKind.allCases.firstIndex(of: $0) }
         for (i, b) in toolButtons.enumerated() {
             b.isSelectedStyle = (idx != nil && i == idx) // 光谱渐变药丸 + 辉光
+            if b.isSelectedStyle { b.layer?.backgroundColor = nil }
             if let k = ToolKind.allCases[safe: i], k == .mosaic || k == .eraser {
                 let rect = (k == .mosaic) ? mosaicRect : eraserRect
                 b.image = toolIcon(k, rect: rect)       // 四态图标随模式切换
@@ -415,6 +429,8 @@ final class ToolbarView: NSView {
         redoButton.isEnabled = canRedo
         undoButton.alphaValue = canUndo ? 1 : 0.5       // F4-12：底座常在，禁用态仍可辨
         redoButton.alphaValue = canRedo ? 1 : 0.5
+        if !canUndo { applyHover(false, button: undoButton) }
+        if !canRedo { applyHover(false, button: redoButton) }
 
         // F4-12：二级选项面板开着 → 同步当前状态（滑条拖动中内部自行短路防打架）
         refreshState = ToolPanelState(colorIndex: colorIndex, width: strokeWidth,
@@ -433,8 +449,6 @@ final class ToolbarView: NSView {
         guard let barWindow = window else { return }
         closeOptions()                                   // 幂等：换内容重开
         optionsTool = kind
-        shownMosaicRect = state.mosaicRect                // 记录构建时的子模式（refresh 检测变化用）
-        shownEraserRect = state.eraserRect
         refreshState = state
         let content = ToolOptionsContentView(kind: kind, state: state)
         content.selectColor = { [weak self] i in self?.handlers.selectColor(i) }
@@ -453,47 +467,53 @@ final class ToolbarView: NSView {
             return
         }
         let btnFrame = barWindow.convertToScreen(btn.convert(btn.bounds, to: nil))
+        let origin = computeOptionsOrigin(btnFrame: btnFrame, panelSize: panel.frame.size, barWindow: barWindow)
+        panel.setFrameOrigin(origin)
+        barWindow.addChildWindow(panel, ordered: .above)
+        panel.orderFrontRegardless()
+        optionsPanel = panel
+        installOptionsDismissMonitor()
+    }
+
+    /// 选区移动导致工具栏在选区上下方翻转时，同步重算二级选项面板方位
+    func repositionOptionsIfNeeded() {
+        guard let panel = optionsPanel, let barWindow = window, let kind = optionsTool,
+              let btn = toolButtons.first(where: { ToolKind.allCases[safe: $0.tag] == kind }) else { return }
+        let btnFrame = barWindow.convertToScreen(btn.convert(btn.bounds, to: nil))
+        panel.setFrameOrigin(computeOptionsOrigin(btnFrame: btnFrame, panelSize: panel.frame.size, barWindow: barWindow))
+    }
+
+    private func computeOptionsOrigin(btnFrame: NSRect, panelSize size: NSSize, barWindow: NSWindow) -> NSPoint {
         let screen = NSScreen.screens.first { $0.frame.intersects(btnFrame) }
             ?? barWindow.screen ?? NSScreen.main
         let sf = screen?.frame ?? btnFrame
-        let size = panel.frame.size
-
-        // 方位择优（2026-09 用户裁定，与工具栏吸附同原则——能完整显示的一侧永远优先）：
-        // ① 首选「背离截图区域」的一侧：工具栏在选区上方 → 面板朝上；在选区下方/选区内侧 → 朝下。
-        //    该侧不遮挡截图内容，且绝大多数情况在屏幕内。
-        // ② 首选侧放不下 → 翻到「朝向截图区域」的一侧（会覆盖部分截图内容，属唯一可选）。
-        // ③ 两侧都放不下（极矮屏）→ 钳位到屏幕内兜底。
         let belowY = btnFrame.minY - 6 - size.height
         let aboveY = btnFrame.maxY + 6
         let fits: (CGFloat) -> Bool = { $0 >= sf.minY + 8 && $0 + size.height <= sf.maxY - 8 }
         let sel = (barWindow as? ToolbarPanel)?.selectionGlobalRect ?? .zero
         let barFrame = barWindow.frame
         let preferAbove: Bool
-        if sel == .zero {                           // snapTo 未落定（屏幕查询失败的兜底路径）→ 朝下保守
+        if sel == .zero {
             preferAbove = false
-        } else if barFrame.minY >= sel.maxY - 1 {   // 工具栏在选区上方 → 面板朝上（背离选区）
+        } else if barFrame.minY >= sel.maxY - 1 {
             preferAbove = true
-        } else if barFrame.maxY <= sel.minY + 1 {   // 工具栏在选区下方 → 面板朝下（背离选区）
+        } else if barFrame.maxY <= sel.minY + 1 {
             preferAbove = false
-        } else {                                    // 工具栏在选区内侧 → 朝下（贴屏缘，遮挡最小）
+        } else {
             preferAbove = false
         }
         var origin = NSPoint(x: btnFrame.midX - size.width / 2,
                              y: preferAbove ? aboveY : belowY)
-        if !fits(origin.y) {                        // ① 放不下 → ② 试另一侧
+        if !fits(origin.y) {
             let flipped = preferAbove ? belowY : aboveY
             if fits(flipped) {
                 origin.y = flipped
-            } else {                                // ③ 两侧都放不下 → 钳位兜底
+            } else {
                 origin.y = max(sf.minY + 8, min(origin.y, sf.maxY - size.height - 8))
             }
         }
         origin.x = max(sf.minX + 8, min(origin.x, sf.maxX - size.width - 8))
-        panel.setFrameOrigin(origin)
-        barWindow.addChildWindow(panel, ordered: .above)
-        panel.orderFrontRegardless()
-        optionsPanel = panel
-        installOptionsDismissMonitor()
+        return origin
     }
 
     /// 收起面板；拖动滑条中被收起时先落撤销栈（幂等）
@@ -503,8 +523,6 @@ final class ToolbarView: NSView {
         handlers.widthCommit()
         optionsContent = nil
         optionsTool = nil
-        shownMosaicRect = nil
-        shownEraserRect = nil
         if let m = optionsDismissMonitor { NSEvent.removeMonitor(m) }
         optionsDismissMonitor = nil
         panel.parent?.removeChildWindow(panel)
@@ -520,7 +538,8 @@ final class ToolbarView: NSView {
             matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             guard let self, self.optionsPanel != nil else { return event }
             if event.window === self.optionsPanel { return event }
-            if event.window === self.window { self.closeOptions() }
+            // 点击工具栏或点击画布任意区域（含点选序号、点选已有标注或空白）均收起面板，不遮挡操作
+            self.closeOptions()
             return event
         }
     }

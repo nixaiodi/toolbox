@@ -28,9 +28,7 @@ final class SessionCoordinator {
             switch event.type {
             case .mouseMoved:
                 let global = NSEvent.mouseLocation
-                let view = self.panelContaining(global)?.contentView as? SelectionView
-                    ?? self.activeView
-                view?.externalHoverUpdate(globalPoint: global)
+                self.dispatchHoverUpdate(globalPoint: global)
                 return event
             case .keyDown where event.keyCode == 53:
                 // F4-12：选项面板开着时 Esc 先收面板，会话保留；再按才走取消链
@@ -39,7 +37,7 @@ final class SessionCoordinator {
                    bar.isOptionsPanelShown {
                     bar.closeOptions()
                 } else {
-                    self.activeView?.escRequest()
+                    self.resolveEventTargetView()?.escRequest()
                 }
                 return nil                                  // 已消费
             case .keyDown where (event.keyCode == 51 || event.keyCode == 117)
@@ -47,7 +45,7 @@ final class SessionCoordinator {
                 // F4-12 优化#3：删除键与 Esc/⌘Z 同纪律路由——不依赖 key 窗口归属
                 //（部分环境覆盖层拿不到 key，走 responder 链的删除键会静默丢失）。
                 // 文字/注释编辑中不拦截：删除键归输入框删字符。
-                guard let view = self.activeView, view.phase == .annotating,
+                guard let view = self.resolveEventTargetView(), view.phase == .annotating,
                       !view.isTextEditing else { return event }
                 view.deleteSelectedOrTop()
                 return nil                                  // 已消费
@@ -57,7 +55,7 @@ final class SessionCoordinator {
                 // ⌘Z/⇧⌘Z 与 Esc 同纪律：不依赖 key 窗口归属直接路由
                 // （M3 实测部分环境下覆盖层拿不到 key）。文字编辑中让位给
                 // 输入框自身的文本撤销；选区阶段无标注可撤，不拦截。
-                guard let view = self.activeView, view.phase == .annotating,
+                guard let view = self.resolveEventTargetView(), view.phase == .annotating,
                       !view.isTextEditing else { return event }
                 if event.modifierFlags.contains(.shift) { view.redo() } else { view.undo() }
                 return nil                                   // 已消费
@@ -81,10 +79,32 @@ final class SessionCoordinator {
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.mouseMoved]) { [weak self] _ in
             guard let self, self.active else { return }
-            let global = NSEvent.mouseLocation
-            (self.panelContaining(global)?.contentView as? SelectionView)?
-                .externalHoverUpdate(globalPoint: global)
+            self.dispatchHoverUpdate(globalPoint: NSEvent.mouseLocation)
         }
+    }
+
+    /// 更新当前鼠标所在屏的悬停高亮，并清空其他屏残留的旧高亮
+    private func dispatchHoverUpdate(globalPoint global: NSPoint) {
+        let hitPanel = panelContaining(global)
+        for panel in panels {
+            guard let view = panel.contentView as? SelectionView else { continue }
+            if panel === hitPanel {
+                view.externalHoverUpdate(globalPoint: global)
+            } else {
+                view.clearHoverWindow()
+            }
+        }
+    }
+
+    /// 解析快捷键路由目标视图：优先已确认选区视图 → 当前 key 覆盖层 → 会话初始视图
+    private func resolveEventTargetView() -> SelectionView? {
+        if let sel = selectionView, panels.contains(where: { $0.contentView === sel }) {
+            return sel
+        }
+        if let keyView = panels.first(where: { $0.isKeyWindow })?.contentView as? SelectionView {
+            return keyView
+        }
+        return activeView
     }
 
     private func panelContaining(_ globalPoint: NSPoint) -> OverlayPanel? {
@@ -115,7 +135,7 @@ final class SessionCoordinator {
         // 副屏框选未保存时主屏再按热键不得开始新截图；Esc 取消当前会话）
         // P1-4 的「重复触发把覆盖层拍进图里」问题也随之消失（不再重入）。
         if active {
-            HUD.show("已有截图会话进行中（Esc 取消当前会话）", duration: 1.6)
+            onFeedback?("已有截图会话进行中（Esc 取消当前会话）")
             return
         }
         active = true
@@ -150,7 +170,8 @@ final class SessionCoordinator {
                 FSPerf.mark("latency,ms=\(Int((CFAbsoluteTimeGetCurrent()-Self.perfStart)*1000))")
                 self.presentOverlays(captured, windows: wins)
             } catch {
-                NSLog("❌ 冻结帧捕获失败: \(error)")
+                Logger.error("冻结帧捕获失败: \(error)", module: "Screenshot")
+                self.onFeedback?("截图捕获失败，请检查屏幕录制权限")
                 self.teardown()
             }
         }
@@ -203,10 +224,14 @@ final class SessionCoordinator {
     private func configureCallbacks(of view: SelectionView) {
         view.onSelectionConfirmed = { [weak self, weak view] rect in
             guard let self, let view else { return }
-            // F4-14：导出目标跟着「谁确认了选区」走。activeView 是会话起始时
-            // 鼠标所在那块屏的视图，多屏下按完热键再移鼠标到另一块屏框选时
-            // 两者会分叉——导出必须认确认过选区的这块屏。
+            // F4-14：导出目标跟着「谁确认了选区」走。activeView 同步跟随当前操作屏，
+            // 避免多屏下 Esc/⌘Z/⌫ 仍路由到会话起始屏。
             self.selectionView = view
+            self.activeView = view
+            if let panel = view.window as? OverlayPanel {
+                self.keyPanel = panel
+                if !panel.isKeyWindow { panel.makeKeyAndOrderFront(nil) }
+            }
             self.showToolbar(for: view, selectionRect: rect)
         }
         view.onRequestFinish = { [weak self, weak view] in
@@ -217,10 +242,11 @@ final class SessionCoordinator {
         view.onSelectionRectChanged = { [weak self, weak view] rect in
             guard let self, let view, let window = view.window,
                   let bar = self.auxPanels.compactMap({ $0 as? ToolbarPanel }).first,
-                  // NSScreen.main 可空（唤醒/拔屏瞬间）；拿不到屏幕就本轮不吸附工具栏
-                  let screenFrame = window.screen?.frame ?? NSScreen.main?.frame ?? NSScreen.screens.first?.frame else { return }
+            // NSScreen.main 可空（唤醒/拔屏瞬间）；拿不到屏幕就本轮不吸附工具栏
+            let screenFrame = window.screen?.frame ?? NSScreen.main?.frame ?? NSScreen.screens.first?.frame else { return }
             bar.snapTo(selectionGlobalRect: Self.globalRect(fromViewRect: rect, in: window),
                        screenFrame: screenFrame)
+            (bar.contentView as? ToolbarView)?.repositionOptionsIfNeeded()
         }
         // 双击空白=复制到剪贴板（2026-08-24 用户裁定：高频去向是粘贴而非存档）
         view.onRequestSaveFile = { [weak self, weak view] in
@@ -285,17 +311,6 @@ final class SessionCoordinator {
         panel.orderFrontRegardless()
         auxPanels.append(panel)
         refreshToolbarState()
-
-        // 马赛克底图：确认选区后异步像素化一次（编辑期零重复计算——设计文档 §5.2）
-        if view.mosaicBase == nil, let snap = view.exportSnapshot() {
-            let base = snap.base
-            Task.detached(priority: .userInitiated) { [weak view] in
-                let mosaic = AnnotationRenderer.pixelated(base)
-                await MainActor.run { [weak view] in
-                    view?.mosaicBase = mosaic   // 会话若已结束，视图已释放，安全忽略
-                }
-            }
-        }
     }
 
 
@@ -434,7 +449,9 @@ final class SessionCoordinator {
 
         let feedback = self.onFeedback
         Task.detached(priority: .userInitiated) {
-            let mosaic = AnnotationRenderer.pixelated(snap.base)
+            let mosaic = snap.annotations.contains { $0.kind == .mosaic }
+                ? AnnotationRenderer.pixelated(snap.base)
+                : nil
             guard let final = AnnotationRenderer.composite(
                 base: snap.base,
                 annotations: snap.annotations,
@@ -445,16 +462,16 @@ final class SessionCoordinator {
                 return
             }
             let png = ScreenCaptor.pngData(final)
-            let pixelW = final.width, pixelH = final.height
             await MainActor.run {
-                Self.presentSavePanel(png: png, pixelWidth: pixelW, pixelHeight: pixelH, onFeedback: feedback)
+                Self.presentSavePanel(png: png, onFeedback: feedback)
             }
         }
     }
 
     /// 存储面板：默认名沿用现有时间戳命名惯例；确认写盘并入库，取消无任何副作用（决策#10）
-    private static func presentSavePanel(png: Data?, pixelWidth: Int, pixelHeight: Int, onFeedback: ((String) -> Void)?) {
+    private static func presentSavePanel(png: Data?, onFeedback: ((String) -> Void)?) {
         guard let png else { onFeedback?("截图合成失败，请重试"); return }
+        NSApp.activate(ignoringOtherApps: true)
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
         panel.canCreateDirectories = true
@@ -480,13 +497,19 @@ final class SessionCoordinator {
 
     // F-4：截图历史归档已整删（copyHistory/pinHistory 为无 UI 调用的死代码，一并移除）
 
-    /// 自动保存到统一截图目录（F4-3：<数据根>/Screenshots），返回文件名
+    /// 自动保存到统一截图目录（F4-3：<数据根>/Screenshots），返回文件名（同秒冲突自动加后缀）
     static func saveToFile(_ png: Data) -> String? {
         let dir = SaveFolder.url
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyyMMdd-HHmmss"
-        let name = "工具箱截图-\(fmt.string(from: Date())).png"
+        let base = "工具箱截图-\(fmt.string(from: Date()))"
+        var name = "\(base).png"
+        var index = 2
+        while FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path) {
+            name = "\(base)-\(index).png"
+            index += 1
+        }
         do {
             try png.write(to: dir.appendingPathComponent(name))
             return name
@@ -519,5 +542,7 @@ final class SessionCoordinator {
         toolbarOwner = nil
         keyPanel = nil
         active = false
+        let c = captor
+        Task { await c.invalidateCache() }
     }
 }

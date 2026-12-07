@@ -26,7 +26,7 @@ public enum AnnotationRenderer {
         let w = base.width, h = base.height
         let canvasRect = CGRect(x: 0, y: 0, width: w, height: h)
         let scale = CGFloat(w) / max(selectionPointWidth, 1)
-        guard let ctx = makeContext(width: w, height: h) else { return nil }
+        guard let ctx = makeContext(width: w, height: h, colorSpace: base.colorSpace) else { return nil }
         ctx.draw(base, in: canvasRect)
 
         let hasErase = annotations.contains { $0.kind == .eraser }
@@ -35,7 +35,8 @@ public enum AnnotationRenderer {
             guard let layer = annotationLayer(annotations: annotations,
                                               canvasRect: canvasRect,
                                               scale: scale,
-                                              mosaicImage: mosaicImage) else { return nil }
+                                              mosaicImage: mosaicImage,
+                                              colorSpace: base.colorSpace) else { return nil }
             ctx.draw(layer, in: canvasRect)
         } else {
             drawAnnotations(items: annotations, in: ctx,
@@ -61,9 +62,11 @@ public enum AnnotationRenderer {
     private static func annotationLayer(annotations: [Annotation],
                                         canvasRect: CGRect,
                                         scale: CGFloat,
-                                        mosaicImage: CGImage?) -> CGImage? {
+                                        mosaicImage: CGImage?,
+                                        colorSpace: CGColorSpace? = nil) -> CGImage? {
         guard let ctx = makeContext(width: Int(canvasRect.width),
-                                    height: Int(canvasRect.height)) else { return nil }
+                                    height: Int(canvasRect.height),
+                                    colorSpace: colorSpace) else { return nil }
         renderStack(items: annotations, in: ctx,
                     canvasRect: canvasRect, scale: scale, mosaicImage: mosaicImage)
         return ctx.makeImage()
@@ -100,7 +103,7 @@ public enum AnnotationRenderer {
                                     canvasRect: CGRect,
                                     scale: CGFloat,
                                     mosaicImage: CGImage?) {
-        setAnnotationShadow(ctx)
+        setAnnotationShadow(ctx, scale: scale)
         for item in items {
             if item.kind == .eraser {
                 applySingleEraser(item, in: ctx, canvasRect: canvasRect, scale: scale)
@@ -118,7 +121,7 @@ public enum AnnotationRenderer {
                                 canvasRect: CGRect,
                                 pointToPixel scale: CGFloat,
                                 mosaicImage: CGImage?) {
-        setAnnotationShadow(ctx)
+        setAnnotationShadow(ctx, scale: scale)
         for item in items where item.kind != .eraser {
             drawSingleItem(item, in: ctx,
                            canvasRect: canvasRect, pointToPixel: scale,
@@ -127,8 +130,9 @@ public enum AnnotationRenderer {
     }
 
     /// 阴影：让标注在任何背景上都有辨识度（CleanShot 风格）
-    private static func setAnnotationShadow(_ ctx: CGContext) {
-        ctx.setShadow(offset: CGSize(width: 1.5, height: -1.5), blur: 2.5,
+    private static func setAnnotationShadow(_ ctx: CGContext, scale: CGFloat = 1) {
+        let s = max(1, scale)
+        ctx.setShadow(offset: CGSize(width: 1.5 * s, height: -1.5 * s), blur: 2.5 * s,
                       color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.30))
     }
 
@@ -180,17 +184,20 @@ public enum AnnotationRenderer {
                     ctx.setStrokeColor(color); ctx.setLineWidth(lw); ctx.setLineCap(.round)
                     ctx.move(to: from)
                     for i in 1..<(item.points.count - 1) { ctx.addLine(to: px(item.points[i])) }
-                    ctx.addLine(to: px(item.points[item.points.count - 2]))
                     ctx.strokePath()
                 }
                 let prev = px(item.points[item.points.count - 2])
+                let segLen = hypot(to.x - prev.x, to.y - prev.y)
                 let angle = atan2(to.y - prev.y, to.x - prev.x)
-                let head = lw * 3.4
+                // 短箭头防杆身反向穿出三角头底边：长度不足时等比缩减头长
+                let head = min(lw * 3.4, max(lw * 1.4, segLen * 0.65))
                 let base = CGPoint(x: to.x - head * cos(angle), y: to.y - head * sin(angle))
-                ctx.setStrokeColor(color)
-                ctx.setLineWidth(lw)
-                ctx.setLineCap(.round)
-                ctx.move(to: from); ctx.addLine(to: base); ctx.strokePath()
+                if segLen > head {
+                    ctx.setStrokeColor(color)
+                    ctx.setLineWidth(lw)
+                    ctx.setLineCap(.round)
+                    ctx.move(to: prev); ctx.addLine(to: base); ctx.strokePath()
+                }
                 let a1 = CGPoint(x: to.x - head * cos(angle - 0.45), y: to.y - head * sin(angle - 0.45))
                 let a2 = CGPoint(x: to.x - head * cos(angle + 0.45), y: to.y - head * sin(angle + 0.45))
                 ctx.setFillColor(color)
@@ -280,10 +287,12 @@ public enum AnnotationRenderer {
                 // 宽度=冻结的换行宽度（保留用户看到的换行版式）；高度=按当前字号实时重测——
                 // 字号被滚轮改过而框未跟上、或 TextKit/CT 行高亚像素差致整行被丢弃时，
                 // 框高永远装得下文字（修复文字隐形 / 文字溢出框外）。
-                let dx = originRaw.x - anchorRaw.x, dy = originRaw.y - anchorRaw.y
-                let side: CalloutLayout.Side = abs(dx) >= abs(dy)
-                    ? (dx > 0 ? .right : .left) : (dy > 0 ? .top : .bottom)
                 let storedSize = item.calloutBoxSize.map { CGSize(width: $0.width * scale, height: $0.height * scale) }
+                // 优先用框体中心点推导方位，与视图编辑期同源，避免左/右侧高框误判为上方
+                let roughSize = storedSize ?? CGSize(width: CalloutLayout.minBoxWidth * scale, height: fs * 1.6)
+                let roughBox = CGRect(x: originRaw.x, y: originRaw.y - roughSize.height,
+                                      width: roughSize.width, height: roughSize.height)
+                let side = CalloutLayout.derivedSide(anchor: anchorRaw, boxRect: roughBox, isYUp: true)
                 let width: CGFloat
                 if let storedW = storedSize?.width, storedW > 1 {
                     width = max(storedW, CalloutLayout.minBoxWidth * scale)
@@ -326,11 +335,10 @@ public enum AnnotationRenderer {
                 ctx.addPath(tailPath)
                 ctx.strokePath()
 
-                // 框体（后画=盖住尾巴基座，无拼接缝）
+                // 框体（后画=盖住尾巴基座，无拼接缝；圆角随 scale 同步放大）
                 let body = CGMutablePath()
-                body.addRoundedRect(in: box,
-                                    cornerWidth: CalloutLayout.cornerRadius(fontSize: fs),
-                                    cornerHeight: CalloutLayout.cornerRadius(fontSize: fs))
+                let cr = CalloutLayout.cornerRadius(fontSize: fs) * scale
+                body.addRoundedRect(in: box, cornerWidth: cr, cornerHeight: cr)
                 ctx.addPath(body)
                 ctx.fillPath()
 
@@ -432,10 +440,17 @@ public enum AnnotationRenderer {
         }
     }
 
-    private static func makeContext(width: Int, height: Int) -> CGContext? {
-        CGContext(data: nil, width: width, height: height,
-                  bitsPerComponent: 8, bytesPerRow: 0,
-                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    private static func makeContext(width: Int, height: Int, colorSpace: CGColorSpace? = nil) -> CGContext? {
+        if let cs = colorSpace, cs.model == .rgb,
+           let ctx = CGContext(data: nil, width: width, height: height,
+                               bitsPerComponent: 8, bytesPerRow: 0,
+                               space: cs,
+                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+            return ctx
+        }
+        return CGContext(data: nil, width: width, height: height,
+                         bitsPerComponent: 8, bytesPerRow: 0,
+                         space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
     }
 }
