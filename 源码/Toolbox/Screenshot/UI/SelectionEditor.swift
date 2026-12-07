@@ -94,13 +94,19 @@ extension SelectionView {
     private func eraserStroke(_ e: Annotation, touches ann: Annotation,
                               rx: CGFloat, ry: CGFloat) -> Bool {
         let brushR = max(e.width * 2.2, 8) / 2        // 渲染器 brushLineWidth 的一半（点）
+        // 框选/画笔快速 AABB 预筛：不相交直接跳过 1600 点采样循环
+        let annBounds = elementRoughBounds(ann)
+        if !annBounds.isEmpty, let eraseBounds = eraserRoughBounds(e, expandPt: e.eraserRect ? 0 : brushR),
+           !eraseBounds.intersects(annBounds) {
+            return false
+        }
         // 快路径：框选模式且元素粗包围盒整体落在擦除矩形内 → 必然被擦（免采样）
         if e.eraserRect, e.points.count >= 2 {
             let a = viewPoint(fromNormalized: e.points[0])
             let b = viewPoint(fromNormalized: e.points[1])
             let eraseRect = NSRect(x: min(a.x, b.x), y: min(a.y, b.y),
                                    width: abs(b.x - a.x), height: abs(b.y - a.y))
-            if eraseRect.contains(elementRoughBounds(ann)) { return true }
+            if eraseRect.contains(annBounds) { return true }
         }
         let rPt = e.eraserRect ? 0 : brushR           // 框选为填充区域采样，不外扩；画笔按通道半径外扩
         for p in eraserCoverageSamples(e) {
@@ -176,6 +182,20 @@ extension SelectionView {
         }
     }
 
+    /// 橡皮擦自身粗包围盒（视图点），用于相交预筛
+    private func eraserRoughBounds(_ e: Annotation, expandPt: CGFloat) -> NSRect? {
+        guard !e.points.isEmpty else { return nil }
+        let vs = e.points.map { viewPoint(fromNormalized: $0) }
+        var minX = vs[0].x, maxX = vs[0].x, minY = vs[0].y, maxY = vs[0].y
+        for p in vs {
+            minX = min(minX, p.x); maxX = max(maxX, p.x)
+            minY = min(minY, p.y); maxY = max(maxY, p.y)
+        }
+        let pad = expandPt + 8
+        return NSRect(x: minX - pad, y: minY - pad,
+                      width: maxX - minX + pad * 2, height: maxY - minY + pad * 2)
+    }
+
     /// 元素粗包围盒（视图点）：供框选快路径的"整体在擦除矩形内"判定。
     private func elementRoughBounds(_ ann: Annotation) -> NSRect {
         switch ann.kind {
@@ -225,15 +245,19 @@ extension SelectionView {
         return nil
     }
 
-    /// 文字包围盒估计（视图点）：锚点=视觉左上角，CJK 字宽≈字号
+    /// 文字包围盒精确计算（视图点）：复用 CalloutLayout.textSize 与渲染器同源测量
     private func textHitBox(_ ann: Annotation) -> NSRect {
         guard let anchor = ann.points.first else { return .zero }
         let fs = max(9, ann.width * 3.6)
         let text = ann.text ?? ""
-        let w = max(fs * 1.2, CGFloat(text.count) * fs * 1.02)
+        let measured = CalloutLayout.textSize(text: text.isEmpty ? " " : text,
+                                              fontSize: fs,
+                                              maxWidth: .greatestFiniteMagnitude)
+        let w = max(fs * 0.8, measured.width)
+        let h = max(fs * 1.25, measured.height)
         let origin = viewPoint(fromNormalized: anchor)
-        return NSRect(x: origin.x - 6, y: origin.y - fs * 1.35 - 4,
-                      width: w + 12, height: fs * 1.5 + 8)
+        return NSRect(x: origin.x - 4, y: origin.y - h - 2,
+                      width: w + 8, height: h + 4)
     }
 
     /// 数字圆圈命中（视图点）：半径取渲染半径的视图近似值
@@ -402,6 +426,28 @@ extension SelectionView {
             dash.stroke()
         }
 
+        // 文字选中虚线框（补齐零提示环境下的选中可见性）
+        if ann.kind == .text, !isTextEditing {
+            let r = textHitBox(ann)
+            let dash = NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4)
+            dash.setLineDash([4, 4], count: 2, phase: 0)
+            accent.setStroke()
+            dash.lineWidth = 1
+            dash.stroke()
+        }
+
+        // 数字序号选中外圈
+        if ann.kind == .counter, let center = ann.points.first {
+            let c = viewPoint(fromNormalized: center)
+            let r = max(9, ann.width * 2.4) + 4
+            let ring = NSBezierPath(ovalIn: NSRect(x: c.x - r, y: c.y - r,
+                                                   width: r * 2, height: r * 2))
+            ring.setLineDash([4, 3], count: 2, phase: 0)
+            accent.setStroke()
+            ring.lineWidth = 1.2
+            ring.stroke()
+        }
+
         // 注释（F4-9）：框体虚线框 + 锚点小圈（无把手，整体拖动；圈径随红点实际尺寸）
         // 行内编辑中不画（2026-09-07 用户规格）：深色编辑器本体即视觉，
         // 虚线叠在气泡上且与生长中的框错位，反而破坏美观
@@ -486,18 +532,8 @@ extension SelectionView {
                 NSBezierPath(rect: s).stroke()
             }
 
-            // 尺寸标签（复用选区阶段样式）
-            let label = "\(Int(r.width)) × \(Int(r.height))"
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
-                .foregroundColor: NSColor.white,
-                .backgroundColor: NSColor.black.withAlphaComponent(0.55),
-            ]
-            let size = label.size(withAttributes: attrs)
-            var origin = NSPoint(x: r.minX, y: r.maxY + 6)
-            if origin.y + size.height > bounds.maxY { origin.y = r.minY - size.height - 4 }
-            origin.x = min(origin.x, bounds.maxX - size.width - 4)
-            label.draw(at: origin, withAttributes: attrs)
+            // 尺寸标签（复用深空液态胶囊样式）
+            drawGlassSizePill(for: r)
         }
 
         // 光标指示环（两种模式都显示）

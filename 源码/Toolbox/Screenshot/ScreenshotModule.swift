@@ -33,6 +33,7 @@ final class ScreenshotModule {
 
     private var started = false
     private var cancellables = Set<AnyCancellable>()
+    private var sleepObserver: NSObjectProtocol?
     /// 宿主设置服务（bind 时注入；「暂停功能」语义与其他模块一致）
     private weak var settings: SettingsService?
 
@@ -76,6 +77,17 @@ final class ScreenshotModule {
             NSLog("⚠️ 截图默认热键被占用，已回退: \(hk.action.rawValue) → \(hk.combo.displayFull)")
         }
         Logger.info("截图模块已启动（\(fallbackHotkeys.count) 个热键就绪）", module: "Screenshot")
+        if sleepObserver == nil {
+            sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.coordinator.isActive else { return }
+                    self.coordinator.teardown()
+                    Logger.info("系统即将休眠，已自动收尾进行中的截图会话", module: "Screenshot")
+                }
+            }
+        }
     }
 
     /// 停用模块：注销全部热键并结束进行中的会话（贴图保留——用户可能还要看）。
@@ -83,6 +95,10 @@ final class ScreenshotModule {
         guard started else { return }
         started = false
         Self.active = nil
+        if let observer = sleepObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            sleepObserver = nil
+        }
         hotkeys.unregisterAll()
         if coordinator.isActive {
             coordinator.teardown()
@@ -127,6 +143,13 @@ final class ScreenshotModule {
     /// 应用新组合：注册 + 持久化 + HUD 反馈。失败（被占用等）返回 false，原组合保持。
     @discardableResult
     func applyCombo(_ action: HotkeyAction, combo: HotkeyCombo) -> Bool {
+        // 禁止将两个截图动作绑定到同一个组合键
+        for other in HotkeyAction.allCases where other != action {
+            if effectiveCombos[other] == combo {
+                ToastHUD.show("❌ 该组合已被「\(other.displayName)」占用", duration: 2.2)
+                return false
+            }
+        }
         do {
             let final = try hotkeys.register(action, combo: combo)
             HotkeyStore.save(final, for: action)
@@ -140,14 +163,25 @@ final class ScreenshotModule {
         }
     }
 
+    /// 恢复所有热键为默认组合并清除自定义覆盖
+    func resetCombosToDefaults() {
+        for action in HotkeyAction.allCases {
+            HotkeyStore.remove(action)
+        }
+        fallbackHotkeys = hotkeys.registerWithOverrides()
+        ToastHUD.show("✓ 已恢复默认截图快捷键", duration: 2.2)
+        Logger.info("截图快捷键已重置为默认组合", module: "Screenshot")
+    }
+
     func openSaveFolder() {
         SaveFolder.reveal()
     }
 
-    /// 当前生效热键表（Popover 展示用）：持久化覆盖优先于启动注册表
+    /// 当前生效热键表（Popover 展示用）：实际已注册生效的组合优先于持久化覆盖，
+    /// 确保启动冲突回退时面板如实显示当前生效组合。
     var effectiveCombos: [HotkeyAction: HotkeyCombo] {
-        var combos = hotkeys.registeredCombos()
-        for (a, c) in HotkeyStore.loadAll() { combos[a] = c }
+        var combos = HotkeyStore.loadAll()
+        for (a, c) in hotkeys.registeredCombos() { combos[a] = c }
         return combos
     }
 

@@ -42,8 +42,13 @@ final class PinController {
             matching: .keyDown
         ) { [weak self] event in
             guard let self, !self.pins.isEmpty else { return event }
-            guard event.keyCode == 13,                      // W
-                  event.modifierFlags.contains(.command) else { return event }
+            // 仅纯 ⌘W（排除 ⇧⌘W/⌥⌘W 等组合），且不能在截图会话中或有其他可关闭普通窗口持焦时截胡
+            guard event.keyCode == 13,
+                  event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+                  self.coordinator?.isActive != true else { return event }
+            if let keyWin = NSApp.keyWindow, !(keyWin is PinPanel), keyWin.styleMask.contains(.closable) {
+                return event
+            }
             self.closePinUnderCursorOrNewest()
             return nil                                      // 已消费
         }
@@ -99,25 +104,38 @@ final class PinView: NSView {
 
     private let image: CGImage
     private weak var controller: PinController?
+    private var isHovered = false
 
     init(image: CGImage, controller: PinController) {
         self.image = image
         self.controller = controller
         super.init(frame: NSRect(origin: .zero,
                                  size: NSSize(width: image.width, height: image.height)))
-        // 光标反馈跟踪区（inVisibleRect 随缩放自动更新；零轮询）
+        // 光标反馈 + 悬停显示角标跟踪区（inVisibleRect 随缩放自动更新；零轮询）
         addTrackingArea(NSTrackingArea(rect: .zero,
-                                       options: [.activeAlways, .cursorUpdate, .inVisibleRect],
+                                       options: [.activeAlways, .cursorUpdate, .mouseEnteredAndExited, .inVisibleRect],
                                        owner: self, userInfo: nil))
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         NSImage(cgImage: image,
                 size: NSSize(width: image.width, height: image.height)).draw(
             in: bounds, from: .zero, operation: .copy, fraction: 1)
-        drawCornerGrips()
+        if isHovered || resizeGesture != nil {
+            drawCornerGrips()
+        }
     }
 
     // MARK: - 四角拖拽缩放（等比，对角锚定）
@@ -253,43 +271,18 @@ final class PinView: NSView {
     }
 
     @objc private func copyAction() {
-        if let png = ScreenCaptor.pngData(renderCurrent()) { Clipboard.write(png) }
-        // 2026-09-18 用户裁定：导出后的描述性提示不保留
+        // 导出保留原始高清分辨率，不受当前窗口缩放或 1x 屏降采样影响
+        if let png = ScreenCaptor.pngData(image) { Clipboard.write(png) }
     }
 
     @objc private func saveAction() {
-        guard let png = ScreenCaptor.pngData(renderCurrent()),
+        guard let png = ScreenCaptor.pngData(image),
               SessionCoordinator.saveToFile(png) != nil else {
             controller?.coordinator?.onFeedback?("保存失败，请检查目录权限")
             return
         }
-        // 2026-09-18 用户裁定：保存成功后的路径/信息提示不保留
     }
 
     @objc private func closeSelfAction() { performClose() }
     @objc private func closeAllAction() { controller?.closeAll() }
-
-    /// 以当前缩放渲染成图（位图上下文按窗口 backing 分辨率输出）
-    private func renderCurrent() -> CGImage {
-        guard let win = window else { return image }
-        let sf = win.backingScaleFactor
-        let w = max(1, Int(bounds.width * sf))
-        let h = max(1, Int(bounds.height * sf))
-        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
-                                         bitsPerSample: 8, samplesPerPixel: 4,
-                                         hasAlpha: true, isPlanar: false,
-                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
-              let ctx = NSGraphicsContext(bitmapImageRep: rep)
-        else { return image }
-        rep.size = bounds.size
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = ctx
-        NSColor.clear.setFill()
-        bounds.fill()
-        NSImage(cgImage: image,
-                size: NSSize(width: image.width, height: image.height)).draw(
-            in: bounds, from: .zero, operation: .copy, fraction: 1)
-        NSGraphicsContext.restoreGraphicsState()
-        return rep.cgImage ?? image
-    }
 }

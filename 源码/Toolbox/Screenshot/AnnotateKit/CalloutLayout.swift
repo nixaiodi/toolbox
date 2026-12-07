@@ -29,7 +29,22 @@ public enum CalloutLayout {
     public static let boxCornerRadius: CGFloat = 10
     public static func cornerRadius(fontSize: CGFloat) -> CGFloat { boxCornerRadius }
 
-    /// 框内文字颜色（跟色板打通；黑色在深框上不可读 → 回落白色）。
+    /// 气泡玻璃染色底色（与工具栏 / 二级面板同源深空灰 #16161D，叠于磨砂底层上呈一致液态玻璃质感）
+    public static var bubbleFillCGColor: CGColor {
+        CGColor(srgbRed: 0.086, green: 0.086, blue: 0.114, alpha: 0.68)
+    }
+
+    /// 无背景底层（如孤立透明层渲染测试）时的回退气泡底色，维持工具栏同色号且具备高对比度
+    public static var bubbleFallbackFillCGColor: CGColor {
+        CGColor(srgbRed: 0.086, green: 0.086, blue: 0.114, alpha: 0.84)
+    }
+
+    /// 气泡外缘玻璃发丝高光描边（与工具栏 / 尺寸胶囊同源纯白高光边）
+    public static var bubbleRimCGColor: CGColor {
+        CGColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.25)
+    }
+
+    /// 框内文字颜色（跟色板打通；黑色在深框上不可读 → 回落纯净亮白）。
     /// 越界索引（≥colors.count，本质是被钳到"黑"）同样回落白色，杜绝"黑字黑框"隐形。
     public static func textColor(paletteIndex: Int) -> NSColor {
         if paletteIndex < 0 || paletteIndex >= Palette.colors.count { return NSColor.white }
@@ -190,6 +205,18 @@ public enum CalloutLayout {
         }
         return weldOrigin(size: size, side: side, anchorView: anchorView, lead: lead,
                           selectionBounds: selectionBounds)
+    }
+
+    /// 由存量几何推导气泡相对锚点的方位（框中心相对锚点）。
+    /// - Parameter isYUp: true 表示传入的 `anchor` 与 `boxRect` 处于 y 向上坐标系（NSView / CGContext）；
+    ///                    false 表示 y 向下坐标系。
+    public static func derivedSide(anchor: CGPoint, boxRect: CGRect, isYUp: Bool = true) -> Side {
+        let dx = boxRect.midX - anchor.x
+        let dy = boxRect.midY - anchor.y
+        if abs(dx) >= abs(dy) {
+            return dx >= 0 ? .right : .left
+        }
+        return isYUp ? (dy >= 0 ? .top : .bottom) : (dy >= 0 ? .bottom : .top)
     }
 
     // MARK: - 方案④ 迷你圆头尾（纯相对几何，坐标空间无关）

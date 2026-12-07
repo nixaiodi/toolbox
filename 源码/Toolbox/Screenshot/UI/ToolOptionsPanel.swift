@@ -12,6 +12,7 @@ struct ToolPanelState {
     var arrowLine: Bool = false
     var rectEllipse: Bool = false
     var mosaicRect: Bool = true
+    var mosaicStyle: MosaicStyle = .pixel
     var eraserRect: Bool = true
 }
 
@@ -48,30 +49,31 @@ final class ToolOptionsContentView: NSView {
     var setArrowLine: (Bool) -> Void = { _ in }
     var setRectEllipse: (Bool) -> Void = { _ in }
     var setMosaicRect: (Bool) -> Void = { _ in }
+    var setMosaicStyle: (MosaicStyle) -> Void = { _ in }
     var setEraserRect: (Bool) -> Void = { _ in }
 
     private let kind: ToolKind
     private var colorRow: ColorDotsRow?
     private var sliderRow: SliderRow?
     private var shapeRow: ShapeSegmentRow?
+    private var styleRow: MosaicStyleRow?
+    private let contentStack = NSStackView()
 
     init(kind: ToolKind, state: ToolPanelState) {
         self.kind = kind
         super.init(frame: .zero)
         wantsLayer = true
-        appearance = NSAppearance(named: .darkAqua)   // 固定深空底 → 图标 labelColor 恒为白（浅色外观不隐形）
-        layer?.backgroundColor = NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114,
-                                         alpha: 0.92).cgColor   // 深空色调（与 F4-8 色板同源）
-        layer?.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
-        layer?.borderWidth = 1
+        // macOS 26+ 原生液态玻璃底座（圆角 14）；14–15 自动回退直角深空玻璃
+        let tint = NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114, alpha: 0.62)
+        let backdrop = GlassBackdrop.install(in: self, cornerRadius: 14, tintColor: tint)
+        let host = backdrop.contentHost
 
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 8
-        stack.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
+        contentStack.orientation = .vertical
+        contentStack.alignment = .leading
+        contentStack.spacing = 8
+        contentStack.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(contentStack)
 
         switch kind {
         case .arrow:
@@ -83,8 +85,8 @@ final class ToolOptionsContentView: NSView {
             row.setSelected(state.arrowLine ? 1 : 0)
             row.onSelect = { [weak self] i in self?.setArrowLine(i == 1) }
             shapeRow = row
-            stack.addArrangedSubview(combinedShapeSliderRow(shape: row, state: state))
-            addColors(to: stack, state: state)
+            contentStack.addArrangedSubview(combinedShapeSliderRow(shape: row, state: state))
+            addColors(to: contentStack, state: state)
         case .rectangle:
             let row = ShapeSegmentRow(
                 options: [(ToolbarIcons.rectIcon(), "方框：拖拽框选标注"),
@@ -93,10 +95,10 @@ final class ToolOptionsContentView: NSView {
             row.setSelected(state.rectEllipse ? 1 : 0)
             row.onSelect = { [weak self] i in self?.setRectEllipse(i == 1) }
             shapeRow = row
-            stack.addArrangedSubview(combinedShapeSliderRow(shape: row, state: state))
-            addColors(to: stack, state: state)
+            contentStack.addArrangedSubview(combinedShapeSliderRow(shape: row, state: state))
+            addColors(to: contentStack, state: state)
         case .text, .counter, .callout:
-            addColorAndSlider(to: stack, state: state)
+            addColorAndSlider(to: contentStack, state: state)
         case .mosaic:
             // 2026-09 用户规格：大小滑条恒常驻（不再要求切到画笔模式才能调），
             // 与模式切换合并一行；滑条对框选态即边框粗细，语义连续
@@ -107,7 +109,12 @@ final class ToolOptionsContentView: NSView {
             row.setSelected(state.mosaicRect ? 0 : 1)
             row.onSelect = { [weak self] i in self?.setMosaicRect(i == 0) }
             shapeRow = row
-            stack.addArrangedSubview(combinedShapeSliderRow(shape: row, state: state))
+            contentStack.addArrangedSubview(combinedShapeSliderRow(shape: row, state: state))
+            let styles = MosaicStyleRow()
+            styles.setSelected(state.mosaicStyle)
+            styles.onSelect = { [weak self] s in self?.setMosaicStyle(s) }
+            styleRow = styles
+            contentStack.addArrangedSubview(styles)
         case .eraser:
             let row = ShapeSegmentRow(
                 options: [(toolIcon(.eraser, rect: true), "框选擦除：拖拽框选还原原图"),
@@ -116,18 +123,20 @@ final class ToolOptionsContentView: NSView {
             row.setSelected(state.eraserRect ? 0 : 1)
             row.onSelect = { [weak self] i in self?.setEraserRect(i == 0) }
             shapeRow = row
-            stack.addArrangedSubview(combinedShapeSliderRow(shape: row, state: state))
+            contentStack.addArrangedSubview(combinedShapeSliderRow(shape: row, state: state))
         }
 
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            contentStack.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            contentStack.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            contentStack.topAnchor.constraint(equalTo: host.topAnchor),
+            contentStack.bottomAnchor.constraint(equalTo: host.bottomAnchor),
         ])
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override var fittingSize: NSSize { contentStack.fittingSize }
 
     private func addColorAndSlider(to stack: NSStackView, state: ToolPanelState) {
         addColors(to: stack, state: state)
@@ -177,6 +186,7 @@ final class ToolOptionsContentView: NSView {
         case .rectangle: shapeRow?.setSelected(state.rectEllipse ? 1 : 0)
         case .mosaic:
             shapeRow?.setSelected(state.mosaicRect ? 0 : 1)   // 滑条恒常驻，只切模式
+            styleRow?.setSelected(state.mosaicStyle)
         case .eraser:
             shapeRow?.setSelected(state.eraserRect ? 0 : 1)
         default: break
@@ -186,7 +196,17 @@ final class ToolOptionsContentView: NSView {
 
 // MARK: - 行组件
 
-/// 六色行（样式与 F4-8 色板一致：20pt 圆点 + 选中白描边加粗）
+/// 物理回弹按钮（二级面板色点与形态段共用）
+private final class SpringOptionButton: NSButton {
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { super.mouseDown(with: event); return }
+        LiquidMotion.animatePress(layer: layer, size: bounds.size, pressed: true)
+        super.mouseDown(with: event)
+        LiquidMotion.animatePress(layer: layer, size: bounds.size, pressed: false)
+    }
+}
+
+/// 六色行（样式与 F4-8 色板一致：20pt 圆点 + 选中白描边加粗 + 物理回弹）
 final class ColorDotsRow: NSView {
 
     var selectColor: (Int) -> Void = { _ in }
@@ -201,7 +221,7 @@ final class ColorDotsRow: NSView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         for (i, entry) in Palette.colors.enumerated() {
-            let b = NSButton(title: "", target: self, action: #selector(dotTapped(_:)))
+            let b = SpringOptionButton(title: "", target: self, action: #selector(dotTapped(_:)))
             b.tag = i
             b.isBordered = false
             b.wantsLayer = true
@@ -256,16 +276,16 @@ final class ShapeSegmentRow: NSView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         for (i, entry) in options.enumerated() {
-            let b = NSButton(title: "", target: self, action: #selector(tap(_:)))
+            let b = SpringOptionButton(title: "", target: self, action: #selector(tap(_:)))
             b.tag = i
             b.image = entry.icon
             b.imagePosition = .imageOnly
             b.isBordered = false
             b.wantsLayer = true
-            b.layer?.cornerRadius = 6
+            b.layer?.cornerRadius = 8
             b.layer?.backgroundColor = NSColor.clear.cgColor
             b.layer?.borderWidth = 1
-            b.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
+            b.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
             b.toolTip = entry.tip
             buttons.append(b)
             stack.addArrangedSubview(b)
@@ -293,16 +313,95 @@ final class ShapeSegmentRow: NSView {
     private func applySelected() {
         for (j, b) in buttons.enumerated() {
             let on = (j == selected)
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.16)
             b.layer?.backgroundColor = on
                 ? NSColor(srgbRed: 0.04, green: 0.52, blue: 1.00, alpha: 0.85).cgColor   // Spectrum.blue
-                : NSColor.clear.cgColor
-            b.layer?.borderColor = NSColor.white.withAlphaComponent(on ? 0.9 : 0.12).cgColor
+                : NSColor.white.withAlphaComponent(0.06).cgColor
+            b.layer?.borderColor = NSColor.white.withAlphaComponent(on ? 0.85 : 0.14).cgColor
+            b.layer?.shadowColor = NSColor(srgbRed: 0.04, green: 0.52, blue: 1.00, alpha: 1).cgColor
+            b.layer?.shadowOpacity = on ? 0.45 : 0
+            b.layer?.shadowRadius = on ? 6 : 0
+            b.layer?.shadowOffset = .zero
+            CATransaction.commit()
         }
     }
 
     @objc private func tap(_ sender: NSButton) {
         setSelected(sender.tag)
         onSelect(sender.tag)
+    }
+}
+
+/// 马赛克风格三段选择行：「像素格 / 毛玻璃 / 晶格体」
+final class MosaicStyleRow: NSView {
+
+    var onSelect: (MosaicStyle) -> Void = { _ in }
+    private var buttons: [NSButton] = []
+    private var selected: MosaicStyle = .pixel
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        let stack = NSStackView()
+        stack.orientation = .horizontal
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        for style in MosaicStyle.allCases {
+            let b = SpringOptionButton(title: style.displayName, target: self, action: #selector(tap(_:)))
+            b.tag = style.rawValue
+            b.isBordered = false
+            b.wantsLayer = true
+            b.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+            b.contentTintColor = .white
+            b.layer?.cornerRadius = 7
+            b.layer?.borderWidth = 1
+            b.toolTip = "打码样式：\(style.displayName)"
+            buttons.append(b)
+            stack.addArrangedSubview(b)
+            NSLayoutConstraint.activate([
+                b.widthAnchor.constraint(equalToConstant: 56),
+                b.heightAnchor.constraint(equalToConstant: 24),
+            ])
+        }
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        applySelected()
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    func setSelected(_ style: MosaicStyle) {
+        selected = style
+        applySelected()
+    }
+
+    private func applySelected() {
+        for b in buttons {
+            let on = (b.tag == selected.rawValue)
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.16)
+            b.layer?.backgroundColor = on
+                ? NSColor(srgbRed: 0.04, green: 0.52, blue: 1.00, alpha: 0.85).cgColor
+                : NSColor.white.withAlphaComponent(0.08).cgColor
+            b.layer?.borderColor = NSColor.white.withAlphaComponent(on ? 0.85 : 0.14).cgColor
+            b.layer?.shadowColor = NSColor(srgbRed: 0.04, green: 0.52, blue: 1.00, alpha: 1).cgColor
+            b.layer?.shadowOpacity = on ? 0.42 : 0
+            b.layer?.shadowRadius = on ? 5 : 0
+            b.layer?.shadowOffset = .zero
+            CATransaction.commit()
+        }
+    }
+
+    @objc private func tap(_ sender: NSButton) {
+        guard let style = MosaicStyle(rawValue: sender.tag) else { return }
+        setSelected(style)
+        onSelect(style)
     }
 }
 
