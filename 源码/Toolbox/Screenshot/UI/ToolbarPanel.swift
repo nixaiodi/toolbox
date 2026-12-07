@@ -249,6 +249,7 @@ final class ToolbarView: NSView {
         var setArrowLine: (Bool) -> Void = { _ in }        // F4-12：箭头⇄直线
         var setRectEllipse: (Bool) -> Void = { _ in }      // F4-12：方框⇄圆形
         var setMosaicRect: (Bool) -> Void = { _ in }       // F4-12：马赛克 方框⇄画笔
+        var setMosaicStyle: (MosaicStyle) -> Void = { _ in }   // 马赛克样式（像素格/毛玻璃/晶格体）
         var setEraserRect: (Bool) -> Void = { _ in }       // F4-12：橡皮擦 方框⇄画笔
         var undo: () -> Void = {}
         var redo: () -> Void = {}
@@ -554,7 +555,8 @@ final class ToolbarView: NSView {
     func refresh(tool: ToolKind?, colorIndex: Int, strokeWidth: CGFloat,
                  canUndo: Bool, canRedo: Bool,
                  arrowLine: Bool = false, rectEllipse: Bool = false,
-                 mosaicRect: Bool = false, eraserRect: Bool = false) {
+                 mosaicRect: Bool = false, mosaicStyle: MosaicStyle = .pixel,
+                 eraserRect: Bool = false) {
         // 无工具态（tool=nil）时所有药丸熄灭：拖动选区移动、点元素编辑
         let idx = tool.flatMap { ToolKind.allCases.firstIndex(of: $0) }
         let idxChanged = (idx != selectedToolIndex)
@@ -578,7 +580,8 @@ final class ToolbarView: NSView {
         // F4-12：二级选项面板开着 → 同步当前状态（滑条拖动中内部自行短路防打架）
         refreshState = ToolPanelState(colorIndex: colorIndex, width: strokeWidth,
                                       arrowLine: arrowLine, rectEllipse: rectEllipse,
-                                      mosaicRect: mosaicRect, eraserRect: eraserRect)
+                                      mosaicRect: mosaicRect, mosaicStyle: mosaicStyle,
+                                      eraserRect: eraserRect)
         if optionsPanel != nil { optionsContent?.sync(state: refreshState) }
     }
 
@@ -661,6 +664,7 @@ final class ToolbarView: NSView {
         content.setArrowLine = { [weak self] b in self?.handlers.setArrowLine(b) }
         content.setRectEllipse = { [weak self] b in self?.handlers.setRectEllipse(b) }
         content.setMosaicRect = { [weak self] b in self?.handlers.setMosaicRect(b) }
+        content.setMosaicStyle = { [weak self] s in self?.handlers.setMosaicStyle(s) }
         content.setEraserRect = { [weak self] b in self?.handlers.setEraserRect(b) }
         optionsContent = content
 

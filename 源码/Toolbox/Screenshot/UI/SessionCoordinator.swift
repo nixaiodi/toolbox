@@ -270,6 +270,7 @@ final class SessionCoordinator {
             setArrowLine: { [weak view] b in view?.panelSetArrowLine(b) },
             setRectEllipse: { [weak view] b in view?.panelSetRectEllipse(b) },
             setMosaicRect: { [weak view] b in view?.panelSetMosaic(rect: b) },
+            setMosaicStyle: { [weak view] s in view?.panelSetMosaicStyle(s) },
             setEraserRect: { [weak view] b in view?.panelSetEraser(rect: b) },
             undo: { [weak view] in view?.undo() },
             redo: { [weak view] in view?.redo() },
@@ -338,6 +339,7 @@ final class SessionCoordinator {
                         arrowLine: view.arrowAsLine,
                         rectEllipse: view.rectAsEllipse,
                         mosaicRect: view.mosaicMode == .rect,
+                        mosaicStyle: view.mosaicStyle,
                         eraserRect: view.eraserMode == .rect)
     }
 
@@ -404,17 +406,21 @@ final class SessionCoordinator {
         teardown()
 
         Task.detached(priority: .userInitiated) {
-            // 只有真有马赛克标注才做整帧像素化（≈40-60ms），无标注时是纯白算；
-            // 顺带缩短「按 Enter → 剪贴板就绪」的窗口，减少粘贴抢跑的余地
-            let mosaic = snap.annotations.contains { $0.kind == .mosaic }
-                ? AnnotationRenderer.pixelated(snap.base)
-                : nil
+            // 仅按需生成本次截图真正使用到的马赛克风格底图
+            let usedStyles = Set(snap.annotations.filter { $0.kind == .mosaic }.map(\.mosaicStyle))
+            var mosaicMap: [MosaicStyle: CGImage] = [:]
+            for s in usedStyles {
+                if let img = AnnotationRenderer.styledMosaic(snap.base, style: s) {
+                    mosaicMap[s] = img
+                }
+            }
             // 合成失败也绝不丢图：退回原始裁剪图，保证剪贴板一定拿到「这一张」
             let final = AnnotationRenderer.composite(
                 base: snap.base,
                 annotations: snap.annotations,
                 selectionPointWidth: snap.selectionPointWidth,
-                mosaicImage: mosaic) ?? snap.base
+                mosaicImage: mosaicMap[.pixel] ?? mosaicMap.values.first,
+                mosaicImages: mosaicMap) ?? snap.base
             let png = ScreenCaptor.pngData(final)
 
             await MainActor.run {
@@ -449,14 +455,19 @@ final class SessionCoordinator {
 
         let feedback = self.onFeedback
         Task.detached(priority: .userInitiated) {
-            let mosaic = snap.annotations.contains { $0.kind == .mosaic }
-                ? AnnotationRenderer.pixelated(snap.base)
-                : nil
+            let usedStyles = Set(snap.annotations.filter { $0.kind == .mosaic }.map(\.mosaicStyle))
+            var mosaicMap: [MosaicStyle: CGImage] = [:]
+            for s in usedStyles {
+                if let img = AnnotationRenderer.styledMosaic(snap.base, style: s) {
+                    mosaicMap[s] = img
+                }
+            }
             guard let final = AnnotationRenderer.composite(
                 base: snap.base,
                 annotations: snap.annotations,
                 selectionPointWidth: snap.selectionPointWidth,
-                mosaicImage: mosaic)
+                mosaicImage: mosaicMap[.pixel] ?? mosaicMap.values.first,
+                mosaicImages: mosaicMap)
             else {
                 await MainActor.run { feedback?("截图合成失败，请重试") }
                 return

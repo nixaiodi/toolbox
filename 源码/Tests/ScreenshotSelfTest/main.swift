@@ -715,6 +715,31 @@ do {
     } else {
         check(false, "短箭头渲染合成成功")
     }
+
+    // 3) 三种高级马赛克风格（像素格 / 毛玻璃 / 晶格体）均产出有效图像且互不相同
+    var mosaicTestBasePx = [UInt8](repeating: 0, count: 80 * 80 * 4)
+    for y in 0..<80 {
+        for x in 0..<80 {
+            let i = (y * 80 + x) * 4
+            mosaicTestBasePx[i] = UInt8((x * 3) % 255)
+            mosaicTestBasePx[i + 1] = UInt8((y * 3) % 255)
+            mosaicTestBasePx[i + 2] = UInt8(((x + y) * 2) % 255)
+            mosaicTestBasePx[i + 3] = 255
+        }
+    }
+    let mCtx = CGContext(data: &mosaicTestBasePx, width: 80, height: 80, bitsPerComponent: 8, bytesPerRow: 80 * 4,
+                         space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    let mBase = mCtx.makeImage()!
+    let pxImg = AnnotationRenderer.styledMosaic(mBase, style: .pixel)
+    let blurImg = AnnotationRenderer.styledMosaic(mBase, style: .blur)
+    let cryImg = AnnotationRenderer.styledMosaic(mBase, style: .crystal)
+    check(pxImg != nil && blurImg != nil && cryImg != nil, "三种马赛克样式均可正常生成")
+    if let p = pxImg, let b = blurImg, let c = cryImg {
+        let pRep = NSBitmapImageRep(cgImage: p), bRep = NSBitmapImageRep(cgImage: b), cRep = NSBitmapImageRep(cgImage: c)
+        check(pRep.tiffRepresentation != bRep.tiffRepresentation && bRep.tiffRepresentation != cRep.tiffRepresentation,
+              "三种马赛克样式渲染输出互不相同")
+    }
 }
 
 print("\n结果: 通过 \(passed)，失败 \(failures.count)")

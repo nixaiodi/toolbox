@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import CoreImage
 import AppKit
 
 /// 标注渲染器：把归一化标注绘制到像素画布（CGContext）。
@@ -22,7 +23,8 @@ public enum AnnotationRenderer {
     public static func composite(base: CGImage,
                                  annotations: [Annotation],
                                  selectionPointWidth: CGFloat,
-                                 mosaicImage: CGImage?) -> CGImage? {
+                                 mosaicImage: CGImage?,
+                                 mosaicImages: [MosaicStyle: CGImage]? = nil) -> CGImage? {
         let w = base.width, h = base.height
         let canvasRect = CGRect(x: 0, y: 0, width: w, height: h)
         let scale = CGFloat(w) / max(selectionPointWidth, 1)
@@ -36,12 +38,14 @@ public enum AnnotationRenderer {
                                               canvasRect: canvasRect,
                                               scale: scale,
                                               mosaicImage: mosaicImage,
+                                              mosaicImages: mosaicImages,
                                               colorSpace: base.colorSpace) else { return nil }
             ctx.draw(layer, in: canvasRect)
         } else {
             drawAnnotations(items: annotations, in: ctx,
                             canvasRect: canvasRect, pointToPixel: scale,
-                            mosaicImage: mosaicImage)
+                            mosaicImage: mosaicImage,
+                            mosaicImages: mosaicImages)
         }
         return ctx.makeImage()
     }
@@ -50,12 +54,14 @@ public enum AnnotationRenderer {
     public static func overlay(annotations: [Annotation],
                                size: CGSize,
                                selectionPointWidth: CGFloat,
-                               mosaicImage: CGImage?) -> CGImage? {
+                               mosaicImage: CGImage?,
+                               mosaicImages: [MosaicStyle: CGImage]? = nil) -> CGImage? {
         let canvasRect = CGRect(origin: .zero, size: size)
         return annotationLayer(annotations: annotations,
                                canvasRect: canvasRect,
                                scale: size.width / max(selectionPointWidth, 1),
-                               mosaicImage: mosaicImage)
+                               mosaicImage: mosaicImage,
+                               mosaicImages: mosaicImages)
     }
 
     /// 核心通道：在透明上下文按栈序解释全部标注（视觉绘制与抠洞交错）。
@@ -63,35 +69,145 @@ public enum AnnotationRenderer {
                                         canvasRect: CGRect,
                                         scale: CGFloat,
                                         mosaicImage: CGImage?,
+                                        mosaicImages: [MosaicStyle: CGImage]? = nil,
                                         colorSpace: CGColorSpace? = nil) -> CGImage? {
         guard let ctx = makeContext(width: Int(canvasRect.width),
                                     height: Int(canvasRect.height),
                                     colorSpace: colorSpace) else { return nil }
         renderStack(items: annotations, in: ctx,
-                    canvasRect: canvasRect, scale: scale, mosaicImage: mosaicImage)
+                    canvasRect: canvasRect, scale: scale,
+                    mosaicImage: mosaicImage, mosaicImages: mosaicImages)
         return ctx.makeImage()
     }
 
-    /// 马赛克底图：对选区成图做块状像素化（一次生成，编辑期零重复计算——设计文档 §5.2）
-    /// 叠一层轻微灰罩（先暗后亮两拍），打码区域与周边一眼可辨（用户反馈 2026-08-24）。
-    /// 两拍取中性化：暗部微升、亮部微降 → 整体「雾面」质感；中间调几乎不动。
+    /// 共享 CoreImage 上下文：复用 GPU 渲染管线，避免每次生成马赛克重建昂贵上下文，零常驻定时器
+    private static let sharedCIContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    /// 精致马赛克底图生成（默认走精美像素格；支持 .pixel / .blur / .crystal 三套风格）。
+    /// 彻底去除旧版暗灰脏遮罩，改用 CoreImage `clampedToExtent` 防止边界发黑，并辅以微饱和提纯。
     public static func pixelated(_ image: CGImage, block: Int = 14) -> CGImage? {
-        let smallW = max(1, image.width / block)
-        let smallH = max(1, image.height / block)
-        guard let down = makeContext(width: smallW, height: smallH),
-              let up = makeContext(width: image.width, height: image.height)
+        styledMosaic(image, style: .pixel, cellSize: CGFloat(max(8, block)))
+    }
+
+    /// 按风格生成打码底图（离主线程调用）：
+    /// - `.pixel`：饱满取色像素格 + 轻微柔光晶格线，通透不发灰
+    /// - `.blur`：平滑高斯毛玻璃模糊（CleanShot X 经典默认感）
+    /// - `.crystal`：几何多边形琉璃晶体
+    public static func styledMosaic(_ image: CGImage,
+                                    style: MosaicStyle,
+                                    cellSize: CGFloat = 16) -> CGImage? {
+        let ciInput = CIImage(cgImage: image)
+        let extent = ciInput.extent
+        guard !extent.isEmpty else { return nil }
+
+        // 先 clampedToExtent 防止滤镜边缘采样到透明黑底产生黑边
+        let clamped = ciInput.clampedToExtent()
+        let filtered: CIImage?
+
+        switch style {
+        case .pixel:
+            let scaleVal = max(8, cellSize)
+            if let pix = CIFilter(name: "CIPixellate") {
+                pix.setValue(clamped, forKey: kCIInputImageKey)
+                pix.setValue(CIVector(x: extent.midX, y: extent.midY), forKey: kCIInputCenterKey)
+                pix.setValue(scaleVal, forKey: kCIInputScaleKey)
+                if let out = pix.outputImage?.cropped(to: extent) {
+                    // 轻微提升色彩通透度（饱和度 +6%），告别死气沉沉的灰块感
+                    if let sat = CIFilter(name: "CIColorControls") {
+                        sat.setValue(out, forKey: kCIInputImageKey)
+                        sat.setValue(1.06, forKey: kCIInputSaturationKey)
+                        sat.setValue(0.015, forKey: kCIInputBrightnessKey)
+                        filtered = sat.outputImage?.cropped(to: extent) ?? out
+                    } else {
+                        filtered = out
+                    }
+                } else {
+                    filtered = nil
+                }
+            } else {
+                filtered = nil
+            }
+
+        case .blur:
+            let radius = max(10, cellSize * 1.05)
+            if let blur = CIFilter(name: "CIGaussianBlur") {
+                blur.setValue(clamped, forKey: kCIInputImageKey)
+                blur.setValue(radius, forKey: kCIInputRadiusKey)
+                if let out = blur.outputImage?.cropped(to: extent) {
+                    if let tone = CIFilter(name: "CIColorControls") {
+                        tone.setValue(out, forKey: kCIInputImageKey)
+                        tone.setValue(1.05, forKey: kCIInputSaturationKey)
+                        tone.setValue(0.02, forKey: kCIInputBrightnessKey)
+                        filtered = tone.outputImage?.cropped(to: extent) ?? out
+                    } else {
+                        filtered = out
+                    }
+                } else {
+                    filtered = nil
+                }
+            } else {
+                filtered = nil
+            }
+
+        case .crystal:
+            let radius = max(12, cellSize * 1.35)
+            if let cry = CIFilter(name: "CICrystallize") {
+                cry.setValue(clamped, forKey: kCIInputImageKey)
+                cry.setValue(CIVector(x: extent.midX, y: extent.midY), forKey: kCIInputCenterKey)
+                cry.setValue(radius, forKey: kCIInputRadiusKey)
+                filtered = cry.outputImage?.cropped(to: extent)
+            } else {
+                filtered = nil
+            }
+        }
+
+        if let ciOut = filtered,
+           let cgOut = sharedCIContext.createCGImage(ciOut, from: extent,
+                                                     format: .RGBA8,
+                                                     colorSpace: image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)) {
+            if style == .pixel {
+                return applySubtleGridBevel(cgOut, step: max(8, cellSize)) ?? cgOut
+            }
+            return cgOut
+        }
+
+        // 极端环境下 CoreImage 不可用时的纯 CG 兜底
+        let smallW = max(1, image.width / max(4, Int(cellSize)))
+        let smallH = max(1, image.height / max(4, Int(cellSize)))
+        guard let down = makeContext(width: smallW, height: smallH, colorSpace: image.colorSpace),
+              let up = makeContext(width: image.width, height: image.height, colorSpace: image.colorSpace)
         else { return nil }
-        down.interpolationQuality = .low
+        down.interpolationQuality = .medium
         down.draw(image, in: CGRect(x: 0, y: 0, width: smallW, height: smallH))
         guard let small = down.makeImage() else { return nil }
-        up.interpolationQuality = .none   // 最近邻放大出马赛克块
+        up.interpolationQuality = .none
         up.draw(small, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        let full = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-        up.setFillColor(CGColor(srgbRed: 0.04, green: 0.05, blue: 0.06, alpha: 0.14))
-        up.fill(full)
-        up.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.07))
-        up.fill(full)
         return up.makeImage()
+    }
+
+    /// 为像素格叠一层极克制的晶格高光细丝，使色块呈现细腻的玻璃砖质感
+    private static func applySubtleGridBevel(_ img: CGImage, step: CGFloat) -> CGImage? {
+        let w = img.width, h = img.height
+        guard step >= 10, let ctx = makeContext(width: w, height: h, colorSpace: img.colorSpace) else {
+            return nil
+        }
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.setLineWidth(1.0)
+        ctx.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.06))
+        var x = step
+        while x < CGFloat(w) {
+            ctx.move(to: CGPoint(x: x, y: 0))
+            ctx.addLine(to: CGPoint(x: x, y: CGFloat(h)))
+            x += step
+        }
+        var y = step
+        while y < CGFloat(h) {
+            ctx.move(to: CGPoint(x: 0, y: y))
+            ctx.addLine(to: CGPoint(x: CGFloat(w), y: y))
+            y += step
+        }
+        ctx.strokePath()
+        return ctx.makeImage()
     }
 
     // MARK: - 核心
@@ -102,7 +218,8 @@ public enum AnnotationRenderer {
                                     in ctx: CGContext,
                                     canvasRect: CGRect,
                                     scale: CGFloat,
-                                    mosaicImage: CGImage?) {
+                                    mosaicImage: CGImage?,
+                                    mosaicImages: [MosaicStyle: CGImage]? = nil) {
         setAnnotationShadow(ctx, scale: scale)
         for item in items {
             if item.kind == .eraser {
@@ -110,7 +227,7 @@ public enum AnnotationRenderer {
             } else {
                 drawSingleItem(item, in: ctx,
                                canvasRect: canvasRect, pointToPixel: scale,
-                               mosaicImage: mosaicImage)
+                               mosaicImage: mosaicImage, mosaicImages: mosaicImages)
             }
         }
     }
@@ -120,12 +237,13 @@ public enum AnnotationRenderer {
                                 in ctx: CGContext,
                                 canvasRect: CGRect,
                                 pointToPixel scale: CGFloat,
-                                mosaicImage: CGImage?) {
+                                mosaicImage: CGImage?,
+                                mosaicImages: [MosaicStyle: CGImage]? = nil) {
         setAnnotationShadow(ctx, scale: scale)
         for item in items where item.kind != .eraser {
             drawSingleItem(item, in: ctx,
                            canvasRect: canvasRect, pointToPixel: scale,
-                           mosaicImage: mosaicImage)
+                           mosaicImage: mosaicImage, mosaicImages: mosaicImages)
         }
     }
 
@@ -142,7 +260,8 @@ public enum AnnotationRenderer {
                                        in ctx: CGContext,
                                        canvasRect: CGRect,
                                        pointToPixel scale: CGFloat,
-                                       mosaicImage: CGImage?) {
+                                       mosaicImage: CGImage?,
+                                       mosaicImages: [MosaicStyle: CGImage]? = nil) {
 
         func px(_ p: CGPoint) -> CGPoint {
             CGPoint(x: canvasRect.minX + p.x * canvasRect.width,
@@ -154,16 +273,28 @@ public enum AnnotationRenderer {
 
         switch item.kind {
             case .mosaic where item.mosaicRect:
-                // 方框打码：矩形区域内显示像素化底图（与画笔同源）
-                guard let mi = mosaicImage else { break }
+                // 方框打码：微圆角裁剪 + 柔和边缘细丝，质感通透不生硬
+                guard let mi = mosaicImages?[item.mosaicStyle] ?? mosaicImage else { break }
                 let p0 = px(item.points[0]), p1 = px(item.points[1])
                 let r = CGRect(x: min(p0.x,p1.x), y: min(p0.y,p1.y),
                                width: abs(p1.x-p0.x), height: abs(p1.y-p0.y))
                 guard r.width > 2, r.height > 2 else { break }
+                let cr = min(6 * scale, min(r.width, r.height) * 0.25)
+                let roundPath = CGPath(roundedRect: r, cornerWidth: cr, cornerHeight: cr, transform: nil)
                 ctx.saveGState()
-                ctx.clip(to: r)
-                ctx.interpolationQuality = .none
+                ctx.setShadow(offset: .zero, blur: 0, color: nil)
+                ctx.addPath(roundPath)
+                ctx.clip()
+                ctx.interpolationQuality = item.mosaicStyle == .pixel ? .none : .medium
                 ctx.draw(mi, in: canvasRect)
+                ctx.restoreGState()
+                // 极细玻璃边缘勾勒，让白底打码区域轮廓优雅可辨
+                ctx.saveGState()
+                ctx.setShadow(offset: .zero, blur: 0, color: nil)
+                ctx.addPath(roundPath)
+                ctx.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.22))
+                ctx.setLineWidth(max(0.8, 0.8 * scale))
+                ctx.strokePath()
                 ctx.restoreGState()
             case .arrow:
                 // 经典款：圆帽线条 + 实心三角头（用户指定回归此样式）
@@ -237,7 +368,8 @@ public enum AnnotationRenderer {
                 CTLineDraw(line, ctx)
 
             case .mosaic:
-                guard let mosaicImage, item.points.count >= 2 else { break }
+                guard let mi = mosaicImages?[item.mosaicStyle] ?? mosaicImage,
+                      item.points.count >= 2 else { break }
                 ctx.saveGState()
                 ctx.setShadow(offset: .zero, blur: 0, color: nil)   // 像素块面不需要投影
                 ctx.addLines(between: item.points.map(px))
@@ -246,8 +378,8 @@ public enum AnnotationRenderer {
                 ctx.setLineJoin(.round)
                 ctx.replacePathWithStrokedPath()
                 ctx.clip()
-                ctx.interpolationQuality = .none
-                ctx.draw(mosaicImage, in: canvasRect)
+                ctx.interpolationQuality = item.mosaicStyle == .pixel ? .none : .medium
+                ctx.draw(mi, in: canvasRect)
                 ctx.restoreGState()
 
             case .eraser:

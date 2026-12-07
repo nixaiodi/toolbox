@@ -52,6 +52,7 @@ final class SelectionView: NSView {
 
     enum MosaicMode { case brush, rect }
     var mosaicMode: MosaicMode = .rect      // 默认方框（用户偏好 2026-08-24）
+    var mosaicStyle: MosaicStyle = .pixel
     enum EraseMode { case brush, rect }
     var eraserMode: EraseMode = .rect       // 默认方框（用户偏好 2026-08-24）
 
@@ -107,7 +108,17 @@ final class SelectionView: NSView {
     /// 「画完即选中」标记（F4-11）：true = 该选中来自刚收笔/提交的标注，
     /// 下一次空白处落笔直接开画下一笔（不被"点空白取消选中"吞掉）；手动点选恢复原语义。
     var selectionAutoSelected = false
-    var mosaicBase: CGImage? { didSet { overlayDirty = true; needsDisplay = true } }
+    /// 按样式缓存已生成的马赛克底图（用到哪种样式按需计算哪种，零白算）
+    var mosaicCache: [MosaicStyle: CGImage] = [:] {
+        didSet { overlayDirty = true; needsDisplay = true }
+    }
+    var mosaicBase: CGImage? {
+        get { mosaicCache[mosaicStyle] ?? mosaicCache[.pixel] }
+        set {
+            if let v = newValue { mosaicCache[mosaicStyle] = v }
+            else { mosaicCache.removeAll() }
+        }
+    }
 
     // 行内文字编辑（2026-09-07 重做，拆分至 SelectionTextEditor.swift）
     var activeTextEditor: CalloutEditorView?
@@ -820,11 +831,29 @@ final class SelectionView: NSView {
         ctx.draw(sub, in: pixelExactRect(for: pixel))
     }
 
-    /// 按需生成马赛克底图（切换马赛克工具或已有马赛克但尺寸失配时才计算，避免未用马赛克白算整图）
+    /// 按需生成当前马赛克样式的底图
     func ensureMosaicBaseIfNeeded() {
         guard let sel = confirmedRect, let crop = cropImage(for: sel) else { return }
-        if let m = mosaicBase, m.width == crop.width, m.height == crop.height { return }
-        regenerateMosaicBase()
+        ensureMosaicStyleIfNeeded(mosaicStyle, crop: crop)
+    }
+
+    func ensureMosaicStyleIfNeeded(_ style: MosaicStyle, crop: CGImage) {
+        if let existing = mosaicCache[style],
+           existing.width == crop.width, existing.height == crop.height {
+            return
+        }
+        let targetSize = CGSize(width: crop.width, height: crop.height)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let generated = AnnotationRenderer.styledMosaic(crop, style: style)
+            await MainActor.run { [weak self] in
+                guard let self,
+                      let currentSel = self.confirmedRect,
+                      let currentCrop = self.cropImage(for: currentSel),
+                      CGSize(width: currentCrop.width, height: currentCrop.height) == targetSize,
+                      let generated else { return }
+                self.mosaicCache[style] = generated
+            }
+        }
     }
 
     /// 标注阶段整图预览：
@@ -833,20 +862,24 @@ final class SelectionView: NSView {
     ///   零大尺寸位图分配，消除 4K/5K 拖拽掉帧）。
     private func drawComposedPreview(_ sel: NSRect) {
         guard let crop = cropImage(for: sel), let pixel = cachedCropPixel else { return }
-        let validMosaic = (mosaicBase?.width == crop.width && mosaicBase?.height == crop.height)
-            ? mosaicBase : nil
+        let validMosaics = mosaicCache.filter {
+            $0.value.width == crop.width && $0.value.height == crop.height
+        }
+        let fallbackMosaic = validMosaics[mosaicStyle] ?? validMosaics.values.first
+        let mosaicKeySig = validMosaics.keys.map(\.rawValue).sorted().map(String.init).joined(separator: ",")
         let temp = temporaryAnnotations()
 
         // 橡皮擦实时笔画必须与历史标注同走 destinationOut 两通道合成
         if temp.contains(where: { $0.kind == .eraser }) {
             let items = engine.items + temp
             let sig = Self.identitySignature(items)
-                + "|mosaic:\(validMosaic != nil)|crop:\(pixel.intHash)"
+                + "|mosaics:\(mosaicKeySig)|crop:\(pixel.intHash)"
             if overlayDirty || cachedComposed?.sig != sig {
                 let image = AnnotationRenderer.composite(base: crop,
                                                          annotations: items,
                                                          selectionPointWidth: sel.width,
-                                                         mosaicImage: validMosaic)
+                                                         mosaicImage: fallbackMosaic,
+                                                         mosaicImages: validMosaics)
                 cachedComposed = (sig, image)
                 overlayDirty = false
             }
@@ -864,12 +897,13 @@ final class SelectionView: NSView {
             engine.items.filter { $0.id != id }
         } ?? engine.items
         let committedSig = Self.identitySignature(committedItems)
-            + "|mosaic:\(validMosaic != nil)|crop:\(pixel.intHash)"
+            + "|mosaics:\(mosaicKeySig)|crop:\(pixel.intHash)"
         if overlayDirty || cachedComposed?.sig != committedSig {
             let image = AnnotationRenderer.composite(base: crop,
                                                      annotations: committedItems,
                                                      selectionPointWidth: sel.width,
-                                                     mosaicImage: validMosaic)
+                                                     mosaicImage: fallbackMosaic,
+                                                     mosaicImages: validMosaics)
             cachedComposed = (committedSig, image)
             overlayDirty = false
         }
@@ -886,7 +920,8 @@ final class SelectionView: NSView {
                                                  in: ctx,
                                                  canvasRect: destRect,
                                                  pointToPixel: 1.0,
-                                                 mosaicImage: validMosaic)
+                                                 mosaicImage: fallbackMosaic,
+                                                 mosaicImages: validMosaics)
                 ctx.restoreGState()
             }
         }
@@ -896,7 +931,7 @@ final class SelectionView: NSView {
     private static func identitySignature(_ items: [Annotation]) -> String {
         items.map { item -> String in
             let tail = item.points.last.map { "\(Int($0.x * 1000)),\(Int($0.y * 1000))" } ?? "-"
-            return "\(item.id.uuidString.prefix(8))|\(item.kind)|\(item.colorIndex)|\(item.width)|\(item.points.count)|\(tail)|\(item.eraserRect ? "R" : "B")|\(item.text ?? "")|\(item.counterValue ?? -1)|\(item.arrowAsLine ? "L" : "A")|\(item.rectAsEllipse ? "E" : "R")|\(item.calloutBoxSize.map { "\(Int($0.width))x\(Int($0.height))" } ?? "-")"
+            return "\(item.id.uuidString.prefix(8))|\(item.kind)|\(item.colorIndex)|\(item.width)|\(item.mosaicStyle.rawValue)|\(item.points.count)|\(tail)|\(item.eraserRect ? "R" : "B")|\(item.text ?? "")|\(item.counterValue ?? -1)|\(item.arrowAsLine ? "L" : "A")|\(item.rectAsEllipse ? "E" : "R")|\(item.calloutBoxSize.map { "\(Int($0.width))x\(Int($0.height))" } ?? "-")"
         }.joined(separator: ";")
     }
 
@@ -1010,10 +1045,11 @@ final class SelectionView: NSView {
         case .mosaic:
             if mosaicMode == .rect {
                 return [Annotation(kind: .mosaic, points: [a, c], colorIndex: colorIndex,
-                                   width: strokeWidth, mosaicRect: true)]
+                                   width: strokeWidth, mosaicRect: true, mosaicStyle: mosaicStyle)]
             }
             return mosaicStroke.count >= 2
-                ? [Annotation(kind: .mosaic, points: mosaicStroke, colorIndex: colorIndex, width: strokeWidth)]
+                ? [Annotation(kind: .mosaic, points: mosaicStroke, colorIndex: colorIndex,
+                              width: strokeWidth, mosaicStyle: mosaicStyle)]
                 : []
         case .eraser:
             // 像素语义：拖拽轨迹/框选矩形作为一条真实擦除笔画参与实时预览
@@ -1225,10 +1261,14 @@ final class SelectionView: NSView {
                 (abs(c.x - a.x) > 0.003 || abs(c.y - a.y) > 0.003):
             engine.perform(AddAnnotationCommand(Annotation(kind: .mosaic, points: [a, c],
                                                            colorIndex: colorIndex,
-                                                           width: strokeWidth, mosaicRect: true)))
+                                                           width: strokeWidth,
+                                                           mosaicRect: true,
+                                                           mosaicStyle: mosaicStyle)))
         case .mosaic where mosaicStroke.count >= 2:
             engine.perform(AddAnnotationCommand(Annotation(kind: .mosaic, points: mosaicStroke,
-                                                           colorIndex: colorIndex, width: strokeWidth)))
+                                                           colorIndex: colorIndex,
+                                                           width: strokeWidth,
+                                                           mosaicStyle: mosaicStyle)))
         default:
             break
         }
@@ -1306,9 +1346,14 @@ final class SelectionView: NSView {
     /// 面板展开瞬间的状态快照（ToolbarView 经协调器取用）
     func panelState(for k: ToolKind) -> ToolPanelState {
         let t = panelTarget(for: k)
+        let selectedMosaicStyle = t.index.flatMap {
+            engine.items[$0].kind == .mosaic ? engine.items[$0].mosaicStyle : nil
+        } ?? mosaicStyle
         return ToolPanelState(colorIndex: t.colorIndex, width: t.width,
                               arrowLine: arrowAsLine, rectEllipse: rectAsEllipse,
-                              mosaicRect: mosaicMode == .rect, eraserRect: eraserMode == .rect)
+                              mosaicRect: mosaicMode == .rect,
+                              mosaicStyle: selectedMosaicStyle,
+                              eraserRect: eraserMode == .rect)
     }
 
     /// 工具栏 refresh 的显示值：选中同类标注时显示它的值（滚轮调整后面板同步跟随）
@@ -1425,10 +1470,23 @@ final class SelectionView: NSView {
     }
     func panelSetMosaic(rect: Bool) {
         mosaicMode = rect ? .rect : .brush
+        ensureMosaicBaseIfNeeded()
         overlayDirty = true
         needsDisplay = true
         HUD.show(rect ? "马赛克 · 方框遮盖" : "马赛克 · 画笔涂抹")
         onStateChanged?()
+    }
+    func panelSetMosaicStyle(_ style: MosaicStyle) {
+        mosaicStyle = style
+        ensureMosaicBaseIfNeeded()
+        if let i = panelTarget(for: .mosaic).index {
+            var item = engine.items[i]
+            if item.mosaicStyle != style {
+                item.mosaicStyle = style
+                engine.perform(ReplaceAnnotationCommand(old: engine.items[i], new: item))
+            }
+        }
+        changed()
     }
     func panelSetEraser(rect: Bool) {
         eraserMode = rect ? .rect : .brush

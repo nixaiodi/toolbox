@@ -204,20 +204,14 @@ extension SelectionView {
     /// 选区变化后按需重建马赛克底图：仅当选用了马赛克工具或已有马赛克标注时才算，否则直接清空节省 CPU/内存
     func regenerateMosaicBase() {
         guard let sel = confirmedRect, let crop = cropImage(for: sel) else { return }
-        guard tool == .mosaic || engine.items.contains(where: { $0.kind == .mosaic }) else {
-            mosaicBase = nil
+        var neededStyles = Set(engine.items.filter { $0.kind == .mosaic }.map(\.mosaicStyle))
+        if tool == .mosaic { neededStyles.insert(mosaicStyle) }
+        guard !neededStyles.isEmpty else {
+            mosaicCache.removeAll()
             return
         }
-        let targetSize = CGSize(width: crop.width, height: crop.height)
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let mosaic = AnnotationRenderer.pixelated(crop)
-            await MainActor.run { [weak self] in
-                guard let self,
-                      let currentSel = self.confirmedRect,
-                      let currentCrop = self.cropImage(for: currentSel),
-                      CGSize(width: currentCrop.width, height: currentCrop.height) == targetSize else { return }
-                self.mosaicBase = mosaic   // 仅当选区尺寸未再次变化时落位，防错位拉伸
-            }
+        for s in neededStyles {
+            ensureMosaicStyleIfNeeded(s, crop: crop)
         }
     }
 

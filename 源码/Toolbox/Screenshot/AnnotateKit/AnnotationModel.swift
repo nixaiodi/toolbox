@@ -21,6 +21,21 @@ public enum ToolKind: String, CaseIterable, Sendable {
     }
 }
 
+/// 马赛克打码视觉样式（2026-12-07 升级）
+public enum MosaicStyle: Int, CaseIterable, Sendable, Equatable {
+    case pixel = 0     // 精致微晶格像素（默认）
+    case blur = 1      // 毛玻璃平滑模糊
+    case crystal = 2   // 琉璃几何晶体
+
+    public var displayName: String {
+        switch self {
+        case .pixel:   return "像素格"
+        case .blur:    return "毛玻璃"
+        case .crystal: return "晶格体"
+        }
+    }
+}
+
 /// 调色板（索引制；CleanShot 风格高饱和色，深浅背景皆清晰）
 public enum Palette {
     public static let colors: [(name: String, rgb: (CGFloat, CGFloat, CGFloat))] = [
@@ -46,6 +61,7 @@ public struct Annotation: Identifiable, Equatable, Sendable {
     public var colorIndex: Int
     public var width: CGFloat
     public var mosaicRect: Bool = false
+    public var mosaicStyle: MosaicStyle = .pixel
     /// 橡皮擦子模式：false=画笔（points 为擦除轨迹折线），true=框选（points 为对角）
     public var eraserRect: Bool = false
     /// 箭头专用（F4-12）：true = 直线（无三角头），points 仍为[起,止]
@@ -63,6 +79,7 @@ public struct Annotation: Identifiable, Equatable, Sendable {
                 colorIndex: Int,
                 width: CGFloat = 5,
                 mosaicRect: Bool = false,
+                mosaicStyle: MosaicStyle = .pixel,
                 eraserRect: Bool = false,
                 arrowAsLine: Bool = false,
                 rectAsEllipse: Bool = false,
@@ -74,6 +91,7 @@ public struct Annotation: Identifiable, Equatable, Sendable {
         self.colorIndex = colorIndex
         self.width = width
         self.mosaicRect = mosaicRect
+        self.mosaicStyle = mosaicStyle
         self.eraserRect = eraserRect
         self.arrowAsLine = arrowAsLine
         self.rectAsEllipse = rectAsEllipse
