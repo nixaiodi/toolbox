@@ -20,6 +20,8 @@ final class SelectionOCRController {
   var lines: [ScreenshotOCRLine] = []
   var selectionRange: ScreenshotOCRTextRange?
   var dragAnchor: ScreenshotOCRTextPos?
+  var dragStartPoint: NSPoint?
+  var dragMovedEnough: Bool = false
   var statusToast: String?
   var copyButtonRect: NSRect = .zero
   var exitButtonRect: NSRect = .zero
@@ -35,6 +37,8 @@ final class SelectionOCRController {
     lines = []
     selectionRange = nil
     dragAnchor = nil
+    dragStartPoint = nil
+    dragMovedEnough = false
     statusToast = nil
     copyButtonRect = .zero
     exitButtonRect = .zero
@@ -195,7 +199,7 @@ extension SelectionView {
     }
 
     // 双击快速选中整行
-    if event.clickCount >= 2 {
+    if event.clickCount >= 2, ocr.lines.indices.contains(hit.lineIndex) {
       let line = ocr.lines[hit.lineIndex]
       if !line.chars.isEmpty {
         ocr.selectionRange = ScreenshotOCRTextRange(
@@ -203,14 +207,21 @@ extension SelectionView {
           focus: ScreenshotOCRTextPos(lineIndex: hit.lineIndex, charIndex: line.chars.count - 1)
         )
         ocr.dragAnchor = nil
+        ocr.dragStartPoint = nil
+        ocr.dragMovedEnough = false
         needsDisplay = true
         return true
       }
     }
 
+    // 单击先记录锚点，拖过阈值或跨字符时才激活高亮（单击松开即视作取消选区）
     ocr.dragAnchor = hit
-    ocr.selectionRange = ScreenshotOCRTextRange(anchor: hit, focus: hit)
-    needsDisplay = true
+    ocr.dragStartPoint = p
+    ocr.dragMovedEnough = false
+    if ocr.selectionRange != nil {
+      ocr.selectionRange = nil
+      needsDisplay = true
+    }
     return true
   }
 
@@ -221,6 +232,13 @@ extension SelectionView {
           let focus = ScreenshotOCRPolicy.hitTest(lines: ocr.lines, pointNorm: norm, maxSnapDistance: 0.25) else {
       return true
     }
+    if !ocr.dragMovedEnough {
+      let dist = ocr.dragStartPoint.map { hypot(p.x - $0.x, p.y - $0.y) } ?? 0
+      if dist < 3 && focus == anchor {
+        return true
+      }
+      ocr.dragMovedEnough = true
+    }
     ocr.selectionRange = ScreenshotOCRTextRange(anchor: anchor, focus: focus)
     needsDisplay = true
     return true
@@ -228,7 +246,13 @@ extension SelectionView {
 
   func ocrHandleMouseUp() -> Bool {
     guard ocr.isActiveOrLoading else { return false }
+    if ocr.dragAnchor != nil && !ocr.dragMovedEnough && ocr.selectionRange != nil {
+      ocr.selectionRange = nil
+      needsDisplay = true
+    }
     ocr.dragAnchor = nil
+    ocr.dragStartPoint = nil
+    ocr.dragMovedEnough = false
     return true
   }
 

@@ -194,10 +194,17 @@ enum ScreenshotOCRPolicy {
       let hi = (li == end.lineIndex) ? max(0, min(end.charIndex, line.chars.count - 1)) : (line.chars.count - 1)
       guard lo <= hi else { continue }
       var unionRect = line.chars[lo].boundingBox
-      for ci in (lo + 1)...hi {
-        unionRect = unionRect.union(line.chars[ci].boundingBox)
+      if lo < hi {
+        for ci in (lo + 1)...hi {
+          let nextBox = line.chars[ci].boundingBox
+          if !nextBox.isNull && !nextBox.isInfinite {
+            unionRect = unionRect.isNull ? nextBox : unionRect.union(nextBox)
+          }
+        }
       }
-      boxes.append(unionRect)
+      if !unionRect.isNull && !unionRect.isInfinite {
+        boxes.append(unionRect)
+      }
     }
     return boxes
   }

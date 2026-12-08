@@ -75,6 +75,18 @@ enum ScreenshotOCRPolicyTests {
     assertEqual(highlights.count, 3, "跨三段选区应生成 3 个连续行高亮框")
     assertTrue(highlights[0].minX > lineLeft.boundingBox.minX, "首行高亮框起点应从第 2 字符开始")
 
+    // 4. 回归门禁：单字符闭合区间（anchor == focus，即 lo == hi）绝不能因 (lo+1)...hi 触发 SIGTRAP 闪退
+    let singlePos = ScreenshotOCRTextPos(lineIndex: 0, charIndex: 1)
+    let singleRange = ScreenshotOCRTextRange(anchor: singlePos, focus: singlePos)
+    assertEqual(
+      ScreenshotOCRPolicy.selectedText(in: sorted, range: singleRange),
+      "e",
+      "单字符选区应精准返回该字符"
+    )
+    let singleHighlights = ScreenshotOCRPolicy.selectedHighlightBoxes(in: sorted, range: singleRange)
+    assertEqual(singleHighlights.count, 1, "单字符选区应安全生成 1 个高亮框且不越界")
+    assertEqual(singleHighlights[0], sorted[0].chars[1].boundingBox, "单字符高亮框应精确等于该字符矩形")
+
     print("SCREENSHOT_OCR_POLICY_OK")
   }
 }
