@@ -92,6 +92,47 @@ struct EdgeDockOrbPolicyTests {
     precondition(bRight.maxX < rightOrb.minX, "右贴边悬浮球的气泡应向左展开")
     precondition(bRight.maxY <= visible.maxY - 8 && bRight.minY >= visible.minY + 8, "顶部贴边气泡不能超出屏幕上缘")
 
+    // 7. 多屏拼接内侧接缝禁止半贴边缩进
+    let leftScreen = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+    let rightScreen = CGRect(x: 1920, y: 0, width: 1440, height: 900)
+    let leftAllow = EdgeDockOrbPolicy.allowedEdgePeeks(for: leftScreen, allScreenFrames: [leftScreen, rightScreen])
+    let rightAllow = EdgeDockOrbPolicy.allowedEdgePeeks(for: rightScreen, allScreenFrames: [leftScreen, rightScreen])
+    precondition(leftAllow.allowLeft && !leftAllow.allowRight, "双屏左屏右侧是内侧接缝，不能半贴边")
+    precondition(!rightAllow.allowLeft && rightAllow.allowRight, "双屏右屏左侧是内侧接缝，不能半贴边")
+
+    let innerSeam = EdgeDockOrbPolicy.presentationOrigin(
+      baseOrigin: CGPoint(x: 1920 - EdgeDockOrbPolicy.orbWindowSize, y: 400),
+      snappedEdge: .right,
+      screenFrame: leftScreen,
+      visibleFrame: leftScreen,
+      isActive: false,
+      allowLeftPeek: leftAllow.allowLeft,
+      allowRightPeek: leftAllow.allowRight
+    )
+    precondition(innerSeam.x == leftScreen.maxX - EdgeDockOrbPolicy.orbWindowSize, "内侧接缝静息态不得探入右屏")
+
+    // 8. 左侧有系统 Dock 时，静息态不得跳进系统 Dock 造成乒乓震荡
+    let leftDockVisible = CGRect(x: 68, y: 0, width: 1852, height: 1055)
+    let leftWithDockRest = EdgeDockOrbPolicy.presentationOrigin(
+      baseOrigin: CGPoint(x: 68, y: 400),
+      snappedEdge: .left,
+      screenFrame: screen,
+      visibleFrame: leftDockVisible,
+      isActive: false
+    )
+    precondition(leftWithDockRest.x == leftDockVisible.minX, "左侧存在系统 Dock 时静息态应停在 visibleFrame.minX")
+
+    // 9. 气泡已展开时保持顶部锚点，连续删除不位移
+    let firstOpen = EdgeDockOrbPolicy.bubbleFrame(orbFrame: leftOrb, snappedEdge: .left, itemCount: 4, visibleFrame: visible)
+    let afterDelete = EdgeDockOrbPolicy.bubbleFrame(
+      orbFrame: leftOrb,
+      snappedEdge: .left,
+      itemCount: 3,
+      visibleFrame: visible,
+      preferredTopY: firstOpen.maxY
+    )
+    precondition(abs(afterDelete.maxY - firstOpen.maxY) < 0.01, "连续删行时气泡顶部坐标应保持锚定")
+
     print("EDGE_DOCK_ORB_POLICY_OK")
   }
 }

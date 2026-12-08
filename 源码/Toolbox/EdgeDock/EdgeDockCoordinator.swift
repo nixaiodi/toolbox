@@ -189,6 +189,7 @@ class EdgeDockCoordinator {
         guard let self else { return }
         if paused {
           self.resetDragState()
+          self.orbController.closeBubble()
         }
         self.rebuildEventMonitor()
       }
@@ -1037,7 +1038,11 @@ class EdgeDockCoordinator {
     }
 
     if refreshOverlay {
-      for edge in affectedEdges { updateOverlayForEdge(edge, animated: false) }
+      if isOrbDisplayMode {
+        updateOverlayForEdge("left", animated: false)
+      } else {
+        for edge in affectedEdges { updateOverlayForEdge(edge, animated: false) }
+      }
     }
     savePersistence()
     rebuildEventMonitor()
@@ -1074,7 +1079,11 @@ class EdgeDockCoordinator {
       Logger.info("Session cleaned up (app terminated): \(session.appName)", module: "EdgeDock")
     }
 
-    for edge in affectedEdges { updateOverlayForEdge(edge, animated: false) }
+    if isOrbDisplayMode {
+      updateOverlayForEdge("left", animated: false)
+    } else {
+      for edge in affectedEdges { updateOverlayForEdge(edge, animated: false) }
+    }
     savePersistence()
     rebuildEventMonitor()
   }
@@ -1763,8 +1772,11 @@ class EdgeDockCoordinator {
     let defaults = UserDefaults.standard
     guard !defaults.bool(forKey: AppSettings.hasShownDockTutorial) else { return }
     defaults.set(true, forKey: AppSettings.hasShownDockTutorial)
+    let message = isOrbDisplayMode
+      ? "点击悬浮球=查看/呼出 · 按住 fn 悬停=预览\n再点已呼出项=吸回 · 点 × 或拖离边缘=解除"
+      : "按住 fn 悬停=预览 · 单击=呼出锁定\n再点灰线=吸附回去 · 拖离边缘=解除"
     ToastHUD.show(
-      "按住 fn 悬停=预览 · 单击=呼出锁定\n再点灰线=吸附回去 · 拖离边缘=解除",
+      message,
       duration: 6,
       on: screen
     )
@@ -1854,6 +1866,9 @@ class EdgeDockCoordinator {
     if targetSessionID == key { targetSessionID = nil }
     peekedSessionIDs.remove(key)
     fnPeekedSessionIDs.remove(key)
+    pendingRedockWork[key]?.cancel()
+    pendingRedockWork.removeValue(forKey: key)
+    lastGrayClick.removeValue(forKey: key)
 
     // 取消进行中的动画与隐藏 settle，避免旧回调把窗口拉回屏外
     cancelPeekAnimation()
@@ -2185,7 +2200,7 @@ class EdgeDockCoordinator {
         module: "EdgeDock"
       )
     } else {
-      setAXPosition(session.axElement, position: CGPoint(x: startX, y: axSavedPos.y))
+      setAXPosition(session.axElement, position: CGPoint(x: startX, y: peekY))
       animatePeekX(key: key, from: startX, to: peekX, y: peekY,
                    axElement: session.axElement, windowID: session.windowID,
                    alphaFrom: 1.0, alphaTo: 1.0,
@@ -2385,6 +2400,26 @@ class EdgeDockCoordinator {
     orbController.onItemUnhover = { [weak self] entry in
       self?.handleLineUnhover(entry: entry)
     }
+    orbController.onUndockAll = { [weak self] in
+      guard let self else { return }
+      guard !self.settingsService.isPaused, self.settingsService.enableEdgeDock else { return }
+      let keys = Array(self.sessions.keys)
+      for key in keys {
+        guard !self.removeIfWindowDead(key: key, reason: "orb-undock-all") else { continue }
+        self.pendingRedockWork[key]?.cancel()
+        self.pendingRedockWork[key] = nil
+        self.lastGrayClick[key] = nil
+        self.fnPeekedSessionIDs.remove(key)
+        self.peekedSessionIDs.remove(key)
+        if self.sessions[key]?.isLocked == true {
+          self.unlockSession(sessionID: key, hideBack: false)
+        }
+        self.performUndock(key: key)
+      }
+    }
+    orbController.onSwitchToLineMode = { [weak self] in
+      self?.settingsService.edgeDockDisplayMode = EdgeDockDisplayMode.lineStrip.rawValue
+    }
   }
 
   private func handleLineHover(entry: DockedWindowEntry) {
@@ -2536,6 +2571,10 @@ class EdgeDockCoordinator {
       orbController.setLocked(true, for: session.windowID)
     }
     if peekedSessionIDs.contains(key), session.isPeeking {
+      fnPeekedSessionIDs.remove(key)
+      markSelfActivation(bundleID: session.bundleID)
+      NSRunningApplication(processIdentifier: session.pid)?.activate()
+      AXUIElementPerformAction(session.axElement, kAXRaiseAction as CFString)
       Logger.debug("Line click: already peeking, converted to locked \(session.appName)", module: "EdgeDock")
     } else {
       performPeekWindow(key: key)
@@ -2657,8 +2696,12 @@ class EdgeDockCoordinator {
       Logger.info("Persistence pruned: \(entries.count - survivingEntries.count) stale entr\(entries.count - survivingEntries.count == 1 ? "y" : "ies") removed", module: "EdgeDock")
     }
 
-    let edges = Set(sessions.values.filter { $0.isSnapped }.map { $0.edge })
-    for edge in edges { updateOverlayForEdge(edge, animated: false) }
+    if isOrbDisplayMode {
+      updateOverlayForEdge("left", animated: false)
+    } else {
+      let edges = Set(sessions.values.filter { $0.isSnapped }.map { $0.edge })
+      for edge in edges { updateOverlayForEdge(edge, animated: false) }
+    }
     rebuildEventMonitor()
   }
 

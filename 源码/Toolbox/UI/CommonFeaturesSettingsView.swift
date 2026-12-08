@@ -183,49 +183,124 @@ struct CommonFeaturesSettingsView: View {
 
   // MARK: - 3. 窗口吸附
 
+  private var isOrbMode: Bool {
+    EdgeDockDisplayMode.from(settingsService.edgeDockDisplayMode) == .floatingOrb
+  }
+
+  private var edgeDockTips: [String] {
+    if isOrbMode {
+      return [
+        "拖窗口到屏幕左右边缘吸附，收拢为桌面悬浮球（0 窗自动隐藏）",
+        "悬浮球可拖至任意位置；拖到外侧边缘自动半贴边，鼠标靠近浮出",
+        "点击悬浮球展开窗口气泡（或按住 fn 悬停展开），点气泡项呼出并锁定",
+        "再次点击已呼出项立即吸回；点气泡右侧 × 或拖离边缘彻底解除吸附",
+        "右键悬浮球可快速全部解除、切回细线或打开设置",
+      ]
+    }
+    return [
+      "拖窗口到屏幕左右边缘吸附，变为该窗专属彩色线条",
+      "按住 fn 悬停线条即预览；松开 fn 或移开鼠标自动缩回",
+      "单击线条呼出并锁定（线变灰）；再点灰线吸附回去",
+      "双击灰线彻底解除；呼出后拖离边缘也彻底解除",
+      "在 Dock / 调度中心点吸附应用，窗口自动呼出锁定",
+    ]
+  }
+
   private var edgeDockCard: some View {
     GlassCard {
-      HStack(spacing: 10) {
-        Image(systemName: "sidebar.left")
-          .font(.system(size: 13))
-          .foregroundColor(.white.opacity(0.6))
-          .frame(width: 26, height: 26)
-          .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.08)))
+      VStack(spacing: 0) {
+        HStack(spacing: 10) {
+          Image(systemName: "sidebar.left")
+            .font(.system(size: 13))
+            .foregroundColor(.white.opacity(0.6))
+            .frame(width: 26, height: 26)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.08)))
 
-        VStack(alignment: .leading, spacing: 2) {
-          HStack(spacing: 5) {
-            Text("窗口吸附")
-              .font(.system(size: 13))
-              .foregroundColor(.white)
-            HelpTooltipButton(
-              title: "窗口吸附说明",
-              tips: [
-                "拖窗口到屏幕左右边缘吸附，变为该窗专属彩色线条",
-                "按住 fn 悬停线条即预览；松开 fn 或移开鼠标自动缩回",
-                "单击线条呼出并锁定（线变灰）；再点灰线吸附回去",
-                "双击灰线彻底解除；呼出后拖离边缘也彻底解除",
-                "在 Dock / 调度中心点吸附应用，窗口自动呼出锁定",
-              ]
+          VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+              Text("窗口吸附")
+                .font(.system(size: 13))
+                .foregroundColor(.white)
+              HelpTooltipButton(
+                title: isOrbMode ? "窗口吸附（悬浮球）" : "窗口吸附说明",
+                tips: edgeDockTips
+              )
+            }
+            Text(accessibilityService.allPermissionsGranted
+              ? "拖拽窗口到屏幕左右边缘吸附"
+              : "需先授予辅助功能与录屏权限")
+              .font(.system(size: 10))
+              .foregroundColor(.white.opacity(0.55))
+          }
+
+          Spacer()
+
+          if accessibilityService.allPermissionsGranted {
+            GlassToggle(isOn: $settingsService.enableEdgeDock)
+          } else {
+            permissionGrantChip
+          }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+
+        if accessibilityService.allPermissionsGranted && settingsService.enableEdgeDock {
+          Divider()
+            .background(Color.white.opacity(0.08))
+            .padding(.horizontal, 14)
+
+          HStack(spacing: 10) {
+            Image(systemName: isOrbMode ? "circle.circle" : "line.3.horizontal")
+              .font(.system(size: 12))
+              .foregroundColor(.white.opacity(0.5))
+              .frame(width: 26, height: 26)
+              .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.08)))
+
+            VStack(alignment: .leading, spacing: 1) {
+              Text("收纳外观")
+                .font(.system(size: 12))
+                .foregroundColor(.white.opacity(0.92))
+              Text(isOrbMode ? "桌面悬浮球 + 气泡列表" : "贴边 1pt 彩色细线")
+                .font(.system(size: 9.5))
+                .foregroundColor(.white.opacity(0.55))
+            }
+
+            Spacer()
+
+            HStack(spacing: 3) {
+              edgeDockModePill(title: "侧边细线", value: EdgeDockDisplayMode.lineStrip.rawValue)
+              edgeDockModePill(title: "悬浮球", value: EdgeDockDisplayMode.floatingOrb.rawValue)
+            }
+            .padding(3)
+            .background(
+              RoundedRectangle(cornerRadius: 8)
+                .fill(Color.white.opacity(0.08))
             )
           }
-          Text(accessibilityService.allPermissionsGranted
-            ? "拖拽窗口到屏幕左右边缘吸附"
-            : "需先授予辅助功能与录屏权限")
-            .font(.system(size: 10))
-            .foregroundColor(.white.opacity(0.55))
-        }
-
-        Spacer()
-
-        if accessibilityService.allPermissionsGranted {
-          GlassToggle(isOn: $settingsService.enableEdgeDock)
-        } else {
-          permissionGrantChip
+          .padding(.horizontal, 14)
+          .padding(.vertical, 8)
         }
       }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 10)
     }
+  }
+
+  private func edgeDockModePill(title: String, value: String) -> some View {
+    let selected = settingsService.edgeDockDisplayMode == value
+    return Button(action: {
+      settingsService.edgeDockDisplayMode = value
+    }) {
+      Text(title)
+        .font(.system(size: 11, weight: selected ? .semibold : .regular))
+        .foregroundColor(selected ? .white : .white.opacity(0.58))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4.5)
+        .background(
+          RoundedRectangle(cornerRadius: 6)
+            .fill(selected ? Color.white.opacity(0.18) : Color.clear)
+        )
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
   }
 
   // MARK: - 权限小按钮

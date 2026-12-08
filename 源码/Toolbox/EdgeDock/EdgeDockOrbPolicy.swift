@@ -61,11 +61,30 @@ enum EdgeDockOrbPolicy {
     distance >= dragDistanceThreshold
   }
 
+  /// 判断某块屏的左右外沿是否允许半贴边缩进（多屏拼接内侧接缝禁止探入相邻屏幕）
+  static func allowedEdgePeeks(
+    for screenFrame: CGRect,
+    allScreenFrames: [CGRect]
+  ) -> (allowLeft: Bool, allowRight: Bool) {
+    guard allScreenFrames.count > 1 else {
+      return (true, true)
+    }
+    let globalMinX = allScreenFrames.map(\.minX).min() ?? screenFrame.minX
+    let globalMaxX = allScreenFrames.map(\.maxX).max() ?? screenFrame.maxX
+    let tolerance: CGFloat = 5
+    return (
+      allowLeft: abs(screenFrame.minX - globalMinX) <= tolerance,
+      allowRight: abs(screenFrame.maxX - globalMaxX) <= tolerance
+    )
+  }
+
   /// 计算悬浮球在指定屏幕可见区内的钳制原点及贴边归属
   static func clampedOrbOrigin(
     _ origin: CGPoint,
     in visibleFrame: CGRect,
-    snapToEdge: Bool
+    snapToEdge: Bool,
+    allowLeftSnap: Bool = true,
+    allowRightSnap: Bool = true
   ) -> (origin: CGPoint, snappedEdge: EdgeDockOrbSnapEdge) {
     let size = orbWindowSize
     let minX = visibleFrame.minX
@@ -78,10 +97,10 @@ enum EdgeDockOrbPolicy {
     var snapped: EdgeDockOrbSnapEdge = .none
 
     if snapToEdge {
-      if x - minX <= edgeSnapThreshold {
+      if allowLeftSnap, x - minX <= edgeSnapThreshold {
         x = minX
         snapped = .left
-      } else if maxX - x <= edgeSnapThreshold {
+      } else if allowRightSnap, maxX - x <= edgeSnapThreshold {
         x = maxX
         snapped = .right
       }
@@ -90,22 +109,34 @@ enum EdgeDockOrbPolicy {
     return (CGPoint(x: x, y: y), snapped)
   }
 
-  /// 计算悬浮球静息态 / 悬停展开态的实际窗口原点（半贴边时静息态向外缩进 edgePeekInset）
+  /// 计算悬浮球静息态 / 悬停展开态的实际窗口原点（半贴边时静息态向外缩进 edgePeekInset；
+  /// 若该侧被系统 Dock 占用或属于多屏内侧接缝，则停在可见区内避免跨屏撕裂与乒乓震荡）
   static func presentationOrigin(
     baseOrigin: CGPoint,
     snappedEdge: EdgeDockOrbSnapEdge,
     screenFrame: CGRect,
     visibleFrame: CGRect,
-    isActive: Bool
+    isActive: Bool,
+    allowLeftPeek: Bool = true,
+    allowRightPeek: Bool = true
   ) -> CGPoint {
     let clamped = clampedOrbOrigin(baseOrigin, in: visibleFrame, snapToEdge: false).origin
     guard !isActive else {
       return clamped
     }
+    let systemDockInsetTolerance: CGFloat = 4
     switch snappedEdge {
     case .left:
+      let hasNoSideDock = abs(visibleFrame.minX - screenFrame.minX) <= systemDockInsetTolerance
+      guard allowLeftPeek, hasNoSideDock else {
+        return CGPoint(x: visibleFrame.minX, y: clamped.y)
+      }
       return CGPoint(x: screenFrame.minX - edgePeekInset, y: clamped.y)
     case .right:
+      let hasNoSideDock = abs(screenFrame.maxX - visibleFrame.maxX) <= systemDockInsetTolerance
+      guard allowRightPeek, hasNoSideDock else {
+        return CGPoint(x: max(visibleFrame.minX, visibleFrame.maxX - orbWindowSize), y: clamped.y)
+      }
       return CGPoint(x: screenFrame.maxX - orbWindowSize + edgePeekInset, y: clamped.y)
     case .none:
       return clamped
@@ -148,12 +179,14 @@ enum EdgeDockOrbPolicy {
     return bubbleHeaderHeight + CGFloat(rows) * bubbleRowHeight + bubbleVerticalPadding
   }
 
-  /// 计算气泡窗口 Frame：优先放在悬浮球靠屏幕内侧一侧，且完全钳制在 visibleFrame 内
+  /// 计算气泡窗口 Frame：优先放在悬浮球靠屏幕内侧一侧，且完全钳制在 visibleFrame 内；
+  /// 若传入 `preferredTopY`（气泡已打开期间增删行），优先锚定顶部 Y，避免连续点击 `×` 时行位置上下漂移。
   static func bubbleFrame(
     orbFrame: CGRect,
     snappedEdge: EdgeDockOrbSnapEdge,
     itemCount: Int,
-    visibleFrame: CGRect
+    visibleFrame: CGRect,
+    preferredTopY: CGFloat? = nil
   ) -> CGRect {
     let width = bubbleWidth
     let height = min(bubbleHeight(itemCount: itemCount), max(120, visibleFrame.height - 16))
@@ -182,8 +215,10 @@ enum EdgeDockOrbPolicy {
     }
     x = min(max(x, visibleFrame.minX + 8), max(visibleFrame.minX + 8, visibleFrame.maxX - width - 8))
 
-    // 纵向与悬浮球中心对齐并钳制在 visibleFrame 内
-    var y = orbFrame.midY - height / 2
+    // 纵向默认与悬浮球中心对齐；若传入 preferredTopY 则保持上沿锚点
+    var y = (preferredTopY != nil)
+      ? (preferredTopY! - height)
+      : (orbFrame.midY - height / 2)
     let minY = visibleFrame.minY + 8
     let maxY = max(minY, visibleFrame.maxY - height - 8)
     y = min(max(y, minY), maxY)

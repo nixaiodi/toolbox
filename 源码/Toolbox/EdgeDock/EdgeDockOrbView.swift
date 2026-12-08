@@ -11,6 +11,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import UniformTypeIdentifiers
 
 // MARK: - Persisted Orb Location
 
@@ -31,9 +32,13 @@ private enum EdgeDockOrbIconCache {
     return c
   }()
 
-  static func icon(for pid: pid_t) -> NSImage? {
+  private static let fallbackIcon: NSImage = NSWorkspace.shared.icon(for: .applicationBundle)
+
+  static func icon(for pid: pid_t) -> NSImage {
     guard let app = NSRunningApplication(processIdentifier: pid),
-          let path = app.bundleURL?.path else { return nil }
+          let path = app.bundleURL?.path else {
+      return fallbackIcon
+    }
     let key = path as NSString
     if let cached = cache.object(forKey: key) {
       return cached
@@ -54,6 +59,8 @@ final class EdgeDockOrbController {
   var onItemUndock: ((DockedWindowEntry) -> Void)?
   var onItemHover: ((DockedWindowEntry) -> Void)?
   var onItemUnhover: ((DockedWindowEntry) -> Void)?
+  var onUndockAll: (() -> Void)?
+  var onSwitchToLineMode: (() -> Void)?
 
   private var entries: [DockedWindowEntry] = []
   private var isVisible = false
@@ -85,7 +92,13 @@ final class EdgeDockOrbController {
       return
     }
 
-    let screen = resolveScreen(preferred: preferredScreen)
+    // 若悬浮球已有落位且当前屏幕仍在线，保持在当前屏幕（不因其它屏新吸附窗口而突然跨屏瞬移）。
+    let screen: NSScreen?
+    if baseOrigin != nil, let existing = currentScreen, NSScreen.screens.contains(existing) {
+      screen = existing
+    } else {
+      screen = resolveScreen(preferred: preferredScreen)
+    }
     guard let screen else {
       hideAll()
       return
@@ -93,13 +106,16 @@ final class EdgeDockOrbController {
     currentScreen = screen
 
     let orb = ensureOrbWindow()
+    let allowance = edgeAllowance(on: screen)
     if baseOrigin == nil {
-      loadOrInitOrigin(on: screen, preferredEdge: preferredEdge)
+      loadOrInitOrigin(on: screen, preferredEdge: preferredEdge, allowance: allowance)
     } else if let origin = baseOrigin {
       let clamped = EdgeDockOrbPolicy.clampedOrbOrigin(
         origin,
         in: screen.visibleFrame,
-        snapToEdge: snappedEdge != .none
+        snapToEdge: snappedEdge != .none,
+        allowLeftSnap: allowance.allowLeft,
+        allowRightSnap: allowance.allowRight
       )
       baseOrigin = clamped.origin
       if snappedEdge != .none { snappedEdge = clamped.snappedEdge }
@@ -111,7 +127,7 @@ final class EdgeDockOrbController {
     orb.orderFrontRegardless()
 
     if isBubbleOpen {
-      refreshBubble(on: screen)
+      refreshBubble(on: screen, isInitialOpen: false)
     }
   }
 
@@ -123,22 +139,32 @@ final class EdgeDockOrbController {
       return
     }
     currentScreen = screen
+    let allowance = edgeAllowance(on: screen)
     if let saved = loadPersistedPosition() {
       let mapped = EdgeDockOrbPolicy.origin(fromNormalized: saved.rx, ry: saved.ry, in: screen.visibleFrame)
       let clamped = EdgeDockOrbPolicy.clampedOrbOrigin(
         mapped,
         in: screen.visibleFrame,
-        snapToEdge: saved.snappedEdge != .none
+        snapToEdge: saved.snappedEdge != .none,
+        allowLeftSnap: allowance.allowLeft,
+        allowRightSnap: allowance.allowRight
       )
       baseOrigin = clamped.origin
       snappedEdge = saved.snappedEdge == .none ? .none : clamped.snappedEdge
     } else if let origin = baseOrigin {
-      let clamped = EdgeDockOrbPolicy.clampedOrbOrigin(origin, in: screen.visibleFrame, snapToEdge: snappedEdge != .none)
+      let clamped = EdgeDockOrbPolicy.clampedOrbOrigin(
+        origin,
+        in: screen.visibleFrame,
+        snapToEdge: snappedEdge != .none,
+        allowLeftSnap: allowance.allowLeft,
+        allowRightSnap: allowance.allowRight
+      )
       baseOrigin = clamped.origin
+      if snappedEdge != .none { snappedEdge = clamped.snappedEdge }
     }
     applyOrbFrame(on: screen, animated: false)
     if isBubbleOpen {
-      refreshBubble(on: screen)
+      refreshBubble(on: screen, isInitialOpen: false)
     }
   }
 
@@ -153,7 +179,7 @@ final class EdgeDockOrbController {
     }
     guard changed else { return }
     orbWindow?.updateEntries(entries)
-    bubbleWindow?.updateEntries(entries)
+    bubbleWindow?.updateEntries(entries, scrollToTop: false)
   }
 
   /// 脉冲提醒（新吸附入球或调度中心高亮关联窗口）。
@@ -162,7 +188,7 @@ final class EdgeDockOrbController {
     orbWindow?.playPulse()
   }
 
-  /// 关闭气泡（供 MC 激活、合盖休眠、外部点击等调用）。
+  /// 关闭气泡（供 MC 激活、合盖休眠、暂停、外部点击等调用）。
   func closeBubble() {
     hoverLeaveWork?.cancel()
     hoverLeaveWork = nil
@@ -181,6 +207,7 @@ final class EdgeDockOrbController {
     closeBubble()
     isVisible = false
     isOrbHovered = false
+    orbWindow?.cancelPendingDrag()
     orbWindow?.orderOut(nil)
   }
 
@@ -200,9 +227,7 @@ final class EdgeDockOrbController {
 
   /// 处理 fn 键松开：若气泡是通过 fn+悬停自动展开的，则自动收起。
   func handleFnReleased() {
-    if isBubbleOpen, bubbleOpenedByHover, !isOrbHovered {
-      closeBubble()
-    } else if isBubbleOpen, bubbleOpenedByHover, bubbleWindow?.isMouseInside != true {
+    if isBubbleOpen, bubbleOpenedByHover {
       closeBubble()
     }
   }
@@ -220,6 +245,10 @@ final class EdgeDockOrbController {
     w.onDraggedTo = { [weak self] newOrigin in self?.handleOrbDragged(to: newOrigin) }
     w.onDragEnded = { [weak self] finalOrigin in self?.handleOrbDragEnded(at: finalOrigin) }
     w.onHoverChanged = { [weak self] hovered in self?.handleOrbHoverChanged(hovered) }
+    w.onContextMenuRequested = { [weak self, weak w] event in
+      guard let self, let w else { return }
+      self.showOrbContextMenu(from: w, event: event)
+    }
     orbWindow = w
     return w
   }
@@ -229,20 +258,21 @@ final class EdgeDockOrbController {
     let w = EdgeDockOrbBubbleWindow()
     w.onItemClicked = { [weak self] entry in
       guard let self else { return }
-      // 未锁定项点击后直接呼出并收起气泡，方便用户立即操作该窗口；
-      // 已锁定项点击可能是单击吸回或 0.3s 双击解除，稍后自动刷新的气泡会呈现结果，
-      // 如果要快速再点一次吸回/双击解除，气泡在未锁定前保持开启或点击后关闭？
-      // 若为已锁定项：先不立刻强制关气泡，让用户可连续双击彻底解除，若仅单击吸回 0.32s 后更新；
-      // 若为未锁定项：呼出后立即关气泡不挡操作。
       let wasLocked = entry.isLocked
       self.onItemClicked?(entry)
-      if !wasLocked {
+      // 若点击的条目已因窗口销毁被清理，且列表中仍有其它窗口，则保留气泡供继续操作
+      let stillExists = self.entries.contains { $0.id == entry.id }
+      if !wasLocked, stillExists {
         self.closeBubble()
       }
     }
     w.onItemUndock = { [weak self] entry in
       guard let self else { return }
       self.onItemUndock?(entry)
+    }
+    w.onUndockAll = { [weak self] in
+      guard let self else { return }
+      self.onUndockAll?()
     }
     w.onItemHover = { [weak self] entry in
       self?.onItemHover?(entry)
@@ -263,15 +293,25 @@ final class EdgeDockOrbController {
     return w
   }
 
+  private func edgeAllowance(on screen: NSScreen) -> (allowLeft: Bool, allowRight: Bool) {
+    EdgeDockOrbPolicy.allowedEdgePeeks(
+      for: screen.frame,
+      allScreenFrames: NSScreen.screens.map(\.frame)
+    )
+  }
+
   private func applyOrbFrame(on screen: NSScreen, animated: Bool) {
     guard let orb = orbWindow, let base = baseOrigin else { return }
     let active = isOrbHovered || isBubbleOpen
+    let allowance = edgeAllowance(on: screen)
     let targetOrigin = EdgeDockOrbPolicy.presentationOrigin(
       baseOrigin: base,
       snappedEdge: snappedEdge,
       screenFrame: screen.frame,
       visibleFrame: screen.visibleFrame,
-      isActive: active
+      isActive: active,
+      allowLeftPeek: allowance.allowLeft,
+      allowRightPeek: allowance.allowRight
     )
     let targetRect = NSRect(
       x: targetOrigin.x,
@@ -330,14 +370,23 @@ final class EdgeDockOrbController {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: work)
   }
 
-  private func handleOrbDragged(to rawOrigin: CGPoint) {
-    guard let orb = orbWindow else { return }
+  private func screenForDrag(rawOrigin: CGPoint) -> NSScreen? {
+    let mouse = NSEvent.mouseLocation
+    if let byMouse = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) {
+      return byMouse
+    }
     let center = NSPoint(
       x: rawOrigin.x + EdgeDockOrbPolicy.orbWindowSize / 2,
       y: rawOrigin.y + EdgeDockOrbPolicy.orbWindowSize / 2
     )
-    let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? currentScreen ?? NSScreen.main ?? NSScreen.screens.first
-    guard let screen else { return }
+    return NSScreen.screens.first(where: { $0.frame.contains(center) })
+      ?? currentScreen
+      ?? NSScreen.main
+      ?? NSScreen.screens.first
+  }
+
+  private func handleOrbDragged(to rawOrigin: CGPoint) {
+    guard let orb = orbWindow, let screen = screenForDrag(rawOrigin: rawOrigin) else { return }
     currentScreen = screen
     let clamped = EdgeDockOrbPolicy.clampedOrbOrigin(rawOrigin, in: screen.visibleFrame, snapToEdge: false)
     baseOrigin = clamped.origin
@@ -348,14 +397,16 @@ final class EdgeDockOrbController {
   }
 
   private func handleOrbDragEnded(at rawOrigin: CGPoint) {
-    let center = NSPoint(
-      x: rawOrigin.x + EdgeDockOrbPolicy.orbWindowSize / 2,
-      y: rawOrigin.y + EdgeDockOrbPolicy.orbWindowSize / 2
-    )
-    let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? currentScreen ?? NSScreen.main ?? NSScreen.screens.first
-    guard let screen else { return }
+    guard let screen = screenForDrag(rawOrigin: rawOrigin) else { return }
     currentScreen = screen
-    let clamped = EdgeDockOrbPolicy.clampedOrbOrigin(rawOrigin, in: screen.visibleFrame, snapToEdge: true)
+    let allowance = edgeAllowance(on: screen)
+    let clamped = EdgeDockOrbPolicy.clampedOrbOrigin(
+      rawOrigin,
+      in: screen.visibleFrame,
+      snapToEdge: true,
+      allowLeftSnap: allowance.allowLeft,
+      allowRightSnap: allowance.allowRight
+    )
     baseOrigin = clamped.origin
     snappedEdge = clamped.snappedEdge
     savePersistedPosition(origin: clamped.origin, snappedEdge: clamped.snappedEdge, on: screen)
@@ -372,7 +423,7 @@ final class EdgeDockOrbController {
     isBubbleOpen = true
     bubbleOpenedByHover = byHover
     applyOrbFrame(on: screen, animated: false)
-    refreshBubble(on: screen)
+    refreshBubble(on: screen, isInitialOpen: true)
     installOutsideMonitors()
     // 死会话校验延后至弹窗显示后的下一帧，避免系统 IPC 阻塞点击弹出瞬间的响应
     DispatchQueue.main.async { [weak self] in
@@ -380,28 +431,61 @@ final class EdgeDockOrbController {
     }
   }
 
-  private func refreshBubble(on screen: NSScreen) {
+  private func refreshBubble(on screen: NSScreen, isInitialOpen: Bool) {
     guard let base = baseOrigin else { return }
+    let allowance = edgeAllowance(on: screen)
     let activeOrbOrigin = EdgeDockOrbPolicy.presentationOrigin(
       baseOrigin: base,
       snappedEdge: snappedEdge,
       screenFrame: screen.frame,
       visibleFrame: screen.visibleFrame,
-      isActive: true
+      isActive: true,
+      allowLeftPeek: allowance.allowLeft,
+      allowRightPeek: allowance.allowRight
     )
     let orbRect = CGRect(
       origin: activeOrbOrigin,
       size: CGSize(width: EdgeDockOrbPolicy.orbWindowSize, height: EdgeDockOrbPolicy.orbWindowSize)
     )
+    let preferredTopY = (!isInitialOpen && bubbleWindow?.isVisible == true) ? bubbleWindow?.frame.maxY : nil
     let frame = EdgeDockOrbPolicy.bubbleFrame(
       orbFrame: orbRect,
       snappedEdge: snappedEdge,
       itemCount: entries.count,
-      visibleFrame: screen.visibleFrame
+      visibleFrame: screen.visibleFrame,
+      preferredTopY: preferredTopY
     )
     let bubble = ensureBubbleWindow()
     WindowBackingScale.apply(bubble, for: screen)
-    bubble.showBubble(entries: entries, frame: frame)
+    bubble.showBubble(entries: entries, frame: frame, animateOpening: isInitialOpen)
+  }
+
+  // MARK: - Context Menu
+
+  private func showOrbContextMenu(from window: EdgeDockOrbWindow, event: NSEvent) {
+    let menu = NSMenu()
+    let toggleTitle = isBubbleOpen ? "收起窗口列表" : "展开窗口列表（\(entries.count)）"
+    let toggleItem = ClosureMenuItem(title: toggleTitle) { [weak self] in
+      self?.handleOrbTapped()
+    }
+    menu.addItem(toggleItem)
+    menu.addItem(.separator())
+
+    let undockAllItem = ClosureMenuItem(title: "全部解除吸附（\(entries.count) 个）") { [weak self] in
+      self?.closeBubble()
+      self?.onUndockAll?()
+    }
+    menu.addItem(undockAllItem)
+
+    let switchModeItem = ClosureMenuItem(title: "切换为侧边细线") { [weak self] in
+      self?.closeBubble()
+      self?.onSwitchToLineMode?()
+    }
+    menu.addItem(switchModeItem)
+
+    if let contentView = window.contentView {
+      NSMenu.popUpContextMenu(menu, with: event, for: contentView)
+    }
   }
 
   // MARK: - Outside Click / Esc Monitor (only active while bubble is open)
@@ -414,7 +498,11 @@ final class EdgeDockOrbController {
     localOutsideMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
       guard let self else { return event }
       if event.type == .keyDown {
-        if event.keyCode == 53 { // Esc
+        // 仅当本气泡或悬浮球本身是当前 keyWindow 时消费 Esc，绝不拦截截图/OCR/设置页的 Esc
+        if event.keyCode == 53,
+           NSApp.isActive,
+           let keyWin = NSApp.keyWindow,
+           keyWin === self.bubbleWindow || keyWin === self.orbWindow {
           self.closeBubble()
           return nil
         }
@@ -455,21 +543,34 @@ final class EdgeDockOrbController {
     return preferred ?? NSScreen.main ?? NSScreen.screens.first
   }
 
-  private func loadOrInitOrigin(on screen: NSScreen, preferredEdge: String) {
+  private func loadOrInitOrigin(
+    on screen: NSScreen,
+    preferredEdge: String,
+    allowance: (allowLeft: Bool, allowRight: Bool)
+  ) {
     if let saved = loadPersistedPosition() {
       let mapped = EdgeDockOrbPolicy.origin(fromNormalized: saved.rx, ry: saved.ry, in: screen.visibleFrame)
       let clamped = EdgeDockOrbPolicy.clampedOrbOrigin(
         mapped,
         in: screen.visibleFrame,
-        snapToEdge: saved.snappedEdge != .none
+        snapToEdge: saved.snappedEdge != .none,
+        allowLeftSnap: allowance.allowLeft,
+        allowRightSnap: allowance.allowRight
       )
       baseOrigin = clamped.origin
       snappedEdge = saved.snappedEdge == .none ? .none : clamped.snappedEdge
       return
     }
     let def = EdgeDockOrbPolicy.defaultOrbOrigin(edge: preferredEdge, visibleFrame: screen.visibleFrame)
-    baseOrigin = def.origin
-    snappedEdge = def.snappedEdge
+    let clamped = EdgeDockOrbPolicy.clampedOrbOrigin(
+      def.origin,
+      in: screen.visibleFrame,
+      snapToEdge: true,
+      allowLeftSnap: allowance.allowLeft,
+      allowRightSnap: allowance.allowRight
+    )
+    baseOrigin = clamped.origin
+    snappedEdge = clamped.snappedEdge
   }
 
   private func savePersistedPosition(origin: CGPoint, snappedEdge: EdgeDockOrbSnapEdge, on screen: NSScreen) {
@@ -507,6 +608,7 @@ private final class EdgeDockOrbWindow: NSWindow {
   var onDraggedTo: ((CGPoint) -> Void)?
   var onDragEnded: ((CGPoint) -> Void)?
   var onHoverChanged: ((Bool) -> Void)?
+  var onContextMenuRequested: ((NSEvent) -> Void)?
 
   private let orbView = EdgeDockOrbContentView()
 
@@ -532,6 +634,7 @@ private final class EdgeDockOrbWindow: NSWindow {
     orbView.onDraggedTo = { [weak self] pt in self?.onDraggedTo?(pt) }
     orbView.onDragEnded = { [weak self] pt in self?.onDragEnded?(pt) }
     orbView.onHoverChanged = { [weak self] hovered in self?.onHoverChanged?(hovered) }
+    orbView.onContextMenuRequested = { [weak self] event in self?.onContextMenuRequested?(event) }
     contentView = orbView
     orderOut(nil)
   }
@@ -547,6 +650,10 @@ private final class EdgeDockOrbWindow: NSWindow {
   func playPulse() {
     orbView.playPulse()
   }
+
+  func cancelPendingDrag() {
+    orbView.cancelPendingDrag()
+  }
 }
 
 private final class EdgeDockOrbContentView: NSView {
@@ -556,6 +663,7 @@ private final class EdgeDockOrbContentView: NSView {
   var onDraggedTo: ((CGPoint) -> Void)?
   var onDragEnded: ((CGPoint) -> Void)?
   var onHoverChanged: ((Bool) -> Void)?
+  var onContextMenuRequested: ((NSEvent) -> Void)?
 
   private let ballLayer = CALayer()
   private let ringLayer = CAShapeLayer()
@@ -565,6 +673,7 @@ private final class EdgeDockOrbContentView: NSView {
 
   private var entries: [DockedWindowEntry] = []
   private var isActive = false
+  private var currentSnappedEdge: EdgeDockOrbSnapEdge = .none
   private var dragStartMouse: NSPoint?
   private var dragStartOrigin: NSPoint?
   private var hasDragged = false
@@ -597,6 +706,10 @@ private final class EdgeDockOrbContentView: NSView {
     onHoverChanged?(false)
   }
 
+  override func rightMouseDown(with event: NSEvent) {
+    onContextMenuRequested?(event)
+  }
+
   override func mouseDown(with event: NSEvent) {
     dragStartMouse = NSEvent.mouseLocation
     dragStartOrigin = window?.frame.origin
@@ -623,16 +736,27 @@ private final class EdgeDockOrbContentView: NSView {
   }
 
   override func mouseUp(with event: NSEvent) {
-    defer {
-      dragStartMouse = nil
-      dragStartOrigin = nil
-      hasDragged = false
-    }
-    if hasDragged, let origin = window?.frame.origin {
+    let didTrackDown = (dragStartMouse != nil)
+    let dragged = hasDragged
+    dragStartMouse = nil
+    dragStartOrigin = nil
+    hasDragged = false
+    guard didTrackDown else { return }
+    if dragged, let origin = window?.frame.origin {
       onDragEnded?(origin)
     } else {
       onTapped?()
     }
+  }
+
+  func cancelPendingDrag() {
+    dragStartMouse = nil
+    dragStartOrigin = nil
+    hasDragged = false
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    ballLayer.transform = CATransform3DIdentity
+    CATransaction.commit()
   }
 
   private func setupLayers() {
@@ -659,7 +783,7 @@ private final class EdgeDockOrbContentView: NSView {
     ballLayer.addSublayer(dotsLayer)
 
     let badgeSize: CGFloat = 16
-    badgeLayer.frame = CGRect(x: total - badgeSize - 3, y: total - badgeSize - 3, width: badgeSize, height: badgeSize)
+    badgeLayer.frame = badgeFrame(for: .none)
     badgeLayer.cornerRadius = badgeSize / 2
     badgeLayer.backgroundColor = NSColor(calibratedRed: 10/255, green: 132/255, blue: 1, alpha: 0.95).cgColor
     badgeLayer.borderWidth = 1
@@ -675,19 +799,28 @@ private final class EdgeDockOrbContentView: NSView {
     badgeLayer.addSublayer(badgeTextLayer)
   }
 
+  /// 右贴边时角标镜像至左上角（朝向屏幕内侧），避免半贴边静息态被右侧屏幕裁切
+  private func badgeFrame(for snappedEdge: EdgeDockOrbSnapEdge) -> CGRect {
+    let total = EdgeDockOrbPolicy.orbWindowSize
+    let badgeSize: CGFloat = 16
+    let x: CGFloat = (snappedEdge == .right) ? 3 : (total - badgeSize - 3)
+    let y: CGFloat = total - badgeSize - 3
+    return CGRect(x: x, y: y, width: badgeSize, height: badgeSize)
+  }
+
   func updateEntries(_ newEntries: [DockedWindowEntry]) {
     entries = newEntries
     badgeTextLayer.string = "\(newEntries.count)"
     badgeTextLayer.contentsScale = window?.backingScaleFactor ?? (NSScreen.main?.backingScaleFactor ?? 2.0)
 
     let hasLocked = newEntries.contains(where: \.isLocked)
-    if let first = newEntries.first {
-      let c = EdgeDockColors.nsColor(at: first.colorIndex)
+    if let newest = newEntries.last {
+      let c = EdgeDockColors.nsColor(at: newest.colorIndex)
       ringLayer.strokeColor = (hasLocked ? NSColor.white.withAlphaComponent(0.75) : c.withAlphaComponent(0.8)).cgColor
     }
 
     dotsLayer.sublayers?.forEach { $0.removeFromSuperlayer() }
-    let shown = Array(newEntries.prefix(4))
+    let shown = Array(newEntries.suffix(4))
     let dotSize: CGFloat = shown.count == 1 ? 10 : 6.5
     let center = CGPoint(x: dotsLayer.bounds.midX, y: dotsLayer.bounds.midY)
     for (idx, entry) in shown.enumerated() {
@@ -710,11 +843,13 @@ private final class EdgeDockOrbContentView: NSView {
 
   func setVisualActive(_ active: Bool, snappedEdge: EdgeDockOrbSnapEdge) {
     isActive = active
+    currentSnappedEdge = snappedEdge
     CATransaction.begin()
     CATransaction.setAnimationDuration(0.16)
     ballLayer.borderColor = NSColor.white.withAlphaComponent(active ? 0.45 : 0.24).cgColor
     ballLayer.transform = active ? CATransform3DMakeScale(1.06, 1.06, 1) : CATransform3DIdentity
-    badgeLayer.opacity = (!active && snappedEdge != .none) ? 0.88 : 1.0
+    badgeLayer.frame = badgeFrame(for: snappedEdge)
+    badgeLayer.opacity = (!active && snappedEdge != .none) ? 0.92 : 1.0
     CATransaction.commit()
   }
 
@@ -735,6 +870,7 @@ private final class EdgeDockOrbBubbleWindow: NSWindow {
 
   var onItemClicked: ((DockedWindowEntry) -> Void)?
   var onItemUndock: ((DockedWindowEntry) -> Void)?
+  var onUndockAll: (() -> Void)?
   var onItemHover: ((DockedWindowEntry) -> Void)?
   var onItemUnhover: ((DockedWindowEntry) -> Void)?
   var onHoverChanged: ((Bool) -> Void)?
@@ -760,6 +896,7 @@ private final class EdgeDockOrbBubbleWindow: NSWindow {
 
     bubbleContent.onItemClicked = { [weak self] e in self?.onItemClicked?(e) }
     bubbleContent.onItemUndock = { [weak self] e in self?.onItemUndock?(e) }
+    bubbleContent.onUndockAll = { [weak self] in self?.onUndockAll?() }
     bubbleContent.onItemHover = { [weak self] e in self?.onItemHover?(e) }
     bubbleContent.onItemUnhover = { [weak self] e in self?.onItemUnhover?(e) }
     bubbleContent.onHoverChanged = { [weak self] inside in self?.onHoverChanged?(inside) }
@@ -767,16 +904,27 @@ private final class EdgeDockOrbBubbleWindow: NSWindow {
     orderOut(nil)
   }
 
-  func showBubble(entries: [DockedWindowEntry], frame: CGRect) {
+  func showBubble(entries: [DockedWindowEntry], frame: CGRect, animateOpening: Bool) {
+    let wasHidden = !isVisible
     setFrame(frame, display: false)
     bubbleContent.frame = NSRect(origin: .zero, size: frame.size)
-    bubbleContent.updateEntries(entries)
-    alphaValue = 1
-    orderFrontRegardless()
+    bubbleContent.updateEntries(entries, scrollToTop: wasHidden || animateOpening)
+    if wasHidden && animateOpening {
+      alphaValue = 0
+      orderFrontRegardless()
+      NSAnimationContext.runAnimationGroup { ctx in
+        ctx.duration = 0.14
+        ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        self.animator().alphaValue = 1
+      }
+    } else {
+      alphaValue = 1
+      orderFrontRegardless()
+    }
   }
 
-  func updateEntries(_ entries: [DockedWindowEntry]) {
-    bubbleContent.updateEntries(entries)
+  func updateEntries(_ entries: [DockedWindowEntry], scrollToTop: Bool = false) {
+    bubbleContent.updateEntries(entries, scrollToTop: scrollToTop)
   }
 
   func hideBubble() {
@@ -789,35 +937,67 @@ private final class EdgeDockOrbBubbleContentView: NSView {
 
   var onItemClicked: ((DockedWindowEntry) -> Void)?
   var onItemUndock: ((DockedWindowEntry) -> Void)?
+  var onUndockAll: (() -> Void)?
   var onItemHover: ((DockedWindowEntry) -> Void)?
   var onItemUnhover: ((DockedWindowEntry) -> Void)?
   var onHoverChanged: ((Bool) -> Void)?
 
   private(set) var isMouseInside = false
 
+  private let glassBackgroundView = NSVisualEffectView()
+  private let tintOverlayView = NSView()
   private let headerLabel = NSTextField(labelWithString: "已收纳窗口")
   private let countLabel = NSTextField(labelWithString: "")
+  private let undockAllButton = NSButton()
   private let scrollView = NSScrollView()
   private let listContainer = NSView()
   private var rowViews: [EdgeDockOrbRowView] = []
+  private var rowViewsByID: [String: EdgeDockOrbRowView] = [:]
   private var hoveredEntry: DockedWindowEntry?
 
   override init(frame frameRect: NSRect) {
     super.init(frame: frameRect)
     wantsLayer = true
     layer?.cornerRadius = 14
-    layer?.backgroundColor = NSColor(calibratedRed: 22/255, green: 22/255, blue: 29/255, alpha: 0.94).cgColor
+    layer?.masksToBounds = true
     layer?.borderWidth = 0.75
     layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
 
+    glassBackgroundView.material = .hudWindow
+    glassBackgroundView.blendingMode = .withinWindow
+    glassBackgroundView.state = .active
+    glassBackgroundView.appearance = NSAppearance(named: .darkAqua)
+    glassBackgroundView.autoresizingMask = [.width, .height]
+    glassBackgroundView.frame = bounds
+    addSubview(glassBackgroundView)
+
+    tintOverlayView.wantsLayer = true
+    tintOverlayView.layer?.backgroundColor = NSColor(calibratedRed: 22/255, green: 22/255, blue: 29/255, alpha: 0.68).cgColor
+    tintOverlayView.autoresizingMask = [.width, .height]
+    tintOverlayView.frame = bounds
+    addSubview(tintOverlayView)
+
     headerLabel.font = .systemFont(ofSize: 11, weight: .semibold)
-    headerLabel.textColor = NSColor.white.withAlphaComponent(0.75)
+    headerLabel.textColor = NSColor.white.withAlphaComponent(0.82)
     addSubview(headerLabel)
 
     countLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
     countLabel.textColor = NSColor(calibratedRed: 111/255, green: 211/255, blue: 1, alpha: 0.9)
-    countLabel.alignment = .right
+    countLabel.alignment = .left
     addSubview(countLabel)
+
+    undockAllButton.title = "全部解除"
+    undockAllButton.bezelStyle = .inline
+    undockAllButton.isBordered = false
+    undockAllButton.wantsLayer = true
+    undockAllButton.layer?.cornerRadius = 5
+    undockAllButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+    undockAllButton.font = .systemFont(ofSize: 10, weight: .medium)
+    undockAllButton.contentTintColor = NSColor.white.withAlphaComponent(0.8)
+    undockAllButton.target = self
+    undockAllButton.action = #selector(handleUndockAllClick)
+    undockAllButton.toolTip = "全部恢复并解除吸附"
+    addSubview(undockAllButton)
 
     scrollView.drawsBackground = false
     scrollView.hasVerticalScroller = true
@@ -828,6 +1008,10 @@ private final class EdgeDockOrbBubbleContentView: NSView {
   }
 
   required init?(coder: NSCoder) { return nil }
+
+  @objc private func handleUndockAllClick() {
+    onUndockAll?()
+  }
 
   override func updateTrackingAreas() {
     super.updateTrackingAreas()
@@ -859,65 +1043,123 @@ private final class EdgeDockOrbBubbleContentView: NSView {
     rowViews.forEach { $0.setHovered(false) }
   }
 
-  func updateEntries(_ entries: [DockedWindowEntry]) {
+  func updateEntries(_ entries: [DockedWindowEntry], scrollToTop: Bool) {
     let w = bounds.width
     let h = bounds.height
+    glassBackgroundView.frame = bounds
+    tintOverlayView.frame = bounds
+
     let headerH = EdgeDockOrbPolicy.bubbleHeaderHeight
-    headerLabel.frame = NSRect(x: 12, y: h - headerH + 6, width: w - 80, height: 16)
-    countLabel.stringValue = "\(entries.count) 个"
-    countLabel.frame = NSRect(x: w - 72, y: h - headerH + 6, width: 60, height: 16)
+    headerLabel.frame = NSRect(x: 12, y: h - headerH + 6, width: 68, height: 16)
+    countLabel.stringValue = "(\(entries.count))"
+    countLabel.frame = NSRect(x: 78, y: h - headerH + 6, width: 42, height: 16)
+    undockAllButton.frame = NSRect(x: w - 68, y: h - headerH + 5, width: 58, height: 18)
+    undockAllButton.isHidden = entries.isEmpty
 
     let pad = EdgeDockOrbPolicy.bubbleVerticalPadding
     let scrollH = max(0, h - headerH - pad / 2)
     scrollView.frame = NSRect(x: 0, y: pad / 2, width: w, height: scrollH)
 
-    rowViews.forEach { $0.removeFromSuperview() }
-    rowViews.removeAll()
-
+    let previousOffsetY = scrollView.contentView.bounds.origin.y
     let rowH = EdgeDockOrbPolicy.bubbleRowHeight
     let totalListH = CGFloat(entries.count) * rowH
     listContainer.frame = NSRect(x: 0, y: 0, width: w, height: max(scrollH, totalListH))
 
-    for (idx, entry) in entries.enumerated() {
-      let y = listContainer.frame.height - CGFloat(idx + 1) * rowH
-      let row = EdgeDockOrbRowView(
-        entry: entry,
-        frame: NSRect(x: 6, y: y + 2, width: w - 12, height: rowH - 4)
-      )
-      row.onClicked = { [weak self] e in self?.onItemClicked?(e) }
-      row.onUndock = { [weak self] e in self?.onItemUndock?(e) }
-      row.onHover = { [weak self] e, hovered in
-        guard let self else { return }
-        if hovered {
-          if let prev = self.hoveredEntry, prev.id != e.id {
-            self.onItemUnhover?(prev)
-          }
-          self.hoveredEntry = e
-          self.onItemHover?(e)
-        } else if self.hoveredEntry?.id == e.id {
-          self.hoveredEntry = nil
-          self.onItemUnhover?(e)
-        }
+    let incomingIDs = Set(entries.map(\.id))
+    for (id, obsoleteView) in rowViewsByID where !incomingIDs.contains(id) {
+      if hoveredEntry?.id == id {
+        if let prev = hoveredEntry { onItemUnhover?(prev) }
+        hoveredEntry = nil
       }
-      listContainer.addSubview(row)
-      rowViews.append(row)
+      obsoleteView.removeFromSuperview()
+      rowViewsByID.removeValue(forKey: id)
     }
 
-    if totalListH > scrollH {
-      let topPoint = NSPoint(x: 0, y: totalListH - scrollH)
-      scrollView.contentView.scroll(to: topPoint)
+    var newRowViews: [EdgeDockOrbRowView] = []
+    newRowViews.reserveCapacity(entries.count)
+
+    for (idx, entry) in entries.enumerated() {
+      let y = listContainer.frame.height - CGFloat(idx + 1) * rowH
+      let rowFrame = NSRect(x: 6, y: y + 2, width: w - 12, height: rowH - 4)
+      let row: EdgeDockOrbRowView
+      if let existing = rowViewsByID[entry.id] {
+        row = existing
+        row.frame = rowFrame
+        row.update(entry: entry)
+      } else {
+        row = EdgeDockOrbRowView(entry: entry, frame: rowFrame)
+        row.onClicked = { [weak self] e in self?.onItemClicked?(e) }
+        row.onUndock = { [weak self] e in self?.onItemUndock?(e) }
+        row.onHover = { [weak self] e, hovered in
+          guard let self else { return }
+          if hovered {
+            if let prev = self.hoveredEntry, prev.id != e.id {
+              self.onItemUnhover?(prev)
+            }
+            self.hoveredEntry = e
+            self.onItemHover?(e)
+          } else if self.hoveredEntry?.id == e.id {
+            self.hoveredEntry = nil
+            self.onItemUnhover?(e)
+          }
+        }
+        listContainer.addSubview(row)
+        rowViewsByID[entry.id] = row
+      }
+      newRowViews.append(row)
+    }
+    rowViews = newRowViews
+
+    let maxScrollY = max(0, totalListH - scrollH)
+    if scrollToTop {
+      scrollView.contentView.scroll(to: NSPoint(x: 0, y: maxScrollY))
+    } else {
+      let clampedY = min(max(0, previousOffsetY), maxScrollY)
+      scrollView.contentView.scroll(to: NSPoint(x: 0, y: clampedY))
+    }
+
+    syncHoverUnderMouse()
+  }
+
+  /// 行重排/更新后按当前光标位置即时同步悬停行，避免吸回或删行后 `×` 按钮闪隐
+  private func syncHoverUnderMouse() {
+    guard let win = window, win.isVisible else { return }
+    let ptInSelf = convert(win.mouseLocationOutsideOfEventStream, from: nil)
+    guard bounds.contains(ptInSelf) else { return }
+    let ptInList = listContainer.convert(win.mouseLocationOutsideOfEventStream, from: nil)
+    var matchedRow: EdgeDockOrbRowView?
+    for row in rowViews {
+      let hit = row.frame.contains(ptInList)
+      row.setHovered(hit)
+      if hit { matchedRow = row }
+    }
+    if let matched = matchedRow {
+      if hoveredEntry?.id != matched.entry.id {
+        if let prev = hoveredEntry { onItemUnhover?(prev) }
+        hoveredEntry = matched.entry
+        onItemHover?(matched.entry)
+      } else {
+        hoveredEntry = matched.entry
+      }
+    } else if let prev = hoveredEntry {
+      hoveredEntry = nil
+      onItemUnhover?(prev)
     }
   }
 }
 
 private final class EdgeDockOrbRowView: NSView {
 
-  let entry: DockedWindowEntry
+  private(set) var entry: DockedWindowEntry
   var onClicked: ((DockedWindowEntry) -> Void)?
   var onUndock: ((DockedWindowEntry) -> Void)?
   var onHover: ((DockedWindowEntry, Bool) -> Void)?
 
   private let dotLayer = CALayer()
+  private let iconView = NSImageView()
+  private let appLabel = NSTextField(labelWithString: "")
+  private let subLabel = NSTextField(labelWithString: "")
+  private let lockedBadge = NSTextField(labelWithString: "已呼出")
   private let undockButton = NSButton()
   private var isHovered = false
 
@@ -927,6 +1169,7 @@ private final class EdgeDockOrbRowView: NSView {
     wantsLayer = true
     layer?.cornerRadius = 9
     setupSubviews()
+    applyEntryAndLayout()
   }
 
   required init?(coder: NSCoder) { return nil }
@@ -954,10 +1197,15 @@ private final class EdgeDockOrbRowView: NSView {
 
   override func mouseDown(with event: NSEvent) {
     let pt = convert(event.locationInWindow, from: nil)
-    if !undockButton.isHidden, undockButton.frame.contains(pt) {
+    if undockButton.frame.contains(pt), !undockButton.isHidden {
       return
     }
     onClicked?(entry)
+  }
+
+  func update(entry newEntry: DockedWindowEntry) {
+    self.entry = newEntry
+    applyEntryAndLayout()
   }
 
   func setHovered(_ hovered: Bool) {
@@ -970,6 +1218,43 @@ private final class EdgeDockOrbRowView: NSView {
   }
 
   private func setupSubviews() {
+    layer?.addSublayer(dotLayer)
+
+    iconView.imageScaling = .scaleProportionallyUpOrDown
+    iconView.image = EdgeDockOrbIconCache.icon(for: entry.pid)
+    addSubview(iconView)
+
+    appLabel.font = .systemFont(ofSize: 12, weight: .medium)
+    appLabel.textColor = .white
+    appLabel.lineBreakMode = .byTruncatingTail
+    addSubview(appLabel)
+
+    subLabel.font = .systemFont(ofSize: 10, weight: .regular)
+    subLabel.textColor = NSColor.white.withAlphaComponent(0.55)
+    subLabel.lineBreakMode = .byTruncatingTail
+    addSubview(subLabel)
+
+    lockedBadge.font = .systemFont(ofSize: 9.5, weight: .medium)
+    lockedBadge.textColor = NSColor(calibratedRed: 111/255, green: 211/255, blue: 1, alpha: 0.95)
+    lockedBadge.alignment = .right
+    addSubview(lockedBadge)
+
+    undockButton.title = "×"
+    undockButton.bezelStyle = .inline
+    undockButton.isBordered = false
+    undockButton.wantsLayer = true
+    undockButton.layer?.cornerRadius = 11
+    undockButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.12).cgColor
+    undockButton.font = .systemFont(ofSize: 13, weight: .semibold)
+    undockButton.contentTintColor = NSColor.white.withAlphaComponent(0.85)
+    undockButton.target = self
+    undockButton.action = #selector(handleUndockClick)
+    undockButton.toolTip = "解除吸附"
+    undockButton.isHidden = true
+    addSubview(undockButton)
+  }
+
+  private func applyEntryAndLayout() {
     let h = bounds.height
     let w = bounds.width
 
@@ -978,50 +1263,24 @@ private final class EdgeDockOrbRowView: NSView {
     dotLayer.backgroundColor = entry.isLocked
       ? NSColor.white.withAlphaComponent(0.35).cgColor
       : EdgeDockColors.nsColor(at: entry.colorIndex).cgColor
-    layer?.addSublayer(dotLayer)
 
-    let iconView = NSImageView(frame: NSRect(x: 20, y: (h - 22) / 2, width: 22, height: 22))
-    iconView.imageScaling = .scaleProportionallyUpOrDown
-    iconView.image = EdgeDockOrbIconCache.icon(for: entry.pid)
-    addSubview(iconView)
+    iconView.frame = NSRect(x: 20, y: (h - 22) / 2, width: 22, height: 22)
 
-    let titleText = entry.windowTitle.isEmpty ? entry.appName : entry.appName
-    let appLabel = NSTextField(labelWithString: titleText)
-    appLabel.font = .systemFont(ofSize: 12, weight: .medium)
-    appLabel.textColor = .white
-    appLabel.lineBreakMode = .byTruncatingTail
-    appLabel.frame = NSRect(x: 48, y: entry.windowTitle.isEmpty ? (h - 16) / 2 : (h / 2 - 1), width: w - 106, height: 16)
-    addSubview(appLabel)
+    let hasSubtitle = !entry.windowTitle.isEmpty
+    let trailingReserve: CGFloat = entry.isLocked ? 114 : 78
+    let textWidth = max(60, w - trailingReserve)
 
-    if !entry.windowTitle.isEmpty {
-      let subLabel = NSTextField(labelWithString: entry.windowTitle)
-      subLabel.font = .systemFont(ofSize: 10, weight: .regular)
-      subLabel.textColor = NSColor.white.withAlphaComponent(0.55)
-      subLabel.lineBreakMode = .byTruncatingTail
-      subLabel.frame = NSRect(x: 48, y: 4, width: w - 106, height: 14)
-      addSubview(subLabel)
-    }
+    appLabel.stringValue = entry.appName
+    appLabel.frame = NSRect(x: 48, y: hasSubtitle ? (h / 2 - 1) : (h - 16) / 2, width: textWidth, height: 16)
 
-    if entry.isLocked {
-      let badge = NSTextField(labelWithString: "已呼出")
-      badge.font = .systemFont(ofSize: 9.5, weight: .medium)
-      badge.textColor = NSColor(calibratedRed: 111/255, green: 211/255, blue: 1, alpha: 0.95)
-      badge.alignment = .right
-      badge.frame = NSRect(x: w - 64, y: (h - 14) / 2, width: 38, height: 14)
-      addSubview(badge)
-    }
+    subLabel.stringValue = entry.windowTitle
+    subLabel.isHidden = !hasSubtitle
+    subLabel.frame = NSRect(x: 48, y: 4, width: textWidth, height: 14)
 
-    undockButton.title = "×"
-    undockButton.bezelStyle = .inline
-    undockButton.isBordered = false
-    undockButton.font = .systemFont(ofSize: 13, weight: .semibold)
-    undockButton.contentTintColor = NSColor.white.withAlphaComponent(0.75)
-    undockButton.target = self
-    undockButton.action = #selector(handleUndockClick)
-    undockButton.frame = NSRect(x: w - 24, y: (h - 20) / 2, width: 18, height: 20)
-    undockButton.toolTip = "解除吸附"
-    undockButton.isHidden = true
-    addSubview(undockButton)
+    lockedBadge.isHidden = !entry.isLocked
+    lockedBadge.frame = NSRect(x: w - 68, y: (h - 14) / 2, width: 38, height: 14)
+
+    undockButton.frame = NSRect(x: w - 26, y: (h - 22) / 2, width: 22, height: 22)
   }
 
   @objc private func handleUndockClick() {
