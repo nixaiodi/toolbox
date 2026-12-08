@@ -2365,7 +2365,7 @@ class EdgeDockCoordinator {
       _ = self?.pruneDeadSessions(refreshOverlay: true, reason: "orb-open")
     }
     orbController.onItemClicked = { [weak self] entry in
-      self?.handleLineClicked(entry: entry)
+      self?.handleLineClicked(entry: entry, allowDoubleClickToUndock: false)
     }
     orbController.onItemUndock = { [weak self] entry in
       guard let self else { return }
@@ -2437,6 +2437,7 @@ class EdgeDockCoordinator {
 
   /// 吸附中（非呼出/非锁定）的窗口若整窗回到屏内，立即按吸附策略重新隐藏。
   private func rehideIfUnexpectedlyVisible(_ session: EdgeDockSession) {
+    guard hideSettleWork[session.windowID] == nil else { return }
     guard let screen = screenForSession(session),
           let bounds = getCGWindowBounds(windowID: session.windowID) else { return }
     let f = screen.frame
@@ -2482,13 +2483,22 @@ class EdgeDockCoordinator {
   private var pendingRedockWork: [String: DispatchWorkItem] = [:]
   private var lastGrayClick: [String: Date] = [:]
 
-  private func handleLineClicked(entry: DockedWindowEntry) {
+  private func handleLineClicked(entry: DockedWindowEntry, allowDoubleClickToUndock: Bool = true) {
     guard !settingsService.isPaused, settingsService.enableEdgeDock else { return }
     let key = "\(entry.pid)_\(entry.windowID)"
     // 必须在写入任何锁定/双击状态前先核验窗口存活，已关闭窗口当场清理消掉高亮条
     guard !removeIfWindowDead(key: key, reason: "line-click") else { return }
 
     if entry.isLocked || sessions[key]?.isLocked == true {
+      if !allowDoubleClickToUndock {
+        // 悬浮球气泡已单独提供右侧 × 解除按钮，单击已呼出项无需等 0.3s 双击判定，零延迟吸回
+        pendingRedockWork[key]?.cancel()
+        pendingRedockWork[key] = nil
+        lastGrayClick[key] = nil
+        Logger.info("Orb item clicked (locked): immediate re-dock \(entry.appName)", module: "EdgeDock")
+        unlockSession(sessionID: key, hideBack: true)
+        return
+      }
       // 双击灰线 = 彻底解除吸附（解锁 + restore）；单击 = 再次吸附。
       // 单击需延迟判定，避免双击的第一击先把窗口缩回去。
       let now = Date()

@@ -116,7 +116,7 @@ struct EdgeDockSettingsView: View {
           guideRow(icon: "1", text: "拖窗口到屏幕左右边缘吸附，收拢为桌面悬浮球（0 窗自动隐藏）")
           guideRow(icon: "2", text: "悬浮球可拖至任意位置；拖到边缘自动半贴边，鼠标靠近浮出")
           guideRow(icon: "3", text: "点击悬浮球展开窗口气泡（或按住 fn 悬停展开），点气泡项呼出并锁定")
-          guideRow(icon: "4", text: "再次点击已呼出项吸回（双击或点右侧 × 彻底解除吸附）")
+          guideRow(icon: "4", text: "再次点击已呼出项立即吸回；点气泡右侧 × 或拖离边缘彻底解除吸附")
           guideRow(icon: "5", text: "呼出后直接拖离边缘，或在 Dock / 调度中心点击也可呼出")
         } else {
           guideRow(icon: "1", text: "拖窗口到屏幕左右边缘吸附，变为该窗专属彩色线条")

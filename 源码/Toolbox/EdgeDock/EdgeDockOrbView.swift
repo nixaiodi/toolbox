@@ -22,6 +22,28 @@ private struct PersistedOrbPosition: Codable {
   let snappedEdge: EdgeDockOrbSnapEdge
 }
 
+// MARK: - App Icon Cache
+
+private enum EdgeDockOrbIconCache {
+  private static let cache: NSCache<NSString, NSImage> = {
+    let c = NSCache<NSString, NSImage>()
+    c.countLimit = 64
+    return c
+  }()
+
+  static func icon(for pid: pid_t) -> NSImage? {
+    guard let app = NSRunningApplication(processIdentifier: pid),
+          let path = app.bundleURL?.path else { return nil }
+    let key = path as NSString
+    if let cached = cache.object(forKey: key) {
+      return cached
+    }
+    let img = NSWorkspace.shared.icon(forFile: path)
+    cache.setObject(img, forKey: key)
+    return img
+  }
+}
+
 // MARK: - EdgeDockOrbController
 
 /// 管理桌面悬浮球窗口、气泡菜单弹窗及用户交互回调（全部在主线程调用）。
@@ -341,7 +363,6 @@ final class EdgeDockOrbController {
   }
 
   private func openBubble(byHover: Bool) {
-    onWillOpenBubble?()
     guard !entries.isEmpty else {
       hideAll()
       return
@@ -350,9 +371,13 @@ final class EdgeDockOrbController {
     currentScreen = screen
     isBubbleOpen = true
     bubbleOpenedByHover = byHover
-    applyOrbFrame(on: screen, animated: true)
+    applyOrbFrame(on: screen, animated: false)
     refreshBubble(on: screen)
     installOutsideMonitors()
+    // 死会话校验延后至弹窗显示后的下一帧，避免系统 IPC 阻塞点击弹出瞬间的响应
+    DispatchQueue.main.async { [weak self] in
+      self?.onWillOpenBubble?()
+    }
   }
 
   private func refreshBubble(on screen: NSScreen) {
@@ -576,6 +601,10 @@ private final class EdgeDockOrbContentView: NSView {
     dragStartMouse = NSEvent.mouseLocation
     dragStartOrigin = window?.frame.origin
     hasDragged = false
+    CATransaction.begin()
+    CATransaction.setAnimationDuration(0.06)
+    ballLayer.transform = CATransform3DMakeScale(0.94, 0.94, 1)
+    CATransaction.commit()
   }
 
   override func mouseDragged(with event: NSEvent) {
@@ -587,6 +616,7 @@ private final class EdgeDockOrbContentView: NSView {
     if !hasDragged {
       guard EdgeDockOrbPolicy.isDragGesture(distance: dist) else { return }
       hasDragged = true
+      setVisualActive(true, snappedEdge: .none)
       onDragBegan?()
     }
     onDraggedTo?(CGPoint(x: startOrigin.x + dx, y: startOrigin.y + dy))
@@ -741,13 +771,8 @@ private final class EdgeDockOrbBubbleWindow: NSWindow {
     setFrame(frame, display: false)
     bubbleContent.frame = NSRect(origin: .zero, size: frame.size)
     bubbleContent.updateEntries(entries)
-    alphaValue = 0
+    alphaValue = 1
     orderFrontRegardless()
-    NSAnimationContext.runAnimationGroup { ctx in
-      ctx.duration = 0.15
-      ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-      animator().alphaValue = 1
-    }
   }
 
   func updateEntries(_ entries: [DockedWindowEntry]) {
@@ -957,9 +982,7 @@ private final class EdgeDockOrbRowView: NSView {
 
     let iconView = NSImageView(frame: NSRect(x: 20, y: (h - 22) / 2, width: 22, height: 22))
     iconView.imageScaling = .scaleProportionallyUpOrDown
-    if let app = NSRunningApplication(processIdentifier: entry.pid), let url = app.bundleURL {
-      iconView.image = NSWorkspace.shared.icon(forFile: url.path)
-    }
+    iconView.image = EdgeDockOrbIconCache.icon(for: entry.pid)
     addSubview(iconView)
 
     let titleText = entry.windowTitle.isEmpty ? entry.appName : entry.appName
