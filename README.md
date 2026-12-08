@@ -1,6 +1,6 @@
 # 调度中心 Pro / 工具箱
 
-一个运行在 macOS 上的菜单栏窗口调度工具：外接屏息屏、截图、边缘吸附（EdgeDock）、Mission Control 增强与清理模式。
+一个运行在 macOS 上的菜单栏窗口调度工具：外接屏息屏、截图、边缘吸附（EdgeDock）、Mission Control 增强、清理模式与鼠标滚轮方向反转。
 
 - **当前版本**：`2.1.2`（真源 = `源码/Toolbox/Info.plist` 的 `CFBundleShortVersionString`；`CFBundleVersion` 由构建脚本自动盖时间戳）
 - **环境**：Apple Silicon / macOS 14.2+ / Xcode Command Line Tools（无 Xcode 工程，`swiftc` 直接编译）
@@ -12,6 +12,7 @@
 - **边缘 Dock（EdgeDock）**：窗口拖到屏幕边缘吸附隐藏成一条细线，悬停预览、点击取回、⌃⌥ 钉住；显示器热插拔自动迁移
 - **Mission Control 增强**：悬停缩略图关闭 / 最小化 / 最大化，⌘Q / ⌘W
 - **清理模式**：锁定全键盘，长按 ⌘L 解锁
+- **鼠标滚轮反转与平滑**：独立线程仅监听滚轮事件，基于 IOHID 硬件归因区分鼠标与触控板（触控板原样放行），提供两段惯性平滑、首格保底与高速回弹去抖
 
 ## 构建与安装
 
