@@ -59,6 +59,19 @@ enum Clipboard {
         }
         return true
     }
+
+    @discardableResult
+    static func writeText(_ text: String) -> Bool {
+        let pb = NSPasteboard.general
+        let before = pb.changeCount
+        pb.clearContents()
+        guard pb.setString(text, forType: .string) else {
+            Logger.error("截图 OCR 复制：写剪贴板失败（\(text.count) 字符，changeCount=\(before)）", module: "Screenshot")
+            return false
+        }
+        Logger.info("截图 OCR 复制：剪贴板已更新 \(text.count) 字符（changeCount \(before)→\(pb.changeCount)）", module: "Screenshot")
+        return true
+    }
 }
 
 // MARK: - 轻量结果提示 HUD（已禁用）

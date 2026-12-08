@@ -274,6 +274,7 @@ final class SessionCoordinator {
             setEraserRect: { [weak view] b in view?.panelSetEraser(rect: b) },
             undo: { [weak view] in view?.undo() },
             redo: { [weak view] in view?.redo() },
+            ocr: { [weak self, weak view] in self?.ocrActive(from: view) },
             // F4-14：工具栏按钮绑定它自己那块屏的视图——此前走全局 activeView，
             // 跨屏框选后点「复制」会去读另一块屏的空选区 → 导出失败、粘贴仍是上一张。
             pin: { [weak self, weak view] in self?.exportActive(.pin, from: view) },
@@ -379,6 +380,49 @@ final class SessionCoordinator {
         return views[idx]
     }
 
+    nonisolated private static func compositeSelectionImage(from snap: SelectionView.ExportSnapshot) -> CGImage? {
+        var usedStyles = Set(snap.annotations.filter { $0.kind == .mosaic }.map(\.mosaicStyle))
+        if snap.annotations.contains(where: { $0.kind == .callout }) { usedStyles.insert(.blur) }
+        var mosaicMap: [MosaicStyle: CGImage] = [:]
+        for s in usedStyles {
+            if let img = AnnotationRenderer.styledMosaic(snap.base, style: s) {
+                mosaicMap[s] = img
+            }
+        }
+        return AnnotationRenderer.composite(
+            base: snap.base,
+            annotations: snap.annotations,
+            selectionPointWidth: snap.selectionPointWidth,
+            mosaicImage: mosaicMap[.pixel] ?? mosaicMap.values.first,
+            mosaicImages: mosaicMap
+        )
+    }
+
+    private func ocrActive(from source: SelectionView? = nil) {
+        HUD.dismiss()
+        guard let view = resolveExportView(preferred: source), let snap = view.exportSnapshot() else {
+            onFeedback?("请先框选需要识别的区域")
+            teardown()
+            return
+        }
+        let globalRect = CoordinateMapper.globalRect(fromPixel: snap.pixelRectInFrame, geometry: snap.geometry)
+        let feedback = self.onFeedback
+        teardown()
+
+        Task.detached(priority: .userInitiated) {
+            let targetImage = Self.compositeSelectionImage(from: snap) ?? snap.base
+            let text = ScreenshotOCRService.recognizeText(in: targetImage)
+            await MainActor.run {
+                guard !text.isEmpty else {
+                    feedback?("未在选区中识别到文字")
+                    return
+                }
+                Clipboard.writeText(text)
+                ScreenshotOCRResultPanel.shared.show(text: text, near: globalRect)
+            }
+        }
+    }
+
     private func exportActive(_ destination: Destination, from source: SelectionView? = nil) {
         Self.perfExportStart = CFAbsoluteTimeGetCurrent()
         // 2026-09-23 零提示：导出瞬间收掉 HUD，避免与「复制」同时被看到
@@ -406,22 +450,8 @@ final class SessionCoordinator {
         teardown()
 
         Task.detached(priority: .userInitiated) {
-            // 仅按需生成本次截图真正使用到的马赛克风格底图（引用气泡复用 .blur 磨砂底）
-            var usedStyles = Set(snap.annotations.filter { $0.kind == .mosaic }.map(\.mosaicStyle))
-            if snap.annotations.contains(where: { $0.kind == .callout }) { usedStyles.insert(.blur) }
-            var mosaicMap: [MosaicStyle: CGImage] = [:]
-            for s in usedStyles {
-                if let img = AnnotationRenderer.styledMosaic(snap.base, style: s) {
-                    mosaicMap[s] = img
-                }
-            }
             // 合成失败也绝不丢图：退回原始裁剪图，保证剪贴板一定拿到「这一张」
-            let final = AnnotationRenderer.composite(
-                base: snap.base,
-                annotations: snap.annotations,
-                selectionPointWidth: snap.selectionPointWidth,
-                mosaicImage: mosaicMap[.pixel] ?? mosaicMap.values.first,
-                mosaicImages: mosaicMap) ?? snap.base
+            let final = Self.compositeSelectionImage(from: snap) ?? snap.base
             let png = ScreenCaptor.pngData(final)
 
             await MainActor.run {
@@ -456,21 +486,7 @@ final class SessionCoordinator {
 
         let feedback = self.onFeedback
         Task.detached(priority: .userInitiated) {
-            var usedStyles = Set(snap.annotations.filter { $0.kind == .mosaic }.map(\.mosaicStyle))
-            if snap.annotations.contains(where: { $0.kind == .callout }) { usedStyles.insert(.blur) }
-            var mosaicMap: [MosaicStyle: CGImage] = [:]
-            for s in usedStyles {
-                if let img = AnnotationRenderer.styledMosaic(snap.base, style: s) {
-                    mosaicMap[s] = img
-                }
-            }
-            guard let final = AnnotationRenderer.composite(
-                base: snap.base,
-                annotations: snap.annotations,
-                selectionPointWidth: snap.selectionPointWidth,
-                mosaicImage: mosaicMap[.pixel] ?? mosaicMap.values.first,
-                mosaicImages: mosaicMap)
-            else {
+            guard let final = Self.compositeSelectionImage(from: snap) else {
                 await MainActor.run { feedback?("截图合成失败，请重试") }
                 return
             }

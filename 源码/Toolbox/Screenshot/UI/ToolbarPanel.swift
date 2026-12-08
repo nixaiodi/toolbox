@@ -253,6 +253,7 @@ final class ToolbarView: NSView {
         var setEraserRect: (Bool) -> Void = { _ in }       // F4-12：橡皮擦 方框⇄画笔
         var undo: () -> Void = {}
         var redo: () -> Void = {}
+        var ocr: () -> Void = {}
         var pin: () -> Void = {}
         var download: () -> Void = {}                      // F4-12：原「存固定目录」升级为 NSSavePanel 自选位置
         var copy: () -> Void = {}
@@ -349,6 +350,11 @@ final class ToolbarView: NSView {
         mainStack.addArrangedSubview(divider())
 
         // —— 动作 ——
+        let ocrBtn = iconButton(symbol: "text.viewfinder", fallbackTitle: "文",
+                                tip: "OCR 识别文字（中/英，自动复制并预览）", size: 30)
+        ocrBtn.action = #selector(ocrTapped)
+        mainStack.addArrangedSubview(ocrBtn)
+
         let pinBtn = iconButton(symbol: "pin", fallbackTitle: "📌",
                                 tip: "贴图：钉在屏幕原位置（双击 / ⌘W 关闭）", size: 30)
         pinBtn.action = #selector(pinTapped)
@@ -782,6 +788,7 @@ final class ToolbarView: NSView {
     }
     @objc private func undoTapped()      { handlers.undo() }
     @objc private func redoTapped()      { handlers.redo() }
+    @objc private func ocrTapped()       { handlers.ocr() }
     @objc private func pinTapped()       { handlers.pin() }
     @objc private func downloadTapped()  { handlers.download() }
     @objc private func copyTapped()      { handlers.copy() }
