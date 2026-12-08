@@ -187,7 +187,7 @@ class SettingsService: ObservableObject {
     self.enableClipboardLinks = UserDefaults.standard.object(forKey: AppSettings.enableClipboardLinks) as? Bool ?? true
     self.enableClipboardImages = UserDefaults.standard.object(forKey: AppSettings.enableClipboardImages) as? Bool ?? true
     let savedMax = UserDefaults.standard.object(forKey: AppSettings.clipboardMaxItems) as? Int
-    self.clipboardMaxItems = [25, 50, 100].contains(savedMax ?? 0) ? (savedMax ?? 50) : 50
+    self.clipboardMaxItems = [50, 100, 200].contains(savedMax ?? 0) ? (savedMax ?? 200) : 200
     self.clipboardHotkeyKeyCode = UserDefaults.standard.object(forKey: AppSettings.clipboardHotkeyKeyCode) as? Int ?? 9
     self.clipboardHotkeyModifiers = UserDefaults.standard.object(forKey: AppSettings.clipboardHotkeyModifiers) as? Int ?? Int(HotkeyCombo.option)
     self.enableMCCloseEffect = UserDefaults.standard.object(forKey: AppSettings.enableMCCloseEffect) as? Bool ?? true

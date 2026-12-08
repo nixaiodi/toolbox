@@ -19,7 +19,7 @@ struct ClipboardSettingsView: View {
   static var onOpenFolder: (() -> Void)?
   static var onClearHistory: (() -> Void)?
 
-  private static let capacityChoices = [25, 50, 100]
+  private static let capacityChoices = [50, 100, 200]
 
   var body: some View {
     VStack(spacing: 10) {
@@ -55,10 +55,10 @@ struct ClipboardSettingsView: View {
             HelpTooltipButton(
               title: "晾衣绳剪贴板说明",
               tips: [
-                "按快捷键在屏幕顶部拉出晾衣绳，关闭时零驻留零唤醒",
-                "单击卡片写回剪贴板并自动收起；拖拽可发送图片/文件",
-                "右键可 Pin 钉住到绳结左侧、摘下悬浮或删除（⌘Z 可撤销）",
-                "自动跳过密码框、密码管理器隐私数据与跨设备通用剪贴板",
+                "按快捷键在屏幕顶部拉出晾衣绳，默认每次加载最近 50 条，滑至尽头可按 50 条加载更多",
+                "触控板双指左右滑或鼠标上下滚轮均可左右翻看历史；单击卡片复制并自动收起",
+                "拖拽可发送图片/文件；右键可 Pin 钉住到绳结左侧、摘下悬浮或删除（⌘Z 可撤销）",
+                "自动跳过密码框、密码管理器隐私数据与跨设备通用剪贴板；关闭即零驻留",
               ]
             )
           }

@@ -57,6 +57,7 @@ final class ClotheslinePanelController {
     }
 
     vm.visibleCount = ClotheslineLayoutPolicy.visibleCapacity(forScreenWidth: visible.width)
+    vm.loadedLimit = ClotheslineLayoutPolicy.defaultPageSize
     vm.scrollOffset = 0
     vm.selectedIDs.removeAll()
     vm.fallingIDs.removeAll()
@@ -93,7 +94,12 @@ final class ClotheslinePanelController {
     retractWork?.cancel()
     let work = DispatchWorkItem { [weak self] in
       guard let self, !self.isShown else { return }
+      // 退出收起后彻底释放视图树、图层与图像缓存，并将分页复位回默认 50 条
       self.panel?.orderOut(nil)
+      self.panel?.contentView = nil
+      self.panel = nil
+      self.vm.loadedLimit = ClotheslineLayoutPolicy.defaultPageSize
+      self.vm.scrollOffset = 0
       self.store.releaseImageCache()
     }
     retractWork = work
@@ -127,6 +133,12 @@ final class ClotheslinePanelController {
       onHold: { [weak self] item in self?.handleHold(item) },
       onCopyPath: { [weak self] ids in self?.copyPaths(ids) },
       onClearLoose: { [weak self] in self?.store.clearAll(keepPinned: true) },
+      onLoadMore: { [weak self] in self?.loadMoreHistory() },
+      onScrollToNewest: { [weak self] in
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.85)) {
+          self?.vm.scrollOffset = 0
+        }
+      },
       onRequestSearchFocus: { [weak self] in self?.focusSearchField() },
       onDismiss: { [weak self] in self?.hide() }
     )
@@ -210,16 +222,34 @@ final class ClotheslinePanelController {
     }
   }
 
-  private func handleScroll(_ event: NSEvent) {
-    let delta = abs(event.scrollingDeltaX) >= abs(event.scrollingDeltaY)
-      ? event.scrollingDeltaX
-      : event.scrollingDeltaY
-    let step = event.hasPreciseScrollingDeltas ? delta : delta * 18
+  private func loadMoreHistory() {
+    vm.loadedLimit += ClotheslineLayoutPolicy.loadMoreStep
+    vm.triggerGust()
+  }
 
-    let pinnedCount = store.items.prefix { $0.isPinned }.count
-    let looseCount = max(0, store.items.count - pinnedCount)
-    let visibleLoose = max(1, vm.visibleCount - (pinnedCount < vm.visibleCount - 1 ? pinnedCount : 0))
-    let maxScroll = CGFloat(max(0, looseCount - visibleLoose)) * ClotheslineLayoutPolicy.cardSpacing
+  private func handleScroll(_ event: NSEvent) {
+    let step = ClotheslineLayoutPolicy.horizontalScrollDelta(
+      deltaX: event.scrollingDeltaX,
+      deltaY: event.scrollingDeltaY,
+      hasPreciseDeltas: event.hasPreciseScrollingDeltas
+    )
+    guard step != 0 else { return }
+
+    let searching = !vm.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let sourceItems: [ClipboardItem] = searching
+      ? store.items.filter { store.matchesQuery($0, query: vm.query) }
+      : store.items
+
+    let slots = sourceItems.map { ClotheslineSlotItem(id: $0.id, isPinned: $0.isPinned, createdAt: $0.createdAt) }
+    let page = ClotheslineLayoutPolicy.pageSlice(items: slots, loadedLimit: vm.loadedLimit, isSearching: searching)
+    let pinnedCount = searching ? 0 : page.visibleItems.prefix { $0.isPinned }.count
+
+    let maxScroll = ClotheslineLayoutPolicy.maxScrollOffset(
+      totalCount: page.visibleItems.count,
+      pinnedCount: pinnedCount,
+      visibleCount: vm.visibleCount,
+      hasMoreOlderItems: page.hiddenOlderCount > 0
+    )
     vm.scrollOffset = max(0, min(maxScroll, vm.scrollOffset + step))
   }
 

@@ -12,6 +12,7 @@ final class ClotheslineViewModel: ObservableObject {
   @Published var revealed = false
   @Published var scrollOffset: CGFloat = 0
   @Published var visibleCount: Int = 8
+  @Published var loadedLimit: Int = ClotheslineLayoutPolicy.defaultPageSize
   @Published var gustTick: Int = 0
   @Published var copiedID: UUID?
   @Published var selectedIDs: Set<UUID> = []
@@ -38,10 +39,12 @@ struct ClotheslineView: View {
   let onHold: (ClipboardItem) -> Void
   let onCopyPath: ([UUID]) -> Void
   let onClearLoose: () -> Void
+  let onLoadMore: () -> Void
+  let onScrollToNewest: () -> Void
   let onRequestSearchFocus: () -> Void
   let onDismiss: () -> Void
 
-  private var shownItems: [ClipboardItem] {
+  private var filteredItems: [ClipboardItem] {
     let all = store.items
     guard !vm.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
       return all
@@ -49,15 +52,40 @@ struct ClotheslineView: View {
     return all.filter { vm.fallingIDs.contains($0.id) || store.matchesQuery($0, query: vm.query) }
   }
 
-  private var pinnedLeadCount: Int {
-    guard vm.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return 0 }
-    return shownItems.prefix { $0.isPinned }.count
+  private var pageResult: (items: [ClipboardItem], hiddenOlderCount: Int) {
+    let all = filteredItems
+    let slots = all.map { ClotheslineSlotItem(id: $0.id, isPinned: $0.isPinned, createdAt: $0.createdAt) }
+    let slice = ClotheslineLayoutPolicy.pageSlice(
+      items: slots,
+      loadedLimit: vm.loadedLimit,
+      isSearching: !vm.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    )
+    let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
+    return (slice.visibleItems.compactMap { byID[$0.id] }, slice.hiddenOlderCount)
   }
 
   var body: some View {
     GeometryReader { geo in
       let width = geo.size.width
-      let scroll = vm.query.isEmpty ? vm.scrollOffset : 0
+      let page = pageResult
+      let shownItems = page.items
+      let hiddenOlderCount = page.hiddenOlderCount
+      let pinnedLeadCount = vm.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        ? shownItems.prefix { $0.isPinned }.count
+        : 0
+      let scroll = vm.scrollOffset
+      let kx = vm.query.isEmpty
+        ? knotX(items: shownItems, width: width, scroll: scroll, pinned: pinnedLeadCount)
+        : nil
+      let renderIndices = ClotheslineLayoutPolicy.visibleRenderIndices(
+        count: shownItems.count,
+        width: width,
+        visibleCount: vm.visibleCount,
+        scrollOffset: scroll,
+        pinnedCount: pinnedLeadCount
+      )
+      let anchorsPinned = pinnedLeadCount > 0 && pinnedLeadCount < vm.visibleCount - 1 && shownItems.count > vm.visibleCount
+
       ZStack(alignment: .topLeading) {
         Color.clear
           .contentShape(Rectangle())
@@ -70,13 +98,45 @@ struct ClotheslineView: View {
             .transition(.opacity)
         }
 
-        if vm.query.isEmpty, let kx = knotX(items: shownItems, width: width, scroll: scroll, pinned: pinnedLeadCount) {
+        if let kx {
           ClotheslineKnotView()
             .position(x: kx, y: ClotheslineLayoutPolicy.ropeY(x: kx, width: width) + 1)
             .transition(.opacity)
         }
 
-        ForEach(Array(shownItems.enumerated()), id: \.element.id) { index, item in
+        // 「加载更多」挂牌：放在最老一条未 Pin 历史的左侧尽头，滚入视野时按需渲染
+        if hiddenOlderCount > 0, pinnedLeadCount < shownItems.count {
+          let loadMoreX = ClotheslineLayoutPolicy.cardCenterX(
+            index: pinnedLeadCount,
+            count: shownItems.count,
+            width: width,
+            visibleCount: vm.visibleCount,
+            scrollOffset: scroll,
+            pinnedCount: pinnedLeadCount
+          ) - ClotheslineLayoutPolicy.cardSpacing
+          let knotLimit = (anchorsPinned ? (kx ?? 0) : 0)
+          if loadMoreX >= -ClotheslineLayoutPolicy.cardWidth && loadMoreX <= width + ClotheslineLayoutPolicy.cardWidth {
+            let ropeY = ClotheslineLayoutPolicy.ropeY(x: loadMoreX, width: width)
+            let fadeBehindKnot = anchorsPinned ? min(1, max(0, (loadMoreX - knotLimit) / 70)) : 1
+            let edgeFade = min(1, max(0, min(loadMoreX, width - loadMoreX) / 80)) * fadeBehindKnot
+            LoadMoreClotheslineCard(
+              remainingCount: hiddenOlderCount,
+              stepCount: min(ClotheslineLayoutPolicy.loadMoreStep, hiddenOlderCount),
+              onTap: onLoadMore
+            )
+            .frame(width: ClotheslineLayoutPolicy.cardWidth, height: ClotheslineLayoutPolicy.panelHeight - ropeY, alignment: .top)
+            .opacity(edgeFade)
+            .allowsHitTesting(edgeFade > 0.25)
+            .position(
+              x: loadMoreX,
+              y: ropeY - ClotheslineLayoutPolicy.pinAbove + (ClotheslineLayoutPolicy.panelHeight - ropeY) / 2
+            )
+          }
+        }
+
+        // 视口裁剪：仅挂载当前屏幕可见区间内的卡片（几十上百条也不降帧、不提前解码图片）
+        ForEach(renderIndices, id: \.self) { index in
+          let item = shownItems[index]
           let x = ClotheslineLayoutPolicy.cardCenterX(
             index: index,
             count: shownItems.count,
@@ -86,7 +146,12 @@ struct ClotheslineView: View {
             pinnedCount: pinnedLeadCount
           )
           let ropeY = ClotheslineLayoutPolicy.ropeY(x: x, width: width)
-          let edgeFade = min(1, max(0, min(x, width - x) / 80))
+          let behindKnotFade: CGFloat = {
+            guard anchorsPinned, index >= pinnedLeadCount, let kx else { return 1 }
+            let dist = x - (kx + ClotheslineLayoutPolicy.cardWidth * 0.35)
+            return min(1, max(0, dist / 55))
+          }()
+          let edgeFade = min(1, max(0, min(x, width - x) / 80)) * behindKnotFade
 
           ClipboardCardItemView(
             item: item,
@@ -115,11 +180,31 @@ struct ClotheslineView: View {
             alignment: .top
           )
           .opacity(edgeFade)
+          .allowsHitTesting(edgeFade > 0.2)
           .zIndex(index < pinnedLeadCount ? 2 : 1)
           .position(
             x: x,
             y: ropeY - ClotheslineLayoutPolicy.pinAbove + (ClotheslineLayoutPolicy.panelHeight - ropeY) / 2
           )
+        }
+
+        if vm.scrollOffset > 24 && !vm.isSearching {
+          Button(action: onScrollToNewest) {
+            HStack(spacing: 4) {
+              Text("回到最新")
+                .font(.system(size: 11, weight: .medium))
+              Image(systemName: "arrow.right")
+                .font(.system(size: 10, weight: .semibold))
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().stroke(Color.white.opacity(0.32), lineWidth: 0.6))
+          }
+          .buttonStyle(.plain)
+          .position(x: width - 64, y: ClotheslineLayoutPolicy.panelHeight + 12)
+          .transition(.opacity)
         }
 
         if vm.isSearching {
@@ -242,6 +327,62 @@ struct ClotheslineRopeView: View {
       )
     )
     .allowsHitTesting(false)
+  }
+}
+
+// MARK: - 尽头「加载更多」挂牌卡片
+
+struct LoadMoreClotheslineCard: View {
+  let remainingCount: Int
+  let stepCount: Int
+  let onTap: () -> Void
+
+  @State private var hovering = false
+
+  var body: some View {
+    VStack(spacing: -12) {
+      ClothespinView(pinned: false)
+        .zIndex(1)
+
+      Button(action: onTap) {
+        VStack(spacing: 6) {
+          Image(systemName: "plus.circle.fill")
+            .font(.system(size: 20, weight: .medium))
+            .foregroundStyle(.primary)
+
+          Text("加载更多 +\(stepCount)")
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(.primary)
+
+          Text("还有 \(remainingCount) 条历史")
+            .font(.system(size: 9.5))
+            .foregroundStyle(.secondary)
+        }
+        .frame(width: ClotheslineLayoutPolicy.cardWidth - 14, height: ClotheslineLayoutPolicy.photoMaxHeight)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(Color.white.opacity(hovering ? 0.45 : 0.20), lineWidth: 0.75)
+        )
+        .padding(4)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .stroke(
+              LinearGradient(
+                colors: [Color.white.opacity(0.55), Color.white.opacity(0.12)],
+                startPoint: .top,
+                endPoint: .bottom
+              ),
+              lineWidth: 0.75
+            )
+        )
+        .scaleEffect(hovering ? 1.04 : 1, anchor: .top)
+        .animation(.easeOut(duration: 0.16), value: hovering)
+      }
+      .buttonStyle(.plain)
+      .onHover { hovering = $0 }
+    }
   }
 }
 
