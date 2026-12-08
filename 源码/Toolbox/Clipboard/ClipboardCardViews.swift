@@ -853,20 +853,33 @@ final class CardGrabNSView: NSView, NSDraggingSource {
   }
 
   override func mouseDragged(with event: NSEvent) {
-    guard let start = mouseDownPoint, !didDrag, !pressedCornerButton else { return }
+    guard let start = mouseDownPoint, !didDrag, !pressedCornerButton, let item else { return }
     let current = convert(event.locationInWindow, from: nil)
     let dist = hypot(current.x - start.x, current.y - start.y)
-    guard dist > 6, let url = fileURL else { return }
+    guard dist > 6 else { return }
+
+    let pbItem = NSPasteboardItem()
+    switch item.kind {
+    case .image:
+      guard let url = fileURL else { return }
+      pbItem.setString(url.absoluteString, forType: .fileURL)
+    case .link:
+      let text = (dragTextProvider?()).flatMap { $0.isEmpty ? nil : $0 } ?? item.previewBody
+      guard !text.isEmpty else { return }
+      if let webURL = item.linkURL {
+        pbItem.setString(webURL.absoluteString, forType: .URL)
+      }
+      pbItem.setString(text, forType: .string)
+    case .text:
+      let text = (dragTextProvider?()).flatMap { $0.isEmpty ? nil : $0 } ?? item.previewBody
+      guard !text.isEmpty else { return }
+      pbItem.setString(text, forType: .string)
+    }
 
     didDrag = true
     mouseDownPoint = nil
     onDragStart?()
 
-    let pbItem = NSPasteboardItem()
-    if let text = dragTextProvider?(), !text.isEmpty {
-      pbItem.setString(text, forType: .string)
-    }
-    pbItem.setString(url.absoluteString, forType: .fileURL)
     let draggingItem = NSDraggingItem(pasteboardWriter: pbItem)
     let preview = dragImage ?? makeTextDragPreview(size: bounds.size)
     draggingItem.setDraggingFrame(bounds.insetBy(dx: 8, dy: 8), contents: preview)
