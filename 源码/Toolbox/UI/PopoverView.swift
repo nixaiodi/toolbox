@@ -5,23 +5,21 @@
 
 import SwiftUI
 
-/// Popover 选中标签（顺序即面板展示顺序：外接屏居前）
-/// 2026-10-19：剪切板 tab 随剪切板模块整删（用户裁定：不为剪贴板历史付任何功耗）。
-/// 2026-11-13：外接屏 tab 提到最前（用户裁定），其余顺序不变。
+/// Popover 选中标签（4 页签精简布局：常用 / 剪贴板 / 截图 / 调度中心）
+/// 2026-12-08：外接屏、清理模式、窗口吸附合并进「常用」单列，说明文字统一收纳进「?」悬停提示，
+/// 腾出独立位置给晾衣绳剪贴板。
 enum PopoverTab: Int, CaseIterable {
-  case externalDisplay = 0
-  case screenshot = 1
-  case missionControl = 2
-  case edgeDock = 3
-  case cleaningMode = 4
+  case common = 0
+  case clipboard = 1
+  case screenshot = 2
+  case missionControl = 3
 
   var title: String {
     switch self {
+    case .common: return "常用"
+    case .clipboard: return "剪贴板"
     case .screenshot: return "截图"
     case .missionControl: return "调度中心"
-    case .edgeDock: return "窗口吸附"
-    case .cleaningMode: return "清理模式"
-    case .externalDisplay: return "外接屏"
     }
   }
 }
@@ -32,7 +30,7 @@ struct PopoverView: View {
   @ObservedObject var accessibilityService: AccessibilityService
   @ObservedObject var settingsService: SettingsService
 
-  @State private var selectedTab: PopoverTab = .externalDisplay
+  @State private var selectedTab: PopoverTab = .common
   @State private var showWelcome = !UserDefaults.standard.bool(forKey: AppSettings.hasSeenWelcome)
 
   private var visibleTabs: [PopoverTab] {
@@ -182,25 +180,19 @@ struct PopoverView: View {
   private var contentArea: some View {
     Group {
       switch selectedTab {
-      case .externalDisplay:
-        ExternalDisplaySettingsView(controller: ExternalDisplaySleepController.shared)
+      case .common:
+        CommonFeaturesSettingsView(
+          controller: ExternalDisplaySleepController.shared,
+          accessibilityService: accessibilityService,
+          settingsService: settingsService
+        )
+      case .clipboard:
+        ClipboardSettingsView(settingsService: settingsService)
       case .screenshot:
         ScreenshotSettingsView(settingsService: settingsService)
       case .missionControl:
         if accessibilityService.allPermissionsGranted {
           FeatureToggleView(settingsService: settingsService)
-        } else {
-          PermissionGuideView(accessibilityService: accessibilityService)
-        }
-      case .edgeDock:
-        if accessibilityService.allPermissionsGranted {
-          EdgeDockSettingsView(settingsService: settingsService)
-        } else {
-          PermissionGuideView(accessibilityService: accessibilityService)
-        }
-      case .cleaningMode:
-        if accessibilityService.allPermissionsGranted {
-          CleaningModeView(settingsService: settingsService)
         } else {
           PermissionGuideView(accessibilityService: accessibilityService)
         }
@@ -218,7 +210,20 @@ struct PopoverView: View {
         Spacer()
         settingToggle(label: "自启", isOn: $settingsService.autoLaunch)
         Spacer()
-        settingToggle(label: "翻转滚轮", isOn: $settingsService.enableScrollWheelFlip)
+        HStack(spacing: 5) {
+          Text("翻转滚轮")
+            .font(.system(size: 12))
+            .lineLimit(1)
+            .foregroundColor(.white)
+          HelpTooltipButton(
+            title: "滚轮方向反转说明",
+            tips: [
+              "仅反转外接鼠标滚轮并带平滑惯性，触控板手势原样放行",
+              "关闭后立即停止独立滚轮监听线程，恢复系统默认方向",
+            ]
+          )
+          GlassToggle(isOn: $settingsService.enableScrollWheelFlip)
+        }
       }
       .padding(.horizontal, 14)
       .padding(.vertical, 14)

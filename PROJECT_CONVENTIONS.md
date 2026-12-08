@@ -15,8 +15,12 @@
 ./build.sh run      # 构建后启动
 ```
 
-`./build.sh` 依次执行 **全部二十道门禁**（17 项纯逻辑 + 截图 SelfTest + 截图 UI 探针 + 全量 `-O` 编译），任一失败即中断：
+`./build.sh` 依次执行 **全部二十四道门禁**（21 项纯逻辑 + 截图 SelfTest + 截图 UI 探针 + 全量 `-O` 编译），任一失败即中断：
 
+0. 共用服务引用计数租约（`SharedServiceLeaseRegistry`）
+0b. 剪贴板安全过滤与内容分类（`ClipboardFilterPolicy`）
+0c. 剪贴板低功耗阶梯退避策略（`ClipboardPollingPolicy`）
+0d. 晾衣绳 Pin 分区与容量淘汰几何（`ClotheslineLayoutPolicy`）
 1. 小米互联兼容性（`EdgeDockWindowCompatibility` + 回归用例）
 2. AX 值安全提取（`AXValueHelpers`）
 3. 配色索引分配（`EdgeDockColorIndex`）
@@ -82,7 +86,7 @@
 
 | # | 红线 | 具体含义 |
 |---|---|---|
-| R1 | **能耗只降不升** | 禁止新增常驻 Timer / 常驻 EventTap / 常驻轮询；新增定时器必须有 `invalidate` 路径与启停条件；交互期轮询（拖拽 30ms / hover 100ms）是现有上限标准 |
+| R1 | **能耗只降不升** | 禁止新增无节制的常驻 Timer / 常驻 EventTap / 常驻轮询；新增定时器必须有 `invalidate` 路径与启停条件；交互期轮询（拖拽 30ms / hover 100ms）是现有上限标准。**例外准入（2026-12-08）**：剪贴板（晾衣绳版）开启态可运行纯公开 `NSPasteboard.changeCount` 混合感知（切应用事件补查 + 活跃期 `0.8s` / `0.4s` leeway → 轻闲置 `3.0s` → 深度闲置/锁屏/息屏停表）；模块关闭即彻底停表释放、**0 驻留**；共用服务采用引用计数租约，无活跃依赖方即释放 |
 | R2 | **改动隔离** | 只动任务卡列出的模块及其直接 UI；禁止顺手重构；禁止在修复任务里夹带功能改动 |
 | R3 | **小米互联兼容策略** | `com.xiaomi.hyperConnect` 的 peek/hide/restore 策略不得绕过，门禁必须保持通过 |
 | R4 | **不新增系统权限** | 现有权限集（辅助功能 + 屏幕录制）是上限，禁止新增任何 Info.plist 权限键 |
@@ -120,8 +124,8 @@
 | 自动隐藏延时 / peek 收回延时 | 2.0s / 0.18s（挂 `.common` modes） | `EdgeDockCoordinator` / `EdgeDockSession` |
 | 屏外救援观察窗 | 显示变化后 +0.3 / 1 / 2 / 4 / 7s | `EdgeDockCoordinator` |
 | MC 激活稳定阈值 / WM 兜底轮询 | 0.35s / 1.0s（空间切换 burst 90ms） | `MissionControlDetector`（2026-09-18 能耗审查放缓，激活走 P-8 空间通知 burst，延迟不变） |
-| 权限轮询间隔 | 5.0s（授权后自停） | `AccessibilityService` |
-| ~~剪切板轮询 / 闲置放宽~~ | ~~0.5s / 闲置 10 分钟放宽至 2.0s~~（2026-10-19 模块整删） | — |
+| 权限轮询间隔 | 5.0s（授权后自停；无权限依赖模块开启时自停） | `AccessibilityService` |
+| 剪贴板监测阶梯 | 活跃 0.8s（leeway 0.4s）→ 闲置 25s 退避 3.0s → 90s/锁屏/休眠停表；切应用即查 | `ClipboardPollingPolicy` / `ClipboardMonitor` |
 
 ---
 

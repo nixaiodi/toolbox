@@ -45,6 +45,40 @@ if [[ "${TOOLBOX_DEBUG:-}" == "1" ]]; then
   echo "Debug mode: -D DEBUG enabled (debug logging active)"
 fi
 
+# Run the shared service lease registry check（共用服务引用计数底座）.
+LEASE_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-servicelease-tests"
+swiftc \
+  "$SRC_DIR/Core/SharedServiceLeaseRegistry.swift" \
+  "$TEST_DIR/SharedServiceLeaseTests.swift" \
+  -o "$LEASE_TEST_BINARY"
+"$LEASE_TEST_BINARY"
+rm -f "$LEASE_TEST_BINARY"
+
+# Run the clipboard filter, polling, and clothesline layout gates（晾衣绳剪贴板核心纯逻辑门禁）.
+CLIP_FILTER_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-clipfilter-tests"
+swiftc \
+  "$SRC_DIR/Clipboard/ClipboardFilterPolicy.swift" \
+  "$TEST_DIR/ClipboardFilterPolicyTests.swift" \
+  -o "$CLIP_FILTER_TEST_BINARY"
+"$CLIP_FILTER_TEST_BINARY"
+rm -f "$CLIP_FILTER_TEST_BINARY"
+
+CLIP_POLLING_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-clippolling-tests"
+swiftc \
+  "$SRC_DIR/Clipboard/ClipboardPollingPolicy.swift" \
+  "$TEST_DIR/ClipboardPollingPolicyTests.swift" \
+  -o "$CLIP_POLLING_TEST_BINARY"
+"$CLIP_POLLING_TEST_BINARY"
+rm -f "$CLIP_POLLING_TEST_BINARY"
+
+CLIP_LAYOUT_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-cliplayout-tests"
+swiftc \
+  "$SRC_DIR/Clipboard/ClotheslineLayoutPolicy.swift" \
+  "$TEST_DIR/ClotheslineLayoutPolicyTests.swift" \
+  -o "$CLIP_LAYOUT_TEST_BINARY"
+"$CLIP_LAYOUT_TEST_BINARY"
+rm -f "$CLIP_LAYOUT_TEST_BINARY"
+
 # Run the pure compatibility regression check before touching the running app.
 # This protects the Xiaomi jump-peek rule from being silently removed during
 # later EdgeDock refactors.

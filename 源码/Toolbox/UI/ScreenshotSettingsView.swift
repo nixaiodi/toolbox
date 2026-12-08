@@ -45,13 +45,35 @@ struct ScreenshotSettingsView: View {
 
   private var enableCard: some View {
     glassCard("截图") {
-      settingRow(
-        icon: "camera.viewfinder",
-        label: "启用截图",
-        subtitle: "区域 / 贴图"
-      ) {
+      HStack {
+        HStack(spacing: 10) {
+          rowIcon("camera.viewfinder")
+          VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+              Text("启用截图")
+                .font(.system(size: 13))
+                .foregroundColor(.white)
+              HelpTooltipButton(
+                title: "截图与贴图说明",
+                tips: [
+                  "关闭后立即注销全部截图热键，零后台唤醒",
+                  "支持区域框选、气泡/马赛克/文字标注与桌面悬浮贴图",
+                  "点击区域截图中的复制，若开启剪贴板也会同步上绳",
+                ]
+              )
+            }
+            Text("区域 / 贴图")
+              .font(.system(size: 10))
+              .foregroundColor(.white.opacity(0.6))
+          }
+        }
+
+        Spacer()
+
         GlassToggle(isOn: $settingsService.enableScreenshot)
       }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 12)
     }
   }
 
@@ -290,30 +312,5 @@ struct ScreenshotSettingsView: View {
       .foregroundColor(.white.opacity(0.5))
       .frame(width: 28, height: 28)
       .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.08)))
-  }
-
-  private func settingRow<Trailing: View>(
-    icon: String,
-    label: String,
-    subtitle: String,
-    @ViewBuilder trailing: () -> Trailing
-  ) -> some View {
-    HStack {
-      HStack(spacing: 10) {
-        rowIcon(icon)
-        VStack(alignment: .leading, spacing: 2) {
-          Text(label)
-            .font(.system(size: 13))
-            .foregroundColor(.white)
-          Text(subtitle)
-            .font(.system(size: 10))
-            .foregroundColor(.white.opacity(0.6))
-        }
-      }
-      Spacer()
-      trailing()
-    }
-    .padding(.horizontal, 16)
-    .padding(.vertical, 12)
   }
 }

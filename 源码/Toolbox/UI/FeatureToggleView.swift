@@ -14,11 +14,18 @@ struct FeatureToggleView: View {
     VStack(spacing: 12) {
       glassCard {
         VStack(spacing: 0) {
-          HStack {
+          HStack(spacing: 5) {
             Text("快捷键功能")
               .font(.system(size: 10, weight: .semibold))
               .foregroundColor(.white)
               .textCase(.uppercase)
+            HelpTooltipButton(
+              title: "调度中心快捷操作说明",
+              tips: [
+                "在调度中心悬停缩略图时，可直接用 ⌘Q 退出应用或 ⌘W 关闭该窗口",
+                "左键点击缩略图左上角 × 也可快捷关窗（严格防误匹配保护）",
+              ]
+            )
             Spacer()
           }
           .padding(.horizontal, 16)
@@ -45,10 +52,17 @@ struct FeatureToggleView: View {
 
       glassCard {
         VStack(spacing: 0) {
-          HStack {
+          HStack(spacing: 5) {
             Text("关窗动效（实验）")
               .font(.system(size: 10, weight: .semibold))
               .foregroundColor(.white)
+            HelpTooltipButton(
+              title: "关窗 Metal 特效说明",
+              tips: [
+                "在调度中心点击 × 或按 ⌘W / ⌘Q 关窗时按需抓帧播放 Metal 消散动画",
+                "无常驻渲染开销，自动遵循系统「减弱动态效果」设置",
+              ]
+            )
             Spacer()
             Button("预览效果") {
               MCExitEffectCoordinator.shared.previewEffect()

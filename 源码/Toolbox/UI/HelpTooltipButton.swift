@@ -1,0 +1,207 @@
+// Copyright 2026 Toolbox. All rights reserved.
+//
+// HelpTooltipButton.swift
+// 工具箱 通用「?」悬停用法气泡组件
+//
+// 设计约束：
+// 1. 悬停时使用独立的 nonactivatingPanel 展示，绝不嵌套 SwiftUI.popover（避免抢焦点导致主 Popover 意外收起）。
+// 2. ignoresMouseEvents = true，面板层级 > 19（避开 MC 覆盖窗判据），移出即 orderOut 零常驻资源。
+// 3. 纯中文提示文案，支持编号要点与可选警示条。
+
+import AppKit
+import SwiftUI
+
+/// 功能开关旁的小「?」悬停按钮
+struct HelpTooltipButton: View {
+  let title: String
+  let tips: [String]
+  var warning: String? = nil
+
+  @State private var id = UUID()
+  @State private var hovering = false
+  @State private var anchorView: NSView?
+
+  var body: some View {
+    Image(systemName: "questionmark")
+      .font(.system(size: 8.5, weight: .bold))
+      .foregroundColor(hovering ? .white : .white.opacity(0.62))
+      .frame(width: 15, height: 15)
+      .background(
+        Circle()
+          .fill(hovering ? Color.white.opacity(0.24) : Color.white.opacity(0.1))
+          .overlay(
+            Circle().stroke(Color.white.opacity(hovering ? 0.35 : 0.14), lineWidth: 0.5)
+          )
+      )
+      .contentShape(Circle().inset(by: -4))
+      .background(HelpAnchorProbe(anchorView: $anchorView))
+      .onHover { inside in
+        hovering = inside
+        if inside, let view = anchorView, let win = view.window {
+          let rectInWin = view.convert(view.bounds, to: nil)
+          let screenRect = win.convertToScreen(rectInWin)
+          HelpTooltipPanel.shared.show(
+            owner: id,
+            title: title,
+            tips: tips,
+            warning: warning,
+            anchorScreenRect: screenRect
+          )
+        } else {
+          HelpTooltipPanel.shared.hide(owner: id)
+        }
+      }
+      .onDisappear {
+        hovering = false
+        HelpTooltipPanel.shared.hide(owner: id)
+      }
+  }
+}
+
+private struct HelpAnchorProbe: NSViewRepresentable {
+  @Binding var anchorView: NSView?
+
+  func makeNSView(context: Context) -> NSView {
+    let view = NSView()
+    DispatchQueue.main.async {
+      anchorView = view
+    }
+    return view
+  }
+
+  func updateNSView(_ nsView: NSView, context: Context) {
+    if anchorView !== nsView {
+      DispatchQueue.main.async {
+        anchorView = nsView
+      }
+    }
+  }
+}
+
+// MARK: - 独立悬停浮层
+
+@MainActor
+private final class HelpTooltipPanel {
+  static let shared = HelpTooltipPanel()
+
+  private var panel: NSPanel?
+  private var currentOwner: UUID?
+
+  private init() {}
+
+  func show(owner: UUID, title: String, tips: [String], warning: String?, anchorScreenRect: NSRect) {
+    currentOwner = owner
+
+    let content = HelpTooltipContentView(title: title, tips: tips, warning: warning)
+    let hosting = NSHostingView(rootView: content)
+    let fitting = hosting.fittingSize
+    let width = max(230, min(280, fitting.width))
+    let height = max(48, fitting.height)
+
+    let p = ensurePanel()
+    hosting.frame = NSRect(x: 0, y: 0, width: width, height: height)
+    p.contentView = hosting
+
+    let frame = placedFrame(size: NSSize(width: width, height: height), anchor: anchorScreenRect)
+    p.setFrame(frame, display: true)
+    p.alphaValue = 1
+    p.orderFrontRegardless()
+  }
+
+  func hide(owner: UUID) {
+    guard currentOwner == owner else { return }
+    currentOwner = nil
+    panel?.orderOut(nil)
+    panel?.contentView = nil
+  }
+
+  private func ensurePanel() -> NSPanel {
+    if let existing = panel { return existing }
+    let p = NSPanel(
+      contentRect: .zero,
+      styleMask: [.borderless, .nonactivatingPanel],
+      backing: .buffered,
+      defer: false
+    )
+    p.isOpaque = false
+    p.backgroundColor = .clear
+    p.hasShadow = false
+    p.ignoresMouseEvents = true
+    p.hidesOnDeactivate = false
+    // > 19，严格避开调度中心 2...19 覆盖窗判据
+    p.level = .popUpMenu
+    p.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle, .fullScreenAuxiliary]
+    panel = p
+    return p
+  }
+
+  private func placedFrame(size: NSSize, anchor: NSRect) -> NSRect {
+    let screen = NSScreen.screens.first { $0.frame.intersects(anchor) } ?? NSScreen.main ?? NSScreen.screens.first
+    let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+    // 优先放在按钮右侧，空间不足放左侧
+    var x = anchor.maxX + 10
+    if x + size.width > visible.maxX - 8 {
+      x = anchor.minX - size.width - 10
+    }
+    x = max(visible.minX + 8, min(x, visible.maxX - size.width - 8))
+
+    var y = anchor.midY - size.height / 2
+    y = max(visible.minY + 8, min(y, visible.maxY - size.height - 8))
+
+    return NSRect(x: x.rounded(), y: y.rounded(), width: size.width, height: size.height)
+  }
+}
+
+private struct HelpTooltipContentView: View {
+  let title: String
+  let tips: [String]
+  let warning: String?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 7) {
+      Text(title)
+        .font(.system(size: 11, weight: .semibold))
+        .foregroundColor(.white)
+
+      ForEach(Array(tips.enumerated()), id: \.offset) { idx, tip in
+        HStack(alignment: .top, spacing: 6) {
+          Text("\(idx + 1)")
+            .font(.system(size: 8.5, weight: .semibold))
+            .foregroundColor(.white.opacity(0.72))
+            .frame(width: 14, height: 14)
+            .background(Circle().fill(Color.white.opacity(0.14)))
+            .padding(.top, 1.5)
+
+          Text(tip)
+            .font(.system(size: 10.5))
+            .foregroundColor(.white.opacity(0.82))
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+
+      if let warning, !warning.isEmpty {
+        HStack(alignment: .top, spacing: 6) {
+          Text("⚠️")
+            .font(.system(size: 10.5))
+          Text(warning)
+            .font(.system(size: 10))
+            .foregroundColor(Color(red: 1.0, green: 0.78, blue: 0.36))
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.top, 2)
+      }
+    }
+    .padding(12)
+    .frame(width: 260, alignment: .leading)
+    .background(
+      RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .fill(Color(red: 0.086, green: 0.086, blue: 0.114).opacity(0.96))
+        .overlay(
+          RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .stroke(Color.white.opacity(0.18), lineWidth: 0.75)
+        )
+    )
+    .padding(4)
+  }
+}

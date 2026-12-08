@@ -1,0 +1,764 @@
+// Copyright 2026 Toolbox. All rights reserved.
+//
+// ClipboardCardViews.swift
+// 晾衣绳剪贴板视觉层：抛物线绳索、金属衣夹、备忘录撕纸卡片、物理动效与拖拽桥接
+
+import AppKit
+import SwiftUI
+
+// MARK: - 观察状态模型
+
+final class ClotheslineViewModel: ObservableObject {
+  @Published var revealed = false
+  @Published var scrollOffset: CGFloat = 0
+  @Published var visibleCount: Int = 8
+  @Published var gustTick: Int = 0
+  @Published var copiedID: UUID?
+  @Published var selectedIDs: Set<UUID> = []
+  @Published var fallingIDs: Set<UUID> = []
+  @Published var draggingID: UUID?
+  @Published var isSearching = false
+  @Published var query = ""
+
+  func triggerGust() {
+    gustTick &+= 1
+  }
+}
+
+// MARK: - 主晾衣绳视图
+
+struct ClotheslineView: View {
+  @ObservedObject var store: ClipboardStore
+  @ObservedObject var vm: ClotheslineViewModel
+
+  let onCardClick: (ClipboardItem) -> Void
+  let onCardDoubleClick: (ClipboardItem) -> Void
+  let onDelete: ([UUID]) -> Void
+  let onTogglePin: (UUID) -> Void
+  let onHold: (ClipboardItem) -> Void
+  let onCopyPath: ([UUID]) -> Void
+  let onClearLoose: () -> Void
+  let onRequestSearchFocus: () -> Void
+  let onDismiss: () -> Void
+
+  private var shownItems: [ClipboardItem] {
+    let all = store.items
+    guard !vm.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      return all
+    }
+    return all.filter { vm.fallingIDs.contains($0.id) || store.matchesQuery($0, query: vm.query) }
+  }
+
+  private var pinnedLeadCount: Int {
+    guard vm.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return 0 }
+    return shownItems.prefix { $0.isPinned }.count
+  }
+
+  var body: some View {
+    GeometryReader { geo in
+      let width = geo.size.width
+      let scroll = vm.query.isEmpty ? vm.scrollOffset : 0
+      ZStack(alignment: .topLeading) {
+        Color.clear
+          .contentShape(Rectangle())
+          .onTapGesture { onDismiss() }
+
+        ClotheslineRopeView(width: width)
+
+        if shownItems.isEmpty {
+          emptyHint(width: width)
+            .transition(.opacity)
+        }
+
+        if vm.query.isEmpty, let kx = knotX(items: shownItems, width: width, scroll: scroll, pinned: pinnedLeadCount) {
+          ClotheslineKnotView()
+            .position(x: kx, y: ClotheslineLayoutPolicy.ropeY(x: kx, width: width) + 1)
+            .transition(.opacity)
+        }
+
+        ForEach(Array(shownItems.enumerated()), id: \.element.id) { index, item in
+          let x = ClotheslineLayoutPolicy.cardCenterX(
+            index: index,
+            count: shownItems.count,
+            width: width,
+            visibleCount: vm.visibleCount,
+            scrollOffset: scroll,
+            pinnedCount: pinnedLeadCount
+          )
+          let ropeY = ClotheslineLayoutPolicy.ropeY(x: x, width: width)
+          let edgeFade = min(1, max(0, min(x, width - x) / 80))
+
+          ClipboardCardItemView(
+            item: item,
+            store: store,
+            vm: vm,
+            onClick: { onCardClick(item) },
+            onDoubleClick: { onCardDoubleClick(item) },
+            onDelete: {
+              if vm.selectedIDs.contains(item.id) && vm.selectedIDs.count > 1 {
+                onDelete(Array(vm.selectedIDs))
+              } else {
+                onDelete([item.id])
+              }
+            },
+            onTogglePin: { onTogglePin(item.id) },
+            onHold: { onHold(item) },
+            onCopyPath: {
+              let targets = vm.selectedIDs.contains(item.id) ? Array(vm.selectedIDs) : [item.id]
+              onCopyPath(targets)
+            },
+            onClearLoose: onClearLoose
+          )
+          .frame(
+            width: ClotheslineLayoutPolicy.cardWidth,
+            height: ClotheslineLayoutPolicy.panelHeight - ropeY,
+            alignment: .top
+          )
+          .opacity(edgeFade)
+          .zIndex(index < pinnedLeadCount ? 2 : 1)
+          .position(
+            x: x,
+            y: ropeY - ClotheslineLayoutPolicy.pinAbove + (ClotheslineLayoutPolicy.panelHeight - ropeY) / 2
+          )
+        }
+
+        if vm.isSearching {
+          searchBarOverlay(width: width)
+        }
+      }
+      .animation(.spring(response: 0.48, dampingFraction: 0.8), value: shownItems.map(\.id))
+      .animation(.spring(response: 0.48, dampingFraction: 0.8), value: shownItems.map(\.isPinned))
+      .offset(y: vm.revealed ? 0 : -(ClotheslineLayoutPolicy.panelHeight + 48))
+      .animation(
+        vm.revealed
+          ? .spring(response: 0.40, dampingFraction: 0.82)
+          : .easeIn(duration: 0.20),
+        value: vm.revealed
+      )
+    }
+  }
+
+  private func emptyHint(width: CGFloat) -> some View {
+    let text = vm.query.isEmpty ? "复制文本、链接或图片后，内容会挂在这里" : "未找到匹配的剪贴板记录"
+    return Text(text)
+      .font(.system(size: 12, weight: .medium, design: .rounded))
+      .foregroundStyle(.secondary)
+      .padding(.horizontal, 14)
+      .padding(.vertical, 6)
+      .background(.regularMaterial, in: Capsule())
+      .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
+      .position(
+        x: width / 2,
+        y: ClotheslineLayoutPolicy.ropeY(x: width / 2, width: width) + 46
+      )
+  }
+
+  private func searchBarOverlay(width: CGFloat) -> some View {
+    HStack(spacing: 8) {
+      Image(systemName: "magnifyingglass")
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(.secondary)
+      TextField("搜索剪贴板（Esc 退出）", text: $vm.query)
+        .textFieldStyle(.plain)
+        .font(.system(size: 12.5))
+      if !vm.query.isEmpty {
+        Button(action: { vm.query = "" }) {
+          Image(systemName: "xmark.circle.fill")
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+      }
+      Button(action: onDismiss) {
+        Text("收起")
+          .font(.system(size: 10.5, weight: .medium))
+          .foregroundStyle(.secondary)
+      }
+      .buttonStyle(.plain)
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 7)
+    .frame(width: 300)
+    .background(.ultraThinMaterial, in: Capsule())
+    .overlay(
+      Capsule().stroke(Color.white.opacity(0.35), lineWidth: 0.75)
+    )
+    .position(x: width / 2, y: ClotheslineLayoutPolicy.panelHeight + 18)
+    .onAppear { onRequestSearchFocus() }
+  }
+
+  private func knotX(items: [ClipboardItem], width: CGFloat, scroll: CGFloat, pinned: Int) -> CGFloat? {
+    guard let lastPin = items.lastIndex(where: \.isPinned) else { return nil }
+    let xAt = { (i: Int) in
+      ClotheslineLayoutPolicy.cardCenterX(
+        index: i,
+        count: items.count,
+        width: width,
+        visibleCount: vm.visibleCount,
+        scrollOffset: scroll,
+        pinnedCount: pinned
+      )
+    }
+    if items.count > vm.visibleCount, pinned > 0, pinned < vm.visibleCount - 1 {
+      return xAt(lastPin) + ClotheslineLayoutPolicy.cardSpacing / 2
+    }
+    let next = lastPin + 1 < items.count ? xAt(lastPin + 1) : xAt(lastPin) + ClotheslineLayoutPolicy.cardSpacing
+    return (xAt(lastPin) + next) / 2
+  }
+}
+
+// MARK: - 抛物线绳索与绳结
+
+struct ClotheslineRopeView: View {
+  let width: CGFloat
+
+  private var path: Path {
+    Path { p in
+      let top = ClotheslineLayoutPolicy.ropeTop
+      p.move(to: CGPoint(x: -20, y: top))
+      p.addQuadCurve(
+        to: CGPoint(x: width + 20, y: top),
+        control: CGPoint(x: width / 2, y: top + 2 * ClotheslineLayoutPolicy.sag(width: width))
+      )
+    }
+  }
+
+  var body: some View {
+    ZStack {
+      path.stroke(Color.black.opacity(0.24), lineWidth: 1.5).offset(y: 1.2).blur(radius: 1.1)
+      path.stroke(Color(white: 0.56), lineWidth: 1.2)
+      path.stroke(Color.white.opacity(0.45), lineWidth: 0.4).offset(y: -0.35)
+    }
+    .mask(
+      LinearGradient(
+        stops: [
+          .init(color: .clear, location: 0),
+          .init(color: .black, location: 0.08),
+          .init(color: .black, location: 0.92),
+          .init(color: .clear, location: 1),
+        ],
+        startPoint: .leading,
+        endPoint: .trailing
+      )
+    )
+    .allowsHitTesting(false)
+  }
+}
+
+struct ClotheslineKnotView: View {
+  var body: some View {
+    ZStack {
+      Ellipse()
+        .fill(Color(white: 0.5))
+        .frame(width: 7.5, height: 5.5)
+      Path { p in
+        p.move(to: CGPoint(x: 3.5, y: 3))
+        p.addQuadCurve(to: CGPoint(x: 1.5, y: 11), control: CGPoint(x: 3.8, y: 7))
+        p.move(to: CGPoint(x: 4, y: 3))
+        p.addQuadCurve(to: CGPoint(x: 6.5, y: 10), control: CGPoint(x: 4.5, y: 7))
+      }
+      .stroke(Color(white: 0.55), style: StrokeStyle(lineWidth: 1, lineCap: .round))
+      .frame(width: 8, height: 12)
+      .offset(y: 5)
+    }
+    .allowsHitTesting(false)
+  }
+}
+
+// MARK: - 金属衣夹
+
+struct ClothespinView: View {
+  var pinned: Bool = false
+
+  private let silver = LinearGradient(
+    stops: [
+      .init(color: Color(white: 0.70), location: 0),
+      .init(color: Color(white: 0.94), location: 0.35),
+      .init(color: Color(white: 0.82), location: 0.65),
+      .init(color: Color(white: 0.62), location: 1),
+    ],
+    startPoint: .leading,
+    endPoint: .trailing
+  )
+
+  private let spaceGrey = LinearGradient(
+    stops: [
+      .init(color: Color(white: 0.30), location: 0),
+      .init(color: Color(white: 0.47), location: 0.35),
+      .init(color: Color(white: 0.38), location: 0.65),
+      .init(color: Color(white: 0.24), location: 1),
+    ],
+    startPoint: .leading,
+    endPoint: .trailing
+  )
+
+  var body: some View {
+    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+      .fill(pinned ? spaceGrey : silver)
+      .frame(width: 9, height: 26)
+      .overlay(
+        RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+          .stroke(
+            LinearGradient(
+              colors: [Color.white.opacity(pinned ? 0.45 : 0.9), Color.black.opacity(0.18)],
+              startPoint: .top,
+              endPoint: .bottom
+            ),
+            lineWidth: 0.6
+          )
+      )
+      .overlay(alignment: .top) {
+        Capsule()
+          .fill(Color.black.opacity(pinned ? 0.55 : 0.32))
+          .frame(width: 5, height: 1.4)
+          .padding(.top, 8.5)
+      }
+      .allowsHitTesting(false)
+  }
+}
+
+// MARK: - 单张卡片视图（物理摇摆 + 玻璃边框 + 交互）
+
+struct ClipboardCardItemView: View {
+  let item: ClipboardItem
+  @ObservedObject var store: ClipboardStore
+  @ObservedObject var vm: ClotheslineViewModel
+
+  let onClick: () -> Void
+  let onDoubleClick: () -> Void
+  let onDelete: () -> Void
+  let onTogglePin: () -> Void
+  let onHold: () -> Void
+  let onCopyPath: () -> Void
+  let onClearLoose: () -> Void
+
+  @State private var swing: Double = 0
+  @State private var hovering = false
+  @State private var arrived = false
+
+  private var copied: Bool { vm.copiedID == item.id }
+  private var selected: Bool { vm.selectedIDs.contains(item.id) }
+  private var falling: Bool { vm.fallingIDs.contains(item.id) }
+  private var dragging: Bool { vm.draggingID == item.id }
+
+  private var contentSize: CGSize {
+    let maxW = ClotheslineLayoutPolicy.cardWidth - 14
+    let maxH = ClotheslineLayoutPolicy.photoMaxHeight
+    guard item.kind == .image,
+          let pw = item.pixelWidth, let ph = item.pixelHeight,
+          pw > 0, ph > 0 else {
+      return CGSize(width: maxW, height: maxH)
+    }
+    let scale = min(maxW / CGFloat(pw), maxH / CGFloat(ph))
+    return CGSize(width: max(54, CGFloat(pw) * scale), height: max(48, CGFloat(ph) * scale))
+  }
+
+  var body: some View {
+    let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    VStack(spacing: -12) {
+      ClothespinView(pinned: item.isPinned)
+        .zIndex(1)
+
+      cardContent
+        .frame(width: contentSize.width, height: contentSize.height)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
+        )
+        .padding(4)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .stroke(
+              LinearGradient(
+                colors: [Color.white.opacity(0.55), Color.white.opacity(0.12)],
+                startPoint: .top,
+                endPoint: .bottom
+              ),
+              lineWidth: 0.75
+            )
+        )
+        .overlay {
+          if selected {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+              .strokeBorder(Color.accentColor, lineWidth: 2.5)
+              .allowsHitTesting(false)
+          }
+        }
+        .scaleEffect(hovering ? 1.035 : 1, anchor: .top)
+        .opacity(dragging ? 0.45 : 1)
+        .overlay(alignment: .topLeading) {
+          Image(systemName: item.isPinned ? "pin.slash" : "xmark")
+            .font(.system(size: 8, weight: .bold))
+            .foregroundStyle(.primary)
+            .frame(width: 20, height: 20)
+            .background(.ultraThinMaterial, in: Circle())
+            .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 0.5))
+            .padding(3)
+            .opacity(hovering && !dragging ? 1 : 0)
+            .scaleEffect(hovering ? 1 : 0.6)
+            .allowsHitTesting(false)
+        }
+        .overlay(
+          ClipboardCardInteractionOverlay(
+            item: item,
+            fileURL: store.fileURL(for: item),
+            dragImage: store.thumbnail(for: item) ?? NSImage(size: contentSize),
+            onClick: {
+              if vm.selectedIDs.contains(item.id) && vm.selectedIDs.count > 1 {
+                onClick()
+              } else {
+                vm.selectedIDs.removeAll()
+                onClick()
+              }
+            },
+            onShiftClick: {
+              if !vm.selectedIDs.insert(item.id).inserted {
+                vm.selectedIDs.remove(item.id)
+              }
+            },
+            onDoubleClick: onDoubleClick,
+            onCornerButton: {
+              if item.isPinned {
+                onTogglePin()
+              } else {
+                onDelete()
+              }
+            },
+            onDragStart: { vm.draggingID = item.id },
+            onDragEnd: { vm.draggingID = nil },
+            onTogglePin: onTogglePin,
+            onHold: onHold,
+            onCopyPath: onCopyPath,
+            onDelete: onDelete,
+            onClearLoose: onClearLoose
+          )
+        )
+        .overlay(alignment: .bottom) {
+          if copied {
+            Label("已复制", systemImage: "checkmark")
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundStyle(.primary)
+              .fixedSize()
+              .padding(.horizontal, 10)
+              .padding(.vertical, 4.5)
+              .background(.ultraThinMaterial, in: Capsule())
+              .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 0.5))
+              .offset(y: 16)
+              .transition(.opacity.combined(with: .offset(y: -4)))
+          }
+        }
+        .animation(.easeOut(duration: 0.16), value: hovering)
+        .animation(.easeOut(duration: 0.16), value: copied)
+        .onHover { hovering = $0 }
+    }
+    .rotationEffect(.degrees(reduceMotion ? 0 : (swing + item.tiltDegrees)), anchor: .top)
+    .offset(y: falling ? 240 : (arrived ? 0 : -36))
+    .opacity(falling ? 0 : (arrived ? 1 : 0))
+    .rotationEffect(.degrees(falling && !reduceMotion ? 16 : 0), anchor: .top)
+    .animation(falling ? .easeIn(duration: 0.35) : .spring(response: 0.42, dampingFraction: 0.72), value: falling)
+    .onAppear {
+      if reduceMotion {
+        arrived = true
+      } else {
+        swing = 10
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.72)) { arrived = true }
+        withAnimation(.interpolatingSpring(stiffness: 44, damping: 2.6)) { swing = 0 }
+      }
+    }
+    .onChange(of: vm.gustTick) { _, _ in
+      guard !reduceMotion, vm.revealed else { return }
+      let delay = Double.random(in: 0...0.28)
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+        nudge(Double.random(in: 1.8...3.4))
+      }
+    }
+    .onChange(of: copied) { _, isCopied in
+      if isCopied && !reduceMotion {
+        nudge(3.2)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var cardContent: some View {
+    if item.kind == .image, let img = store.thumbnail(for: item) {
+      Image(nsImage: img)
+        .resizable()
+        .interpolation(.high)
+        .aspectRatio(contentMode: .fill)
+    } else {
+      ClipboardNoteCardView(item: item, width: contentSize.width, height: contentSize.height)
+    }
+  }
+
+  private func nudge(_ degrees: Double) {
+    withAnimation(.easeOut(duration: 0.24)) { swing = degrees }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+      withAnimation(.interpolatingSpring(stiffness: 38, damping: 2.5)) { swing = 0 }
+    }
+  }
+}
+
+// MARK: - 备忘录撕纸便签卡片
+
+struct ClipboardNoteCardView: View {
+  let item: ClipboardItem
+  let width: CGFloat
+  let height: CGFloat?
+
+  @Environment(\.colorScheme) private var scheme
+  private var u: CGFloat { max(0.75, width / 136) }
+  private var dark: Bool { scheme == .dark }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      LinearGradient(
+        colors: [
+          Color(red: 1, green: 0.886, blue: 0.49),
+          Color(red: 0.973, green: 0.788, blue: 0.235),
+        ],
+        startPoint: .top,
+        endPoint: .bottom
+      )
+      .frame(height: 8.5 * u)
+
+      // 虚线撕口
+      Path { p in
+        p.move(to: CGPoint(x: 6 * u, y: 2 * u))
+        p.addLine(to: CGPoint(x: width - 6 * u, y: 2 * u))
+      }
+      .stroke(
+        dark ? Color(white: 0.42) : Color(red: 0.78, green: 0.76, blue: 0.71),
+        style: StrokeStyle(lineWidth: 1.2 * u, lineCap: .round, dash: [0, 3.2 * u])
+      )
+      .frame(height: 3.5 * u)
+
+      VStack(alignment: .leading, spacing: 3 * u) {
+        if item.kind == .link {
+          HStack(spacing: 4 * u) {
+            Image(systemName: "link")
+              .font(.system(size: 9.5 * u, weight: .semibold))
+              .foregroundStyle(dark ? Color(red: 0.9, green: 0.706, blue: 0.133) : Color(red: 0.788, green: 0.604, blue: 0))
+            Text(item.previewTitle.isEmpty ? "网页链接" : item.previewTitle)
+              .font(.system(size: 11 * u, weight: .bold))
+              .foregroundStyle(dark ? Color(white: 0.96) : Color(white: 0.11))
+              .lineLimit(1)
+          }
+          if !item.linkPath.isEmpty {
+            Text(item.linkPath)
+              .font(.system(size: 8.5 * u))
+              .foregroundStyle(dark ? Color.white.opacity(0.6) : Color(white: 0.45))
+              .lineLimit(2)
+              .truncationMode(.middle)
+          } else {
+            Text(item.previewBody)
+              .font(.system(size: 8 * u))
+              .foregroundStyle(dark ? Color.white.opacity(0.6) : Color(white: 0.45))
+              .lineLimit(2)
+              .truncationMode(.middle)
+          }
+        } else if item.isCode {
+          Text(item.previewBody)
+            .font(.system(size: 7.5 * u, design: .monospaced))
+            .foregroundStyle(dark ? Color(white: 0.94) : Color(white: 0.12))
+            .lineSpacing(1.2 * u)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(4.5 * u)
+            .background(
+              RoundedRectangle(cornerRadius: 4 * u, style: .continuous)
+                .fill(dark ? Color(white: 0.17) : Color(red: 0.95, green: 0.95, blue: 0.97))
+            )
+        } else {
+          if !item.previewTitle.isEmpty {
+            Text(item.previewTitle)
+              .font(.system(size: (item.previewBody.isEmpty ? 12 : 10.5) * u, weight: .bold))
+              .foregroundStyle(dark ? Color(white: 0.96) : Color(white: 0.11))
+              .lineLimit(item.previewBody.isEmpty ? 4 : 2)
+          }
+          if !item.previewBody.isEmpty {
+            Text(item.previewBody)
+              .font(.system(size: (item.previewTitle.isEmpty ? 9.5 : 8.5) * u))
+              .foregroundStyle(dark ? Color.white.opacity(0.75) : Color(white: 0.24))
+              .lineSpacing(1 * u)
+          }
+        }
+
+        Spacer(minLength: 0)
+
+        Text(item.relativeTimeText)
+          .font(.system(size: 7.2 * u))
+          .foregroundStyle(Color(red: 0.557, green: 0.557, blue: 0.576))
+          .lineLimit(1)
+      }
+      .padding(.top, 4 * u)
+      .padding(.horizontal, 8.5 * u)
+      .padding(.bottom, 6.5 * u)
+    }
+    .frame(width: width, height: height, alignment: .top)
+    .background(dark ? Color(white: 0.118) : Color.white)
+  }
+}
+
+// MARK: - AppKit 鼠标与拖拽桥接（单击/Shift 多选/双击/角标/拖拽/右键菜单）
+
+struct ClipboardCardInteractionOverlay: NSViewRepresentable {
+  let item: ClipboardItem
+  let fileURL: URL
+  let dragImage: NSImage
+  let onClick: () -> Void
+  let onShiftClick: () -> Void
+  let onDoubleClick: () -> Void
+  let onCornerButton: () -> Void
+  let onDragStart: () -> Void
+  let onDragEnd: () -> Void
+  let onTogglePin: () -> Void
+  let onHold: () -> Void
+  let onCopyPath: () -> Void
+  let onDelete: () -> Void
+  let onClearLoose: () -> Void
+
+  func makeNSView(context: Context) -> CardGrabNSView {
+    let view = CardGrabNSView()
+    configure(view)
+    return view
+  }
+
+  func updateNSView(_ nsView: CardGrabNSView, context: Context) {
+    configure(nsView)
+  }
+
+  private func configure(_ view: CardGrabNSView) {
+    view.item = item
+    view.fileURL = fileURL
+    view.dragImage = dragImage
+    view.onClick = onClick
+    view.onShiftClick = onShiftClick
+    view.onDoubleClick = onDoubleClick
+    view.onCornerButton = onCornerButton
+    view.onDragStart = onDragStart
+    view.onDragEnd = onDragEnd
+    view.onTogglePin = onTogglePin
+    view.onHold = onHold
+    view.onCopyPath = onCopyPath
+    view.onDelete = onDelete
+    view.onClearLoose = onClearLoose
+  }
+}
+
+final class CardGrabNSView: NSView, NSDraggingSource {
+  var item: ClipboardItem?
+  var fileURL: URL?
+  var dragImage: NSImage?
+  var onClick: (() -> Void)?
+  var onShiftClick: (() -> Void)?
+  var onDoubleClick: (() -> Void)?
+  var onCornerButton: (() -> Void)?
+  var onDragStart: (() -> Void)?
+  var onDragEnd: (() -> Void)?
+  var onTogglePin: (() -> Void)?
+  var onHold: (() -> Void)?
+  var onCopyPath: (() -> Void)?
+  var onDelete: (() -> Void)?
+  var onClearLoose: (() -> Void)?
+
+  private var mouseDownPoint: NSPoint?
+  private var didDrag = false
+
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+  override func mouseDown(with event: NSEvent) {
+    didDrag = false
+    let pt = convert(event.locationInWindow, from: nil)
+    mouseDownPoint = pt
+
+    // 左上角关闭/取消固定热区
+    let cornerRect = NSRect(x: 0, y: bounds.height - 28, width: 28, height: 28)
+    if cornerRect.contains(pt) {
+      onCornerButton?()
+      mouseDownPoint = nil
+      return
+    }
+  }
+
+  override func mouseDragged(with event: NSEvent) {
+    guard let start = mouseDownPoint, !didDrag else { return }
+    let current = convert(event.locationInWindow, from: nil)
+    let dist = hypot(current.x - start.x, current.y - start.y)
+    guard dist > 6, let url = fileURL else { return }
+
+    didDrag = true
+    mouseDownPoint = nil
+    onDragStart?()
+
+    let pbItem = NSPasteboardItem()
+    pbItem.setString(url.absoluteString, forType: .fileURL)
+    let draggingItem = NSDraggingItem(pasteboardWriter: pbItem)
+    let preview = dragImage ?? NSImage(size: bounds.size)
+    draggingItem.setDraggingFrame(bounds.insetBy(dx: 8, dy: 8), contents: preview)
+    beginDraggingSession(with: [draggingItem], event: event, source: self)
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    defer { mouseDownPoint = nil }
+    guard mouseDownPoint != nil, !didDrag else { return }
+    if event.modifierFlags.contains(.shift) {
+      onShiftClick?()
+      return
+    }
+    if event.clickCount >= 2 {
+      onDoubleClick?()
+      return
+    }
+    onClick?()
+  }
+
+  override func menu(for event: NSEvent) -> NSMenu? {
+    guard let item else { return nil }
+    let menu = NSMenu()
+    menu.addItem(ClipboardClosureMenuItem(title: "复制") { [weak self] in self?.onClick?() })
+    menu.addItem(ClipboardClosureMenuItem(title: "复制文件路径") { [weak self] in self?.onCopyPath?() })
+    if item.kind == .link, let url = item.linkURL {
+      menu.addItem(ClipboardClosureMenuItem(title: "在浏览器打开") { NSWorkspace.shared.open(url) })
+    }
+    menu.addItem(.separator())
+    menu.addItem(ClipboardClosureMenuItem(title: item.isPinned ? "取消钉住" : "钉到绳结左侧") { [weak self] in
+      self?.onTogglePin?()
+    })
+    menu.addItem(ClipboardClosureMenuItem(title: "摘下桌面悬浮") { [weak self] in
+      self?.onHold?()
+    })
+    menu.addItem(.separator())
+    menu.addItem(ClipboardClosureMenuItem(title: "删除") { [weak self] in self?.onDelete?() })
+    menu.addItem(ClipboardClosureMenuItem(title: "清空未钉住条目") { [weak self] in self?.onClearLoose?() })
+    return menu
+  }
+
+  func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+    context == .outsideApplication ? [.copy] : [.copy]
+  }
+
+  func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+    onDragEnd?()
+  }
+}
+
+private final class ClipboardClosureMenuItem: NSMenuItem {
+  private let handler: () -> Void
+
+  init(title: String, handler: @escaping () -> Void) {
+    self.handler = handler
+    super.init(title: title, action: #selector(trigger), keyEquivalent: "")
+    self.target = self
+  }
+
+  @available(*, unavailable)
+  required init(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  @objc private func trigger() {
+    handler()
+  }
+}

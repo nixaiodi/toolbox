@@ -1,0 +1,264 @@
+// Copyright 2026 Toolbox. All rights reserved.
+//
+// CommonFeaturesSettingsView.swift
+// 工具箱「常用」合并设置页：外接屏息屏 + 清理模式 + 窗口吸附
+//
+// 所有冗长文字说明统一收敛至每个功能旁的「?」悬停提示气泡，保持单列紧凑视图。
+
+import SwiftUI
+
+struct CommonFeaturesSettingsView: View {
+
+  @ObservedObject var controller: ExternalDisplaySleepController
+  @ObservedObject var accessibilityService: AccessibilityService
+  @ObservedObject var settingsService: SettingsService
+
+  var body: some View {
+    VStack(spacing: 10) {
+      externalDisplayCard
+      cleaningModeCard
+      edgeDockCard
+    }
+    .onAppear { controller.refreshNow() }
+  }
+
+  // MARK: - 1. 外接屏息屏（无需辅助功能权限）
+
+  private var externalDisplayCard: some View {
+    glassCard {
+      VStack(spacing: 8) {
+        HStack(spacing: 6) {
+          Text("外接显示器")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundColor(.white)
+
+          HelpTooltipButton(
+            title: "外接屏息屏说明",
+            tips: [
+              "「息屏」只影响外接屏，内建屏继续工作",
+              "支持 DDC 的显示器会硬件断电；不支持时自动用全黑窗口遮住",
+              "遮黑不省电（背光仍亮）；显示器不认指令时可勾选兼容模式",
+              "退出工具箱或 Mac 休眠前会自动点亮，不会留下黑屏",
+            ]
+          )
+
+          Spacer()
+
+          Text(controller.hardwareAvailable ? "DDC 可用" : "仅遮黑")
+            .font(.system(size: 9, weight: .medium))
+            .foregroundColor(controller.hardwareAvailable
+              ? Color(red: 0.188, green: 0.82, blue: 0.345)
+              : Color.white.opacity(0.45))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(Capsule().fill(Color.white.opacity(0.07)))
+        }
+
+        if let first = controller.displays.first {
+          HStack(spacing: 8) {
+            Image(systemName: "display")
+              .font(.system(size: 12))
+              .foregroundColor(.white.opacity(0.55))
+            Text(controller.displays.count > 1
+              ? "\(first.name) 等 \(controller.displays.count) 台"
+              : "\(first.name) · \(first.resolutionText)")
+              .font(.system(size: 11))
+              .foregroundColor(.white.opacity(0.85))
+              .lineLimit(1)
+              .truncationMode(.middle)
+            Spacer()
+            Circle()
+              .fill(controller.isSleeping ? Color.orange : Color.green)
+              .frame(width: 6, height: 6)
+          }
+        } else {
+          HStack(spacing: 8) {
+            Image(systemName: "display")
+              .font(.system(size: 12))
+              .foregroundColor(.white.opacity(0.3))
+            Text("未连接外接显示器")
+              .font(.system(size: 11))
+              .foregroundColor(.white.opacity(0.5))
+            Spacer()
+          }
+        }
+
+        HStack(spacing: 8) {
+          Button(action: { controller.toggle() }) {
+            HStack(spacing: 6) {
+              Image(systemName: controller.isSleeping ? "sun.max.fill" : "moon.fill")
+                .font(.system(size: 12))
+              Text(controller.isSleeping ? "点亮外接屏" : "外接屏息屏")
+                .font(.system(size: 12, weight: .semibold))
+            }
+            .foregroundColor(.white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(
+              RoundedRectangle(cornerRadius: 9)
+                .fill(actionColor.opacity(controller.canToggle ? 0.92 : 0.28))
+            )
+          }
+          .buttonStyle(.plain)
+          .disabled(!controller.canToggle)
+
+          HStack(spacing: 5) {
+            Text("兼容")
+              .font(.system(size: 11))
+              .foregroundColor(.white.opacity(0.75))
+            GlassToggle(isOn: $controller.softwareOnly)
+          }
+        }
+
+        if let msg = controller.lastMessage ?? controller.blockedReason {
+          Text(msg)
+            .font(.system(size: 10))
+            .foregroundColor(controller.lastMessage == nil
+              ? Color.white.opacity(0.55)
+              : Color(red: 0.4, green: 0.8, blue: 1).opacity(0.85))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .lineLimit(2)
+        }
+      }
+      .padding(.horizontal, 14)
+      .padding(.vertical, 11)
+    }
+  }
+
+  private var actionColor: Color {
+    controller.isSleeping
+      ? Color(red: 0.188, green: 0.82, blue: 0.345)
+      : Color(red: 0.25, green: 0.55, blue: 0.95)
+  }
+
+  // MARK: - 2. 清理模式
+
+  private var cleaningModeCard: some View {
+    glassCard {
+      HStack(spacing: 10) {
+        Text("🧹")
+          .font(.system(size: 18))
+          .frame(width: 26, height: 26)
+          .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.08)))
+
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 5) {
+            Text("锁定键盘")
+              .font(.system(size: 13))
+              .foregroundColor(.white)
+            HelpTooltipButton(
+              title: "清理模式说明",
+              tips: [
+                "开启后全键盘输入将被拦截，可放心擦拭屏幕与键盘",
+                "同时按住 ⌘ 和 L 持续 3 秒即可解锁（屏幕有进度环提示）",
+                "长按期间按到其他键会作废进度，须重按 ⌘L 重新计时",
+                "鼠标与触控板不受影响；右键菜单栏图标也可强制解锁",
+              ],
+              warning: "若光标位于密码框等安全输入区域，系统会屏蔽拦截，请先点击其他窗口再开启。"
+            )
+          }
+          Text(accessibilityService.allPermissionsGranted
+            ? (settingsService.isCleaningModeActive ? "已锁定 · 长按 ⌘L 三秒解锁" : "擦拭键盘屏幕防误触")
+            : "需先授予辅助功能与录屏权限")
+            .font(.system(size: 10))
+            .foregroundColor(
+              settingsService.isCleaningModeActive
+                ? Color(red: 0.188, green: 0.82, blue: 0.345)
+                : Color.white.opacity(0.55)
+            )
+        }
+
+        Spacer()
+
+        if accessibilityService.allPermissionsGranted {
+          GlassToggle(isOn: $settingsService.isCleaningModeActive)
+        } else {
+          permissionGrantChip
+        }
+      }
+      .padding(.horizontal, 14)
+      .padding(.vertical, 10)
+    }
+  }
+
+  // MARK: - 3. 窗口吸附
+
+  private var edgeDockCard: some View {
+    glassCard {
+      HStack(spacing: 10) {
+        Image(systemName: "sidebar.left")
+          .font(.system(size: 13))
+          .foregroundColor(.white.opacity(0.6))
+          .frame(width: 26, height: 26)
+          .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.08)))
+
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 5) {
+            Text("窗口吸附")
+              .font(.system(size: 13))
+              .foregroundColor(.white)
+            HelpTooltipButton(
+              title: "窗口吸附说明",
+              tips: [
+                "拖窗口到屏幕左右边缘吸附，变为该窗专属彩色线条",
+                "按住 fn 悬停线条即预览；松开 fn 或移开鼠标自动缩回",
+                "单击线条呼出并锁定（线变灰）；再点灰线吸附回去",
+                "双击灰线彻底解除；呼出后拖离边缘也彻底解除",
+                "在 Dock / 调度中心点吸附应用，窗口自动呼出锁定",
+              ]
+            )
+          }
+          Text(accessibilityService.allPermissionsGranted
+            ? "拖拽窗口到屏幕左右边缘吸附"
+            : "需先授予辅助功能与录屏权限")
+            .font(.system(size: 10))
+            .foregroundColor(.white.opacity(0.55))
+        }
+
+        Spacer()
+
+        if accessibilityService.allPermissionsGranted {
+          GlassToggle(isOn: $settingsService.enableEdgeDock)
+        } else {
+          permissionGrantChip
+        }
+      }
+      .padding(.horizontal, 14)
+      .padding(.vertical, 10)
+    }
+  }
+
+  // MARK: - 权限小按钮
+
+  private var permissionGrantChip: some View {
+    Button(action: {
+      if !accessibilityService.isAccessibilityTrusted {
+        accessibilityService.requestAccessibilityPermission()
+      } else if !accessibilityService.isScreenRecordingGranted {
+        accessibilityService.requestScreenRecordingPermission()
+      }
+    }) {
+      Text("去授权")
+        .font(.system(size: 11, weight: .medium))
+        .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(Color.white.opacity(0.1)))
+    }
+    .buttonStyle(.plain)
+  }
+
+  // MARK: - Builders
+
+  private func glassCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    content()
+      .background(
+        RoundedRectangle(cornerRadius: 14)
+          .fill(Color.black.opacity(0.4))
+          .overlay(
+            RoundedRectangle(cornerRadius: 14)
+              .stroke(Color.white.opacity(0.1), lineWidth: 0.5)
+          )
+      )
+  }
+}

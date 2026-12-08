@@ -45,6 +45,23 @@ enum AppSettings {
   /// 调度中心关窗特效播放倍速（默认 1.4）
   static let mcCloseEffectSpeed = "mcCloseEffectSpeed"
 
+  // MARK: - 剪贴板（晾衣绳版）
+
+  /// 剪贴板总开关（默认 true；关闭即停表注销热键并释放资源，零驻留）
+  static let enableClipboard = "enableClipboard"
+  /// 剪贴板收录：文本（默认 true）
+  static let enableClipboardText = "enableClipboardText"
+  /// 剪贴板收录：网页链接（默认 true）
+  static let enableClipboardLinks = "enableClipboardLinks"
+  /// 剪贴板收录：图片（默认 true）
+  static let enableClipboardImages = "enableClipboardImages"
+  /// 剪贴板保留条目上限（25 / 50 / 100，默认 50）
+  static let clipboardMaxItems = "clipboardMaxItems"
+  /// 剪贴板呼出热键：键码（默认 9 = V）
+  static let clipboardHotkeyKeyCode = "clipboardHotkeyKeyCode"
+  /// 剪贴板呼出热键：修饰键（默认 ⌥ Option = 0x0800）
+  static let clipboardHotkeyModifiers = "clipboardHotkeyModifiers"
+
   // MARK: - 引导与反馈（阶段 B）
 
   /// EdgeDock 首次吸附教学卡是否已展示（B-2）
