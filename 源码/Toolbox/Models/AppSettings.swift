@@ -17,7 +17,7 @@ enum AppSettings {
   static let isPaused = "isPaused"
   /// 窗口吸附开关
   static let enableEdgeDock = "enableEdgeDock"
-  /// 鼠标滚轮纯方向反转开关（SCROLL-PURE-1 测试版）
+  /// 鼠标滚轮方向反转与两段惯性平滑开关（SCROLL-PURE-1）
   static let enableScrollWheelFlip = "enableScrollWheelFlip"
   /// 滚轮平滑与惯性补帧诊断逃生门（默认 true，可通过 defaults write 关闭对比纯离散反转）
   static let enableScrollSmooth = "enableScrollSmooth"

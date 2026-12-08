@@ -65,7 +65,7 @@ class SettingsService: ObservableObject {
     }
   }
 
-  /// 是否启用鼠标滚轮纯方向反转（默认 true，测试期间可随时关闭对比）
+  /// 是否启用鼠标滚轮方向反转与平滑（默认 true，可通过面板底部开关实时切换）
   @Published var enableScrollWheelFlip: Bool {
     didSet {
       UserDefaults.standard.set(enableScrollWheelFlip, forKey: AppSettings.enableScrollWheelFlip)

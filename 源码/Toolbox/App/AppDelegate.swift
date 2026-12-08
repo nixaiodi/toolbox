@@ -285,7 +285,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     cleaningMode.register(with: tapManager)
     self.cleaningModeController = cleaningMode
 
-    // --- 鼠标滚轮纯方向反转（SCROLL-PURE-1 测试版：独立专用线程，掩码仅 scrollWheel）---
+    // --- 鼠标滚轮方向反转与两段惯性平滑（SCROLL-PURE-1：独立专用线程，掩码仅 scrollWheel）---
     let scrollFlipper = ScrollWheelFlipper(settingsService: settings)
     scrollFlipper.install()
     self.scrollWheelFlipper = scrollFlipper
