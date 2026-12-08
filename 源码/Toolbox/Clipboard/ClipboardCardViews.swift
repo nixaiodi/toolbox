@@ -838,6 +838,7 @@ final class CardGrabNSView: NSView, NSDraggingSource {
   private var mouseDownPoint: NSPoint?
   private var pressedCornerButton = false
   private var didDrag = false
+  private var activeDragOperationMask: NSDragOperation = [.copy]
 
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -858,29 +859,39 @@ final class CardGrabNSView: NSView, NSDraggingSource {
     let dist = hypot(current.x - start.x, current.y - start.y)
     guard dist > 6 else { return }
 
-    let pbItem = NSPasteboardItem()
+    let writer: NSPasteboardWriting
     switch item.kind {
     case .image:
       guard let url = fileURL else { return }
+      let pbItem = NSPasteboardItem()
       pbItem.setString(url.absoluteString, forType: .fileURL)
+      writer = pbItem
+      activeDragOperationMask = [.copy]
     case .link:
       let text = (dragTextProvider?()).flatMap { $0.isEmpty ? nil : $0 } ?? item.previewBody
       guard !text.isEmpty else { return }
       if let webURL = item.linkURL {
+        let pbItem = NSPasteboardItem()
         pbItem.setString(webURL.absoluteString, forType: .URL)
+        pbItem.setString(text, forType: .string)
+        writer = pbItem
+      } else {
+        writer = text as NSString
       }
-      pbItem.setString(text, forType: .string)
+      activeDragOperationMask = [.copy, .move, .generic]
     case .text:
       let text = (dragTextProvider?()).flatMap { $0.isEmpty ? nil : $0 } ?? item.previewBody
       guard !text.isEmpty else { return }
-      pbItem.setString(text, forType: .string)
+      // 使用原生 NSString 写入完整系统纯文本拖拽类型，且不附带 .fileURL
+      writer = text as NSString
+      activeDragOperationMask = [.copy, .move, .generic]
     }
 
     didDrag = true
     mouseDownPoint = nil
     onDragStart?()
 
-    let draggingItem = NSDraggingItem(pasteboardWriter: pbItem)
+    let draggingItem = NSDraggingItem(pasteboardWriter: writer)
     let preview = dragImage ?? makeTextDragPreview(size: bounds.size)
     draggingItem.setDraggingFrame(bounds.insetBy(dx: 8, dy: 8), contents: preview)
     beginDraggingSession(with: [draggingItem], event: event, source: self)
@@ -956,10 +967,11 @@ final class CardGrabNSView: NSView, NSDraggingSource {
   }
 
   func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-    context == .outsideApplication ? [.copy] : [.copy]
+    activeDragOperationMask
   }
 
   func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+    activeDragOperationMask = [.copy]
     onDragEnd?()
   }
 }
