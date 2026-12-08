@@ -4,6 +4,7 @@
 // 晾衣绳顶部浮窗控制器：按快捷键呼出/收起，展开期挂载临时键鼠监视，收起即销毁释放缓存
 
 import AppKit
+import ApplicationServices
 import Carbon.HIToolbox
 import Combine
 import SwiftUI
@@ -17,6 +18,8 @@ final class ClotheslinePanelController {
   private var isShown = false
   private var retractWork: DispatchWorkItem?
   private var autoHideWork: DispatchWorkItem?
+  private var pasteWork: DispatchWorkItem?
+  private var previousFrontmostApp: NSRunningApplication?
   private var pendingDeleteIDs: Set<UUID> = []
   private var clickOutsideMonitor: Any?
   private var keyDownMonitor: Any?
@@ -65,6 +68,16 @@ final class ClotheslinePanelController {
     retractWork = nil
     autoHideWork?.cancel()
     autoHideWork = nil
+    pasteWork?.cancel()
+    pasteWork = nil
+
+    // 面板展开前记录原前台应用，供双击卡片自动填充时准确归还焦点
+    if let front = NSWorkspace.shared.frontmostApplication,
+       front.bundleIdentifier != Bundle.main.bundleIdentifier {
+      previousFrontmostApp = front
+    } else {
+      previousFrontmostApp = nil
+    }
 
     let screen = screenUnderPointer()
     let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -119,6 +132,8 @@ final class ClotheslinePanelController {
     vm.isSearching = false
     vm.query = ""
     vm.selectedIDs.removeAll()
+    panel?.endEditing(for: nil)
+    panel?.makeFirstResponder(nil)
     panel?.allowsKeyFocus = false
     panel?.ignoresMouseEvents = true
 
@@ -137,11 +152,50 @@ final class ClotheslinePanelController {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.24, execute: work)
   }
 
+  /// 双击直接填充时立即让面板退场并释放 key 状态，确保原输入框在投递 ⌘V 前拿到焦点
+  private func hideImmediatelyForPaste() {
+    guard isShown else { return }
+    isShown = false
+    autoHideWork?.cancel()
+    autoHideWork = nil
+    retractWork?.cancel()
+    retractWork = nil
+    removeTemporaryMonitors()
+
+    vm.revealed = false
+    vm.isSearching = false
+    vm.query = ""
+    vm.selectedIDs.removeAll()
+    panel?.endEditing(for: nil)
+    panel?.makeFirstResponder(nil)
+    panel?.allowsKeyFocus = false
+    panel?.ignoresMouseEvents = true
+    if panel?.isKeyWindow == true {
+      panel?.resignKey()
+    }
+    panel?.orderOut(nil)
+
+    let cleanup = DispatchWorkItem { [weak self] in
+      guard let self, !self.isShown else { return }
+      self.panel?.contentView = nil
+      self.panel = nil
+      self.vm.loadedLimit = ClotheslineLayoutPolicy.defaultPageSize
+      self.vm.scrollOffset = 0
+      self.store.releaseImageCache()
+      self.retractWork = nil
+    }
+    retractWork = cleanup
+    DispatchQueue.main.async(execute: cleanup)
+  }
+
   func teardown(flushPendingDeletes: Bool = false) {
     retractWork?.cancel()
     retractWork = nil
     autoHideWork?.cancel()
     autoHideWork = nil
+    pasteWork?.cancel()
+    pasteWork = nil
+    previousFrontmostApp = nil
     if flushPendingDeletes && !pendingDeleteIDs.isEmpty {
       let pending = Array(pendingDeleteIDs)
       pendingDeleteIDs.removeAll()
@@ -166,6 +220,8 @@ final class ClotheslinePanelController {
       store: store,
       vm: vm,
       onCardClick: { [weak self] item in self?.handleCardClick(item) },
+      onCardDoubleClick: { [weak self] item in self?.handleCardDoubleClick(item) },
+      onCancelAutoHide: { [weak self] in self?.cancelAutoHide() },
       onCardOpen: { [weak self] item in self?.handleCardOpen(item) },
       onDelete: { [weak self] ids in self?.animateDelete(ids) },
       onTogglePin: { [weak self] id in
@@ -200,25 +256,78 @@ final class ClotheslinePanelController {
 
   // MARK: - Card Actions
 
-  private func handleCardClick(_ item: ClipboardItem) {
-    let targets: [UUID]
+  private func targetIDs(for item: ClipboardItem) -> [UUID] {
     if vm.selectedIDs.contains(item.id) && vm.selectedIDs.count > 1 {
-      targets = store.items.map(\.id).filter { vm.selectedIDs.contains($0) }
-    } else {
-      targets = [item.id]
+      return store.items.map(\.id).filter { vm.selectedIDs.contains($0) }
     }
+    return [item.id]
+  }
+
+  private func handleCardClick(_ item: ClipboardItem) {
+    let targets = targetIDs(for: item)
     guard store.writeToPasteboard(targets) else { return }
     vm.copiedID = item.id
     scheduleAutoHide()
   }
 
+  private func handleCardDoubleClick(_ item: ClipboardItem) {
+    cancelAutoHide()
+    let targets = targetIDs(for: item)
+    guard store.writeToPasteboard(targets) else { return }
+
+    let targetApp = previousFrontmostApp
+    let plan = ClipboardPastePolicy.executionPlan(
+      isAccessibilityTrusted: AXIsProcessTrusted(),
+      previousAppPID: targetApp?.processIdentifier,
+      previousAppBundleID: targetApp?.bundleIdentifier,
+      selfBundleID: Bundle.main.bundleIdentifier,
+      isSelfActive: NSApp.isActive,
+      currentFrontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+      isPreviousAppTerminated: targetApp?.isTerminated ?? true
+    )
+
+    guard plan.canSimulatePaste else {
+      vm.copiedID = item.id
+      scheduleAutoHide()
+      ToastHUD.show("已复制到剪贴板；开启辅助功能权限后可双击直接粘贴")
+      Logger.info("剪贴板双击自动粘贴降级为复制：缺少辅助功能权限", module: "Clipboard")
+      return
+    }
+
+    hideImmediatelyForPaste()
+
+    if plan.shouldActivatePreviousApp, let targetApp {
+      _ = targetApp.activate()
+    }
+
+    pasteWork?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, !self.isShown else { return }
+      self.pasteWork = nil
+      if !ClipboardPasteExecutor.postCommandV() {
+        ToastHUD.show("已复制到剪贴板，请按 ⌘V 粘贴")
+        Logger.warning("剪贴板双击自动粘贴 CGEvent 投递失败，已回退剪贴板", module: "Clipboard")
+      }
+    }
+    pasteWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + plan.pasteDelaySeconds, execute: work)
+  }
+
+  private func cancelAutoHide() {
+    autoHideWork?.cancel()
+    autoHideWork = nil
+  }
+
   private func scheduleAutoHide() {
     autoHideWork?.cancel()
+    let delay = ClipboardPastePolicy.singleClickAutoHideDelay(
+      systemDoubleClickInterval: NSEvent.doubleClickInterval
+    )
     let work = DispatchWorkItem { [weak self] in
       self?.hide()
     }
     autoHideWork = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.20, execute: work)
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
   }
 
   private func handleCardOpen(_ item: ClipboardItem) {

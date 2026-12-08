@@ -79,6 +79,14 @@ swiftc \
 "$CLIP_LAYOUT_TEST_BINARY"
 rm -f "$CLIP_LAYOUT_TEST_BINARY"
 
+CLIP_PASTE_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-clippaste-tests"
+swiftc \
+  "$SRC_DIR/Clipboard/ClipboardPastePolicy.swift" \
+  "$TEST_DIR/ClipboardPastePolicyTests.swift" \
+  -o "$CLIP_PASTE_TEST_BINARY"
+"$CLIP_PASTE_TEST_BINARY"
+rm -f "$CLIP_PASTE_TEST_BINARY"
+
 # Run the screenshot OCR policy gate（截图本地 OCR 语言锁定与排版门禁）.
 SCREENSHOT_OCR_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-screenshot-ocr-tests"
 swiftc \

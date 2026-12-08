@@ -39,6 +39,8 @@ struct ClotheslineView: View {
   @ObservedObject var vm: ClotheslineViewModel
 
   let onCardClick: (ClipboardItem) -> Void
+  let onCardDoubleClick: (ClipboardItem) -> Void
+  let onCancelAutoHide: () -> Void
   let onCardOpen: (ClipboardItem) -> Void
   let onDelete: ([UUID]) -> Void
   let onTogglePin: (UUID) -> Void
@@ -172,6 +174,8 @@ struct ClotheslineView: View {
             store: store,
             vm: vm,
             onClick: { onCardClick(item) },
+            onDoubleClick: { onCardDoubleClick(item) },
+            onCancelAutoHide: onCancelAutoHide,
             onCmdOpen: { onCardOpen(item) },
             onDelete: {
               if vm.selectedIDs.contains(item.id) && vm.selectedIDs.count > 1 {
@@ -485,6 +489,8 @@ struct ClipboardCardItemView: View {
   @ObservedObject var vm: ClotheslineViewModel
 
   let onClick: () -> Void
+  let onDoubleClick: () -> Void
+  let onCancelAutoHide: () -> Void
   let onCmdOpen: () -> Void
   let onDelete: () -> Void
   let onTogglePin: () -> Void
@@ -574,6 +580,13 @@ struct ClipboardCardItemView: View {
                 onClick()
               }
             },
+            onDoubleClick: {
+              if !vm.selectedIDs.contains(item.id) || vm.selectedIDs.count <= 1 {
+                vm.selectedIDs.removeAll()
+              }
+              onDoubleClick()
+            },
+            onCancelAutoHide: onCancelAutoHide,
             onShiftClick: {
               if !vm.selectedIDs.insert(item.id).inserted {
                 vm.selectedIDs.remove(item.id)
@@ -775,6 +788,8 @@ struct ClipboardCardInteractionOverlay: NSViewRepresentable {
   let dragImage: NSImage?
   let allowCornerAction: Bool
   let onClick: () -> Void
+  let onDoubleClick: () -> Void
+  let onCancelAutoHide: () -> Void
   let onShiftClick: () -> Void
   let onCmdOpen: () -> Void
   let onCornerButton: () -> Void
@@ -803,6 +818,8 @@ struct ClipboardCardInteractionOverlay: NSViewRepresentable {
     view.dragImage = dragImage
     view.allowCornerAction = allowCornerAction
     view.onClick = onClick
+    view.onDoubleClick = onDoubleClick
+    view.onCancelAutoHide = onCancelAutoHide
     view.onShiftClick = onShiftClick
     view.onCmdOpen = onCmdOpen
     view.onCornerButton = onCornerButton
@@ -823,6 +840,8 @@ final class CardGrabNSView: NSView, NSDraggingSource {
   var dragImage: NSImage?
   var allowCornerAction = false
   var onClick: (() -> Void)?
+  var onDoubleClick: (() -> Void)?
+  var onCancelAutoHide: (() -> Void)?
   var onShiftClick: (() -> Void)?
   var onCmdOpen: (() -> Void)?
   var onCornerButton: (() -> Void)?
@@ -851,6 +870,11 @@ final class CardGrabNSView: NSView, NSDraggingSource {
     let pt = convert(event.locationInWindow, from: nil)
     mouseDownPoint = pt
     pressedCornerButton = allowCornerAction && cornerRect.contains(pt)
+
+    let mods = event.modifierFlags.intersection([.command, .shift, .control, .option])
+    if event.clickCount >= 2 && !pressedCornerButton && mods.isEmpty {
+      onCancelAutoHide?()
+    }
   }
 
   override func mouseDragged(with event: NSEvent) {
@@ -903,28 +927,43 @@ final class CardGrabNSView: NSView, NSDraggingSource {
       pressedCornerButton = false
     }
     let pt = convert(event.locationInWindow, from: nil)
-    if pressedCornerButton {
-      if cornerRect.contains(pt) {
+    let isCornerRelease = pressedCornerButton && cornerRect.contains(pt)
+    let mods = event.modifierFlags.intersection([.command, .shift, .control, .option])
+    let action = ClipboardPastePolicy.clickAction(
+      clickCount: event.clickCount,
+      hasCommand: mods.contains(.command),
+      hasShift: mods.contains(.shift),
+      hasControlOrOption: mods.contains(.control) || mods.contains(.option),
+      isCornerButton: pressedCornerButton,
+      didDrag: didDrag
+    )
+    switch action {
+    case .cornerAction:
+      if isCornerRelease {
         onCornerButton?()
       }
+    case .none:
       return
-    }
-    guard mouseDownPoint != nil, !didDrag else { return }
-    if event.modifierFlags.contains(.command) {
+    case .openWithDefault:
+      guard mouseDownPoint != nil else { return }
       onCmdOpen?()
-      return
-    }
-    if event.modifierFlags.contains(.shift) {
+    case .toggleSelection:
+      guard mouseDownPoint != nil else { return }
       onShiftClick?()
-      return
+    case .doubleClickPaste:
+      guard mouseDownPoint != nil else { return }
+      onDoubleClick?()
+    case .singleClickCopy:
+      guard mouseDownPoint != nil else { return }
+      onClick?()
     }
-    onClick?()
   }
 
   override func menu(for event: NSEvent) -> NSMenu? {
     guard let item else { return nil }
     let menu = NSMenu()
-    menu.addItem(ClosureMenuItem(title: "复制") { [weak self] in self?.onClick?() })
+    menu.addItem(ClosureMenuItem(title: "粘贴到当前输入框 (双击)") { [weak self] in self?.onDoubleClick?() })
+    menu.addItem(ClosureMenuItem(title: "复制 (单击)") { [weak self] in self?.onClick?() })
     menu.addItem(ClosureMenuItem(title: "复制文件路径") { [weak self] in self?.onCopyPath?() })
     if item.kind == .link, let url = item.linkURL {
       menu.addItem(ClosureMenuItem(title: "在浏览器打开 (⌘点击)") { NSWorkspace.shared.open(url) })
