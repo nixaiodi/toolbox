@@ -47,6 +47,7 @@ final class SessionCoordinator {
                 // 文字/注释编辑中不拦截：删除键归输入框删字符。
                 guard let view = self.resolveEventTargetView(), view.phase == .annotating,
                       !view.isTextEditing else { return event }
+                if view.ocr.isActiveOrLoading { return nil }
                 view.deleteSelectedOrTop()
                 return nil                                  // 已消费
             case .keyDown where event.modifierFlags.contains(.command)
@@ -57,8 +58,32 @@ final class SessionCoordinator {
                 // 输入框自身的文本撤销；选区阶段无标注可撤，不拦截。
                 guard let view = self.resolveEventTargetView(), view.phase == .annotating,
                       !view.isTextEditing else { return event }
+                if view.ocr.isActiveOrLoading { return nil }
                 if event.modifierFlags.contains(.shift) { view.redo() } else { view.undo() }
                 return nil                                   // 已消费
+            case .keyDown where event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command
+                && (event.charactersIgnoringModifiers == "c"
+                    || event.charactersIgnoringModifiers == "C"):
+                if let view = self.resolveEventTargetView(), view.phase == .annotating, view.ocr.mode == .active {
+                    _ = view.copyOCRText(allIfNoSelection: true)
+                    return nil
+                }
+                return event
+            case .keyDown where event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command
+                && (event.charactersIgnoringModifiers == "a"
+                    || event.charactersIgnoringModifiers == "A"):
+                if let view = self.resolveEventTargetView(), view.phase == .annotating, view.ocr.mode == .active {
+                    view.selectAllOCRText()
+                    return nil
+                }
+                return event
+            case .keyDown where (event.keyCode == 36 || event.keyCode == 76)
+                && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty:
+                if let view = self.resolveEventTargetView(), view.phase == .annotating, view.ocr.mode == .active {
+                    _ = view.copyOCRText(allIfNoSelection: true)
+                    return nil
+                }
+                return event
             default:
                 return event
             }
@@ -246,6 +271,7 @@ final class SessionCoordinator {
             let screenFrame = window.screen?.frame ?? NSScreen.main?.frame ?? NSScreen.screens.first?.frame else { return }
             bar.snapTo(selectionGlobalRect: Self.globalRect(fromViewRect: rect, in: window),
                        screenFrame: screenFrame)
+            view.ocr.avoidToolbarGlobalRect = bar.frame
             (bar.contentView as? ToolbarView)?.repositionOptionsIfNeeded()
         }
         // 双击空白=复制到剪贴板（2026-08-24 用户裁定：高频去向是粘贴而非存档）
@@ -258,6 +284,14 @@ final class SessionCoordinator {
 
     private func showToolbar(for view: SelectionView, selectionRect viewRect: NSRect) {
         guard let window = view.window else { return }
+        // 若此前在另一块屏已确认选区创建了工具栏，先关闭清理避免多栏并存冲突
+        for old in auxPanels where old is ToolbarPanel {
+            (old.contentView as? ToolbarView)?.closeOptions()
+            old.parent?.removeChildWindow(old)
+            old.close()
+        }
+        auxPanels.removeAll { $0 is ToolbarPanel }
+
         toolbarOwner = view
         let barView = ToolbarView(frame: NSRect(origin: .zero, size: toolbarSize))
 
@@ -274,6 +308,7 @@ final class SessionCoordinator {
             setEraserRect: { [weak view] b in view?.panelSetEraser(rect: b) },
             undo: { [weak view] in view?.undo() },
             redo: { [weak view] in view?.redo() },
+            ocr: { [weak self, weak view] in self?.ocrActive(from: view) },
             // F4-14：工具栏按钮绑定它自己那块屏的视图——此前走全局 activeView，
             // 跨屏框选后点「复制」会去读另一块屏的空选区 → 导出失败、粘贴仍是上一张。
             pin: { [weak self, weak view] in self?.exportActive(.pin, from: view) },
@@ -311,6 +346,7 @@ final class SessionCoordinator {
         window.addChildWindow(panel, ordered: .above)
         panel.orderFrontRegardless()
         auxPanels.append(panel)
+        view.ocr.avoidToolbarGlobalRect = panel.frame
         refreshToolbarState()
     }
 
@@ -340,7 +376,8 @@ final class SessionCoordinator {
                         rectEllipse: view.rectAsEllipse,
                         mosaicRect: view.mosaicMode == .rect,
                         mosaicStyle: view.mosaicStyle,
-                        eraserRect: view.eraserMode == .rect)
+                        eraserRect: view.eraserMode == .rect,
+                        isOCRMode: view.ocr.isActiveOrLoading)
     }
 
     // MARK: - 导出（Enter=复制 · 💾=保存 · 📌=贴图）+ 历史入库
@@ -379,6 +416,54 @@ final class SessionCoordinator {
         return views[idx]
     }
 
+    nonisolated private static func compositeSelectionImage(from snap: SelectionView.ExportSnapshot) -> CGImage? {
+        var usedStyles = Set(snap.annotations.filter { $0.kind == .mosaic }.map(\.mosaicStyle))
+        if snap.annotations.contains(where: { $0.kind == .callout }) { usedStyles.insert(.blur) }
+        var mosaicMap: [MosaicStyle: CGImage] = [:]
+        for s in usedStyles {
+            if let img = AnnotationRenderer.styledMosaic(snap.base, style: s) {
+                mosaicMap[s] = img
+            }
+        }
+        return AnnotationRenderer.composite(
+            base: snap.base,
+            annotations: snap.annotations,
+            selectionPointWidth: snap.selectionPointWidth,
+            mosaicImage: mosaicMap[.pixel] ?? mosaicMap.values.first,
+            mosaicImages: mosaicMap
+        )
+    }
+
+    private func ocrActive(from source: SelectionView? = nil) {
+        HUD.dismiss()
+        guard let view = resolveExportView(preferred: source) else { return }
+        if view.ocr.isActiveOrLoading {
+            view.exitOCRMode()
+            return
+        }
+        guard let snap = view.exportSnapshot() else {
+            view.ocr.showToast("请先框选需要识别的区域", on: view)
+            return
+        }
+        // 保持截图覆盖层不退出：进入加载态并直接在当前选区原位渲染识别结果（含世代防串台校验）
+        let gen = view.enterOCRLoading()
+
+        Task.detached(priority: .userInitiated) {
+            let lines: [ScreenshotOCRLine]
+            if let targetImage = Self.compositeSelectionImage(from: snap) {
+                lines = ScreenshotOCRService.recognizeLines(in: targetImage)
+            } else {
+                lines = []
+            }
+            await MainActor.run { [weak self, weak view] in
+                guard let self, self.active, let view,
+                      view.ocr.mode == .loading,
+                      view.ocr.requestGeneration == gen else { return }
+                view.applyOCRLines(lines)
+            }
+        }
+    }
+
     private func exportActive(_ destination: Destination, from source: SelectionView? = nil) {
         Self.perfExportStart = CFAbsoluteTimeGetCurrent()
         // 2026-09-23 零提示：导出瞬间收掉 HUD，避免与「复制」同时被看到
@@ -406,22 +491,8 @@ final class SessionCoordinator {
         teardown()
 
         Task.detached(priority: .userInitiated) {
-            // 仅按需生成本次截图真正使用到的马赛克风格底图（引用气泡复用 .blur 磨砂底）
-            var usedStyles = Set(snap.annotations.filter { $0.kind == .mosaic }.map(\.mosaicStyle))
-            if snap.annotations.contains(where: { $0.kind == .callout }) { usedStyles.insert(.blur) }
-            var mosaicMap: [MosaicStyle: CGImage] = [:]
-            for s in usedStyles {
-                if let img = AnnotationRenderer.styledMosaic(snap.base, style: s) {
-                    mosaicMap[s] = img
-                }
-            }
             // 合成失败也绝不丢图：退回原始裁剪图，保证剪贴板一定拿到「这一张」
-            let final = AnnotationRenderer.composite(
-                base: snap.base,
-                annotations: snap.annotations,
-                selectionPointWidth: snap.selectionPointWidth,
-                mosaicImage: mosaicMap[.pixel] ?? mosaicMap.values.first,
-                mosaicImages: mosaicMap) ?? snap.base
+            let final = Self.compositeSelectionImage(from: snap) ?? snap.base
             let png = ScreenCaptor.pngData(final)
 
             await MainActor.run {
@@ -456,21 +527,7 @@ final class SessionCoordinator {
 
         let feedback = self.onFeedback
         Task.detached(priority: .userInitiated) {
-            var usedStyles = Set(snap.annotations.filter { $0.kind == .mosaic }.map(\.mosaicStyle))
-            if snap.annotations.contains(where: { $0.kind == .callout }) { usedStyles.insert(.blur) }
-            var mosaicMap: [MosaicStyle: CGImage] = [:]
-            for s in usedStyles {
-                if let img = AnnotationRenderer.styledMosaic(snap.base, style: s) {
-                    mosaicMap[s] = img
-                }
-            }
-            guard let final = AnnotationRenderer.composite(
-                base: snap.base,
-                annotations: snap.annotations,
-                selectionPointWidth: snap.selectionPointWidth,
-                mosaicImage: mosaicMap[.pixel] ?? mosaicMap.values.first,
-                mosaicImages: mosaicMap)
-            else {
+            guard let final = Self.compositeSelectionImage(from: snap) else {
                 await MainActor.run { feedback?("截图合成失败，请重试") }
                 return
             }
@@ -496,16 +553,20 @@ final class SessionCoordinator {
             try png.write(to: url)
             // 2026-09-18 用户裁定：保存成功后的路径/信息提示不保留
         } catch {
-            NSLog("❌ 下载保存失败: \(error)")
+            Logger.warning("下载保存失败: \(error.localizedDescription)", module: "Screenshot")
             onFeedback?("保存失败，请检查目录权限")
         }
     }
 
-    /// 下载默认文件名（与 saveToFile 同一命名惯例）
-    private static func defaultScreenshotName() -> String {
+    private static let filenameDateFormatter: DateFormatter = {
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyyMMdd-HHmmss"
-        return "工具箱截图-\(fmt.string(from: Date())).png"
+        return fmt
+    }()
+
+    /// 下载默认文件名（与 saveToFile 同一命名惯例）
+    private static func defaultScreenshotName() -> String {
+        "工具箱截图-\(filenameDateFormatter.string(from: Date())).png"
     }
 
     // F-4：截图历史归档已整删（copyHistory/pinHistory 为无 UI 调用的死代码，一并移除）
@@ -514,9 +575,7 @@ final class SessionCoordinator {
     static func saveToFile(_ png: Data) -> String? {
         let dir = SaveFolder.url
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyyMMdd-HHmmss"
-        let base = "工具箱截图-\(fmt.string(from: Date()))"
+        let base = "工具箱截图-\(filenameDateFormatter.string(from: Date()))"
         var name = "\(base).png"
         var index = 2
         while FileManager.default.fileExists(atPath: dir.appendingPathComponent(name).path) {
@@ -527,7 +586,7 @@ final class SessionCoordinator {
             try png.write(to: dir.appendingPathComponent(name))
             return name
         } catch {
-            NSLog("❌ 保存失败: \(error)")
+            Logger.warning("保存截图文件失败: \(error.localizedDescription)", module: "Screenshot")
             return nil
         }
     }
@@ -547,8 +606,11 @@ final class SessionCoordinator {
         for panel in auxPanels { (panel.contentView as? ToolbarView)?.closeOptions() }
         for panel in auxPanels { panel.close() }      // 先关子窗口（工具栏/编辑器）
         auxPanels.removeAll()
-        for panel in panels { panel.orderOut(nil)
-            panel.close() }
+        for panel in panels {
+            (panel.contentView as? SelectionView)?.ocr.reset()
+            panel.orderOut(nil)
+            panel.close()
+        }
         panels.removeAll()
         activeView = nil
         selectionView = nil      // F4-14：会话收尾清空导出目标/工具栏归属，防下次会话误认

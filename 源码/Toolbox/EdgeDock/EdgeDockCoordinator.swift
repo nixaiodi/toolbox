@@ -19,7 +19,7 @@ import CoreGraphics
 func CGSMainConnectionID() -> CInt
 
 @_silgen_name("CGSSetWindowAlpha")
-private func CGSSetWindowAlpha(_ cid: CInt, _ wid: CInt, _ alpha: Float) -> CGError
+func CGSSetWindowAlpha(_ cid: CInt, _ wid: CInt, _ alpha: Float) -> CGError
 
 
 // MARK: - Identified Window (during drag)
@@ -267,18 +267,16 @@ class EdgeDockCoordinator {
     )
   }
 
-  /// G2（点击零功耗）：didActivateApplication 只在**有吸附窗**时订阅——
+  /// G2（点击零功耗）：didActivateApplication 只在**有吸附窗**时通过共用中心订阅——
   /// 无吸附窗时 A→B 切应用零唤醒；有吸附窗时保留召回（Dock 图标/MC/⌘Tab 覆盖）。
-  private var appActivationObserver: Any?
+  private var isObservingAppActivation = false
   private func updateAppActivationObserver() {
     let shouldObserve = settingsService.enableEdgeDock && !settingsService.isPaused && sessions.values.contains { $0.isSnapped }
     if shouldObserve {
-      guard appActivationObserver == nil else { return }
-      let obs = NSWorkspace.shared.notificationCenter.addObserver(
-        forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-      ) { [weak self] note in
+      guard !isObservingAppActivation else { return }
+      isObservingAppActivation = true
+      WorkspaceLifecycleHub.shared.acquireAppActivation(owner: "edgeDock.snapped") { [weak self] app in
         guard let self,
-              let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               let bid = app.bundleIdentifier,
               bid != Bundle.main.bundleIdentifier else { return }
         // EDGE-MULTI-1：peekWindow 为了让呼出窗口到最前会 activate 目标应用，
@@ -324,11 +322,10 @@ class EdgeDockCoordinator {
         }
         self.recallDockedWindows(forPID: app.processIdentifier)
       }
-      appActivationObserver = obs
       Logger.info("App 激活观察者已挂载（有吸附窗，召回启用）", module: "EdgeDock")
-    } else if let obs = appActivationObserver {
-      NSWorkspace.shared.notificationCenter.removeObserver(obs)
-      appActivationObserver = nil
+    } else if isObservingAppActivation {
+      isObservingAppActivation = false
+      WorkspaceLifecycleHub.shared.releaseAppActivation(owner: "edgeDock.snapped")
       Logger.info("App 激活观察者已卸载（无吸附窗，切应用零唤醒）", module: "EdgeDock")
     }
   }
@@ -354,9 +351,9 @@ class EdgeDockCoordinator {
       NotificationCenter.default.removeObserver(observer)
       screenChangeObserver = nil
     }
-    if let observer = appActivationObserver {
-      NSWorkspace.shared.notificationCenter.removeObserver(observer)
-      appActivationObserver = nil
+    if isObservingAppActivation {
+      isObservingAppActivation = false
+      WorkspaceLifecycleHub.shared.releaseAppActivation(owner: "edgeDock.snapped")
     }
     dragReleaseTimer?.invalidate()
     dragReleaseTimer = nil
@@ -2775,9 +2772,11 @@ class EdgeDockCoordinator {
     return AXUIElementSetAttributeValue(ax, kAXPositionAttribute as CFString, value) == .success
   }
 
-  func setAXSize(_ ax: AXUIElement, size: CGSize) {
+  @discardableResult
+  func setAXSize(_ ax: AXUIElement, size: CGSize) -> Bool {
     var sz = size
-    if let value = AXValueCreate(.cgSize, &sz) { AXUIElementSetAttributeValue(ax, kAXSizeAttribute as CFString, value) }
+    guard let value = AXValueCreate(.cgSize, &sz) else { return false }
+    return AXUIElementSetAttributeValue(ax, kAXSizeAttribute as CFString, value) == .success
   }
 
   // MARK: - Coordinate Conversion

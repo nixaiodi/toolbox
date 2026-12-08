@@ -42,6 +42,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   private var screenshotModule: ScreenshotModule?
 
+  // MARK: - 剪贴板（晾衣绳版，按需创建、关闭即销毁零驻留）
+
+  private var clipboardCoordinator: ClipboardCoordinator?
+  private static weak var sharedClipboard: ClipboardCoordinator?
+
   // MARK: - UI
 
   private var menuBarController: MenuBarController?
@@ -51,6 +56,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   private var coreEngineInitialized = false
   private var hoverWindowCancellable: AnyCancellable?
   /// 应用激活监听：Dock 图标 / MC / ⌘Tab 激活吸附应用时自动呼出+锁定（v2 兜底路径）
+  private var cancellables = Set<AnyCancellable>()
   private var isSleeping = false
 
   // Signal handling for graceful shutdown (kill command)
@@ -79,6 +85,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     source.setEventHandler {
       AppDelegate.sharedEdgeDock?.uninstall()
       AppDelegate.sharedEdgeDock = nil
+      AppDelegate.sharedClipboard?.stop()
+      AppDelegate.sharedClipboard = nil
       // SIGTERM（构建脚本 pkill / 系统关机）不会走 applicationWillTerminate，
       // 这里必须同样把外接屏点亮，否则 DDC 软关状态会残留。
       ExternalDisplaySleepController.shared.restoreBeforeTermination()
@@ -130,7 +138,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       Logger.info("截图功能当前为关闭状态，跳过启动", module: "AppDelegate")
     }
 
-    // 5. 设置权限授权后的回调
+    // 4.7 剪贴板（晾衣绳版）：零敏感权限、低功耗按需启停；关闭或暂停即销毁实例零驻留
+    bindClipboardLifecycle(settings: settings)
+
+    // 5. 先刷新权限快照再登记需求租约，避免启动瞬间无谓起停轮询 Timer
+    accessibility.refreshPermissionsNow()
+    accessibility.hasRegisteredDemands = true
+    bindPermissionDemands(accessibility: accessibility, settings: settings)
     accessibility.onAllPermissionsGranted = { [weak self] in
       guard let self else { return }
       if self.coreEngineInitialized {
@@ -159,7 +173,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     if accessibility.allPermissionsGranted {
       initializeCoreEngine()
     } else {
-      // B-4：未齐全时从启动即轮询，补授后自动初始化（此前只在引擎 init 后才 start）
       accessibility.startPeriodicCheck()
     }
 
@@ -210,6 +223,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     ExternalDisplaySleepController.shared.restoreBeforeTermination()
     screenshotModule?.stop()
     screenshotModule = nil
+    clipboardCoordinator?.stop()
+    clipboardCoordinator = nil
+    AppDelegate.sharedClipboard = nil
     teardownCoreEngine()
     // 历史版本可能禁用过原生分屏；退出前再兜底还原一次（幂等）
     AppDelegate.restoreNativeWindowTilingIfDisabled()
@@ -239,6 +255,56 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   // MARK: - Core Engine Initialization
+
+  private func bindClipboardLifecycle(settings: SettingsService) {
+    func sync() {
+      let shouldRun = settings.enableClipboard && !settings.isPaused
+      if shouldRun {
+        if clipboardCoordinator == nil {
+          let coord = ClipboardCoordinator(settingsService: settings)
+          coord.start()
+          clipboardCoordinator = coord
+          AppDelegate.sharedClipboard = coord
+        }
+      } else if let existing = clipboardCoordinator {
+        existing.stop()
+        clipboardCoordinator = nil
+        AppDelegate.sharedClipboard = nil
+      }
+    }
+    sync()
+    Publishers.CombineLatest(settings.$enableClipboard, settings.$isPaused)
+      .dropFirst()
+      .receive(on: DispatchQueue.main)
+      .sink { _ in sync() }
+      .store(in: &cancellables)
+  }
+
+  private func bindPermissionDemands(accessibility: AccessibilityService, settings: SettingsService) {
+    func sync() {
+      let paused = settings.isPaused
+      // 只要功能开启且未暂停，就按模块需求持有权限轮询租约；全关闭则停表
+      accessibility.setPollingDemand(owner: "screenshot", required: !paused && settings.enableScreenshot)
+      accessibility.setPollingDemand(owner: "edgeDock", required: !paused && settings.enableEdgeDock)
+      accessibility.setPollingDemand(owner: "missionControl", required: !paused && (settings.enableCmdQ || settings.enableCmdW || settings.enableMCCloseEffect))
+    }
+    sync()
+    Publishers.CombineLatest4(
+      settings.$isPaused,
+      settings.$enableScreenshot,
+      settings.$enableEdgeDock,
+      settings.$enableCmdQ
+    )
+    .dropFirst()
+    .receive(on: DispatchQueue.main)
+    .sink { _ in sync() }
+    .store(in: &cancellables)
+    Publishers.CombineLatest(settings.$enableCmdW, settings.$enableMCCloseEffect)
+      .dropFirst()
+      .receive(on: DispatchQueue.main)
+      .sink { _ in sync() }
+      .store(in: &cancellables)
+  }
 
   /// 初始化核心引擎，仅执行一次
   private func initializeCoreEngine() {

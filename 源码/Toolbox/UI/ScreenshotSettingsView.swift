@@ -23,13 +23,11 @@ struct ScreenshotSettingsView: View {
   @State private var keyMonitor: Any?
 
   var body: some View {
-    ScrollView(showsIndicators: false) {
-      VStack(spacing: 12) {
-        enableCard
-        if settingsService.enableScreenshot {
-          hotkeyCard
-          dataCard
-        }
+    VStack(spacing: 10) {
+      enableCard
+      if settingsService.enableScreenshot {
+        hotkeyCard
+        dataCard
       }
     }
     .onAppear { refresh() }
@@ -45,13 +43,36 @@ struct ScreenshotSettingsView: View {
 
   private var enableCard: some View {
     glassCard("截图") {
-      settingRow(
-        icon: "camera.viewfinder",
-        label: "启用截图",
-        subtitle: "区域 / 贴图"
-      ) {
+      HStack {
+        HStack(spacing: 10) {
+          rowIcon("camera.viewfinder")
+          VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+              Text("启用截图")
+                .font(.system(size: 13))
+                .foregroundColor(.white)
+              HelpTooltipButton(
+                title: "截图与贴图说明",
+                tips: [
+                  "关闭后立即注销全部截图热键，零后台唤醒",
+                  "支持区域框选、气泡/马赛克/文字标注与桌面悬浮贴图",
+                  "点击区域截图中的复制，若开启剪贴板也会同步上绳",
+                ]
+              )
+            }
+            Text("区域 / 贴图")
+              .font(.system(size: 10))
+              .foregroundColor(.white.opacity(0.6))
+          }
+        }
+
+        Spacer()
+
         GlassToggle(isOn: $settingsService.enableScreenshot)
+          .accessibilityLabel("启用截图")
       }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 12)
     }
   }
 
@@ -199,6 +220,7 @@ struct ScreenshotSettingsView: View {
 
   private func startRecording(_ action: HotkeyAction) {
     recordingAction = action
+    HotkeyRecordingHelper.isRecording = true
     recordHint = nil
     keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
       guard recordingAction != nil else { return event }
@@ -209,25 +231,25 @@ struct ScreenshotSettingsView: View {
         return nil
       }
 
-      let modifiers = carbonModifiers(from: event.modifierFlags)
-      let hasRequiredModifier = modifiers & (Int(controlKey) | Int(optionKey) | Int(cmdKey)) != 0
+      let modifiers = HotkeyRecordingHelper.carbonModifiers(from: event.modifierFlags)
+      let hasRequiredModifier = (modifiers & (HotkeyCombo.control | HotkeyCombo.option | HotkeyCombo.command)) != 0
       if !hasRequiredModifier {
         // 单键白名单（2026-09-03）：无修饰键仅放行 F1–F12——功能键区不会劫持打字；
         // 字母/数字等单键注册为全局热键会令系统任何输入场景触发截图，仍要求加修饰键。
-        let candidate = HotkeyCombo(keyCode: UInt32(event.keyCode), modifiers: UInt32(modifiers))
+        let candidate = HotkeyCombo(keyCode: UInt32(event.keyCode), modifiers: modifiers)
         guard candidate.isAllowedSingleKey else {
           recordHint = "需含 ⌘ / ⌥ / ⌃ 修饰键；单键仅支持 F1–F12"
           return nil
         }
       }
 
-      let combo = HotkeyCombo(keyCode: UInt32(event.keyCode), modifiers: UInt32(modifiers))
+      let combo = HotkeyCombo(keyCode: UInt32(event.keyCode), modifiers: modifiers)
       let target = recordingAction ?? .region
       if ScreenshotModule.active?.applyCombo(target, combo: combo) == true {
         refresh()
         stopRecording()
       } else {
-        recordHint = "该组合已被系统或其他应用占用，请换一个"
+        recordHint = "该组合已被占用（系统/其他模块或软件）"
       }
       return nil
     }
@@ -235,21 +257,12 @@ struct ScreenshotSettingsView: View {
 
   private func stopRecording() {
     recordingAction = nil
+    HotkeyRecordingHelper.isRecording = false
     recordHint = nil
     if let monitor = keyMonitor {
       NSEvent.removeMonitor(monitor)
       keyMonitor = nil
     }
-  }
-
-  /// NSEvent 修饰键掩码 → Carbon 掩码
-  private func carbonModifiers(from flags: NSEvent.ModifierFlags) -> Int {
-    var carbon = 0
-    if flags.contains(.control) { carbon |= Int(controlKey) }
-    if flags.contains(.option)  { carbon |= Int(optionKey) }
-    if flags.contains(.shift)   { carbon |= Int(shiftKey) }
-    if flags.contains(.command) { carbon |= Int(cmdKey) }
-    return carbon
   }
 
   private func refresh() {
@@ -260,28 +273,22 @@ struct ScreenshotSettingsView: View {
   // MARK: - 卡片容器（与其他 tab 同款样式语言）
 
   private func glassCard<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-    VStack(spacing: 0) {
-      HStack {
-        Text(title)
-          .font(.system(size: 10, weight: .semibold))
-          .foregroundColor(.white)
-          .textCase(.uppercase)
-        Spacer()
-      }
-      .padding(.horizontal, 16)
-      .padding(.top, 12)
-      .padding(.bottom, 6)
+    GlassCard {
+      VStack(spacing: 0) {
+        HStack {
+          Text(title)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundColor(.white)
+            .textCase(.uppercase)
+          Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 6)
 
-      content()
+        content()
+      }
     }
-    .background(
-      RoundedRectangle(cornerRadius: 14)
-        .fill(Color.black.opacity(0.4))
-        .overlay(
-          RoundedRectangle(cornerRadius: 14)
-            .stroke(Color.white.opacity(0.1), lineWidth: 0.5)
-        )
-    )
   }
 
   private func rowIcon(_ name: String) -> some View {
@@ -290,30 +297,5 @@ struct ScreenshotSettingsView: View {
       .foregroundColor(.white.opacity(0.5))
       .frame(width: 28, height: 28)
       .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.08)))
-  }
-
-  private func settingRow<Trailing: View>(
-    icon: String,
-    label: String,
-    subtitle: String,
-    @ViewBuilder trailing: () -> Trailing
-  ) -> some View {
-    HStack {
-      HStack(spacing: 10) {
-        rowIcon(icon)
-        VStack(alignment: .leading, spacing: 2) {
-          Text(label)
-            .font(.system(size: 13))
-            .foregroundColor(.white)
-          Text(subtitle)
-            .font(.system(size: 10))
-            .foregroundColor(.white.opacity(0.6))
-        }
-      }
-      Spacer()
-      trailing()
-    }
-    .padding(.horizontal, 16)
-    .padding(.vertical, 12)
   }
 }

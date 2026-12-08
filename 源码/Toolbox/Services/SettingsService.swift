@@ -102,6 +102,51 @@ class SettingsService: ObservableObject {
     }
   }
 
+  // MARK: - 剪贴板（晾衣绳版）
+
+  /// 剪贴板总开关（默认 true；关闭即完全销毁监听、热键与面板，零驻留）
+  @Published var enableClipboard: Bool {
+    didSet {
+      UserDefaults.standard.set(enableClipboard, forKey: AppSettings.enableClipboard)
+    }
+  }
+
+  /// 是否收录文本（默认 true）
+  @Published var enableClipboardText: Bool {
+    didSet {
+      UserDefaults.standard.set(enableClipboardText, forKey: AppSettings.enableClipboardText)
+    }
+  }
+
+  /// 是否收录网页链接（默认 true）
+  @Published var enableClipboardLinks: Bool {
+    didSet {
+      UserDefaults.standard.set(enableClipboardLinks, forKey: AppSettings.enableClipboardLinks)
+    }
+  }
+
+  /// 是否收录图片（默认 true）
+  @Published var enableClipboardImages: Bool {
+    didSet {
+      UserDefaults.standard.set(enableClipboardImages, forKey: AppSettings.enableClipboardImages)
+    }
+  }
+
+  /// 保留上限（50 / 100 / 200，默认 200）
+  @Published var clipboardMaxItems: Int {
+    didSet {
+      UserDefaults.standard.set(clipboardMaxItems, forKey: AppSettings.clipboardMaxItems)
+    }
+  }
+
+  /// 呼出热键（原子组合，避免键码与修饰键分步写入引发半更新瞬态）
+  @Published var clipboardHotkey: HotkeyCombo {
+    didSet {
+      UserDefaults.standard.set(Int(clipboardHotkey.keyCode), forKey: AppSettings.clipboardHotkeyKeyCode)
+      UserDefaults.standard.set(Int(clipboardHotkey.modifiers), forKey: AppSettings.clipboardHotkeyModifiers)
+    }
+  }
+
   // MARK: - 调度中心关窗特效（实验）
 
   /// 是否在调度中心关闭/退出窗口时播放 Metal 特效（默认 true）
@@ -140,6 +185,15 @@ class SettingsService: ObservableObject {
     self.enableScrollWheelFlip = UserDefaults.standard.object(forKey: AppSettings.enableScrollWheelFlip) as? Bool ?? true
     self.toolboxStorageRoot = UserDefaults.standard.string(forKey: AppSettings.toolboxStorageRoot) ?? ""
     self.enableScreenshot = UserDefaults.standard.object(forKey: AppSettings.enableScreenshot) as? Bool ?? true
+    self.enableClipboard = UserDefaults.standard.object(forKey: AppSettings.enableClipboard) as? Bool ?? true
+    self.enableClipboardText = UserDefaults.standard.object(forKey: AppSettings.enableClipboardText) as? Bool ?? true
+    self.enableClipboardLinks = UserDefaults.standard.object(forKey: AppSettings.enableClipboardLinks) as? Bool ?? true
+    self.enableClipboardImages = UserDefaults.standard.object(forKey: AppSettings.enableClipboardImages) as? Bool ?? true
+    let savedMax = UserDefaults.standard.object(forKey: AppSettings.clipboardMaxItems) as? Int
+    self.clipboardMaxItems = [50, 100, 200].contains(savedMax ?? 0) ? (savedMax ?? 200) : 200
+    let savedHotKey = UserDefaults.standard.object(forKey: AppSettings.clipboardHotkeyKeyCode) as? Int ?? 9
+    let savedMods = UserDefaults.standard.object(forKey: AppSettings.clipboardHotkeyModifiers) as? Int ?? Int(HotkeyCombo.option)
+    self.clipboardHotkey = HotkeyCombo(keyCode: UInt32(savedHotKey), modifiers: UInt32(savedMods))
     self.enableMCCloseEffect = UserDefaults.standard.object(forKey: AppSettings.enableMCCloseEffect) as? Bool ?? true
     self.mcCloseEffectID = UserDefaults.standard.string(forKey: AppSettings.mcCloseEffectID) ?? MCExitEffectPolicy.randomEffectID
     let savedSpeed = UserDefaults.standard.object(forKey: AppSettings.mcCloseEffectSpeed) as? Double
