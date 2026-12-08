@@ -49,6 +49,14 @@ private enum EdgeDockOrbIconCache {
   }
 }
 
+// MARK: - Dock Anchor
+
+struct EdgeDockOrbAnchor {
+  let screen: NSScreen
+  let edge: String
+  let y: CGFloat
+}
+
 // MARK: - EdgeDockOrbController
 
 /// 管理桌面悬浮球窗口、气泡菜单弹窗及用户交互回调（全部在主线程调用）。
@@ -74,6 +82,7 @@ final class EdgeDockOrbController {
   private var currentScreen: NSScreen?
   private var baseOrigin: CGPoint?
   private var snappedEdge: EdgeDockOrbSnapEdge = .none
+  private var hasUserPositionedOrb = false
 
   /// 气泡展开期间的临时外部点击 / Esc 监听（关闭气泡立即拆除）
   private var globalOutsideMonitor: Any?
@@ -83,7 +92,14 @@ final class EdgeDockOrbController {
   // MARK: - Public
 
   /// 按当前全部已吸附会话刷新悬浮球展示状态；无会话时自动隐藏并关闭气泡。
-  func update(entries: [DockedWindowEntry], preferredScreen: NSScreen?, preferredEdge: String) {
+  /// 当传入 `dockAnchor`（用户刚完成一次窗口吸附）时：
+  /// - 若原本处于隐藏态（0→1）、或跨到了不同屏幕、或同屏未手动固定位置，悬浮球直接跟随到本次吸附的屏幕/边缘/高度。
+  func update(
+    entries: [DockedWindowEntry],
+    preferredScreen: NSScreen?,
+    preferredEdge: String,
+    dockAnchor: EdgeDockOrbAnchor? = nil
+  ) {
     assert(Thread.isMainThread, "EdgeDockOrbController must run on main thread")
     self.entries = entries
 
@@ -92,13 +108,37 @@ final class EdgeDockOrbController {
       return
     }
 
-    // 若悬浮球已有落位且当前屏幕仍在线，保持在当前屏幕（不因其它屏新吸附窗口而突然跨屏瞬移）。
     let screen: NSScreen?
-    if baseOrigin != nil, let existing = currentScreen, NSScreen.screens.contains(existing) {
+    if let anchor = dockAnchor {
+      let sameScreen = currentScreen.map { displayID(for: $0) == displayID(for: anchor.screen) } ?? false
+      let shouldFollowAnchor = !isVisible || baseOrigin == nil || !sameScreen || !hasUserPositionedOrb
+      if shouldFollowAnchor {
+        if !sameScreen && isBubbleOpen {
+          closeBubble()
+        }
+        currentScreen = anchor.screen
+        let allowance = edgeAllowance(on: anchor.screen)
+        let snapped = EdgeDockOrbPolicy.orbOriginForDockAnchor(
+          edge: anchor.edge,
+          anchorY: anchor.y,
+          visibleFrame: anchor.screen.visibleFrame,
+          allowLeftSnap: allowance.allowLeft,
+          allowRightSnap: allowance.allowRight
+        )
+        baseOrigin = snapped.origin
+        snappedEdge = snapped.snappedEdge
+        hasUserPositionedOrb = false
+        savePersistedPosition(origin: snapped.origin, snappedEdge: snapped.snappedEdge, on: anchor.screen)
+        screen = anchor.screen
+      } else {
+        screen = currentScreen
+      }
+    } else if baseOrigin != nil, let existing = currentScreen, NSScreen.screens.contains(existing) {
       screen = existing
     } else {
       screen = resolveScreen(preferred: preferredScreen)
     }
+
     guard let screen else {
       hideAll()
       return
@@ -207,6 +247,8 @@ final class EdgeDockOrbController {
     closeBubble()
     isVisible = false
     isOrbHovered = false
+    baseOrigin = nil
+    hasUserPositionedOrb = false
     orbWindow?.cancelPendingDrag()
     orbWindow?.orderOut(nil)
   }
@@ -409,6 +451,7 @@ final class EdgeDockOrbController {
     )
     baseOrigin = clamped.origin
     snappedEdge = clamped.snappedEdge
+    hasUserPositionedOrb = true
     savePersistedPosition(origin: clamped.origin, snappedEdge: clamped.snappedEdge, on: screen)
     applyOrbFrame(on: screen, animated: true)
   }

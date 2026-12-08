@@ -1835,8 +1835,10 @@ class EdgeDockCoordinator {
     savePersistence()
     rebuildEventMonitor()
 
-    // v2：吸附成功后直接刷新线条条（每窗独立彩线，无磨砂条）
-    updateOverlayForEdge(edge)
+    // v2：吸附成功后直接刷新线条条或悬浮球（传入本次吸附的屏幕与纵坐标，跟随吸附位置出现）
+    let mouseLoc = NSEvent.mouseLocation
+    let anchorY = screen.frame.contains(mouseLoc) ? mouseLoc.y : savedFrame.midY
+    updateOverlayForEdge(edge, dockAnchorY: anchorY, anchorScreen: screen)
 
     Logger.info("Window docked: \(identified.appName) (\(identified.windowID)) to \(edge)", module: "EdgeDock")
     return true
@@ -2268,7 +2270,12 @@ class EdgeDockCoordinator {
   ///
   /// v2：线条条是唯一静止态。吸附/解锁/恢复等场景都直接刷新 lineStrip，
   /// 不再播放「彩线→磨砂条」变形，也不再 2s 收拢。
-  func updateOverlayForEdge(_ edge: String, animated: Bool = true) {
+  func updateOverlayForEdge(
+    _ edge: String,
+    animated: Bool = true,
+    dockAnchorY: CGFloat? = nil,
+    anchorScreen: NSScreen? = nil
+  ) {
     assertOnMainThread()
 
     if isOrbDisplayMode {
@@ -2286,10 +2293,14 @@ class EdgeDockCoordinator {
                           edge: s.edge, screenID: s.screenID,
                           colorIndex: s.colorIndex, isLocked: s.isLocked)
       }
+      let anchor: EdgeDockOrbAnchor? = (dockAnchorY != nil && anchorScreen != nil)
+        ? EdgeDockOrbAnchor(screen: anchorScreen!, edge: edge, y: dockAnchorY!)
+        : nil
       orbController.update(
         entries: entries,
         preferredScreen: preferredScreen,
-        preferredEdge: newest?.edge ?? edge
+        preferredEdge: newest?.edge ?? edge,
+        dockAnchor: anchor
       )
       if animated && !entries.isEmpty {
         orbController.pulse()

@@ -152,6 +152,25 @@ enum EdgeDockOrbPolicy {
     return (CGPoint(x: max(visibleFrame.minX, visibleFrame.maxX - orbWindowSize), y: y), .right)
   }
 
+  /// 根据窗口吸附时的边缘与松手纵坐标计算悬浮球落位（钳制在 visibleFrame 内）
+  static func orbOriginForDockAnchor(
+    edge: String,
+    anchorY: CGFloat,
+    visibleFrame: CGRect,
+    allowLeftSnap: Bool = true,
+    allowRightSnap: Bool = true
+  ) -> (origin: CGPoint, snappedEdge: EdgeDockOrbSnapEdge) {
+    let x = (edge == "left") ? visibleFrame.minX : max(visibleFrame.minX, visibleFrame.maxX - orbWindowSize)
+    let rawOrigin = CGPoint(x: x, y: anchorY - orbWindowSize / 2)
+    return clampedOrbOrigin(
+      rawOrigin,
+      in: visibleFrame,
+      snapToEdge: true,
+      allowLeftSnap: allowLeftSnap,
+      allowRightSnap: allowRightSnap
+    )
+  }
+
   /// 坐标归一化（用于跨屏或重启后按比例还原）
   static func normalizedPosition(origin: CGPoint, in visibleFrame: CGRect) -> (rx: CGFloat, ry: CGFloat) {
     let spanW = max(1, visibleFrame.width - orbWindowSize)

@@ -133,6 +133,28 @@ struct EdgeDockOrbPolicyTests {
     )
     precondition(abs(afterDelete.maxY - firstOpen.maxY) < 0.01, "连续删行时气泡顶部坐标应保持锚定")
 
+    // 10. 吸附锚点落位（外接屏右边缘 + 靠近底边时自动钳制进 visibleFrame）
+    let extVisible = CGRect(x: 1920, y: 24, width: 1440, height: 850)
+    let anchorRight = EdgeDockOrbPolicy.orbOriginForDockAnchor(
+      edge: "right",
+      anchorY: 620,
+      visibleFrame: extVisible,
+      allowLeftSnap: false,
+      allowRightSnap: true
+    )
+    precondition(anchorRight.snappedEdge == .right)
+    precondition(anchorRight.origin.x == extVisible.maxX - EdgeDockOrbPolicy.orbWindowSize)
+    precondition(abs(anchorRight.origin.y - (620 - EdgeDockOrbPolicy.orbWindowSize / 2)) < 0.01)
+
+    let anchorClampedBottom = EdgeDockOrbPolicy.orbOriginForDockAnchor(
+      edge: "right",
+      anchorY: -100,
+      visibleFrame: extVisible,
+      allowLeftSnap: false,
+      allowRightSnap: true
+    )
+    precondition(anchorClampedBottom.origin.y == extVisible.minY)
+
     print("EDGE_DOCK_ORB_POLICY_OK")
   }
 }
