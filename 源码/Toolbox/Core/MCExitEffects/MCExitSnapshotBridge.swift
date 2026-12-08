@@ -9,10 +9,6 @@ import AppKit
 import Metal
 import ScreenCaptureKit
 
-private final class SnapshotBox: @unchecked Sendable {
-  var texture: MTLTexture?
-}
-
 final class MCExitSnapshotBridge {
 
   /// 针对给定 `windowID` 抓取单窗纹理；超时（默认 0.12s）或无权限时快速返回 nil。
@@ -46,9 +42,8 @@ final class MCExitSnapshotBridge {
     }
 
     Task.detached(priority: .userInitiated) {
-      let box = SnapshotBox()
-      box.texture = await Self.performSingleCapture(windowID: windowID)
-      finish(box.texture)
+      let texture = await Self.performSingleCapture(windowID: windowID)
+      finish(texture)
     }
   }
 

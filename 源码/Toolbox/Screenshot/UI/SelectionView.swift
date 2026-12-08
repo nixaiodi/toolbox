@@ -22,6 +22,7 @@ final class SelectionView: NSView {
     private(set) var phase: Phase = .selecting
     var confirmedRect: NSRect?                         // 视图坐标（y 向下）；几何扩展写入选区
     let engine = UndoEngine()
+    let ocr = SelectionOCRController()
 
     /// 当前激活的标注工具。nil = 无工具态（默认）：拖空白移动选区、点元素选中编辑。
     /// （2026-08-24 用户裁定：默认不选任何工具；再次点击同一工具即取消）
@@ -180,7 +181,7 @@ final class SelectionView: NSView {
                 size: NSSize(width: CGFloat(frozenFrame.image.width) / scale,
                              height: CGFloat(frozenFrame.image.height) / scale))
     }()
-    private var cachedCropPixel: CGRect?
+    var cachedCropPixel: CGRect?
     private var cachedCropImage: CGImage?
     /// 标注阶段整图缓存（键=标注身份签名，值=合成结果）
     private var cachedComposed: (sig: String, image: CGImage?)?
@@ -233,6 +234,7 @@ final class SelectionView: NSView {
             pressPoint = p
             anchorPoint = p; dragPoint = p
         case .annotating:
+            if ocrHandleMouseDown(with: event, at: p) { return }
             // F4-9 注释编辑期点击分流：框内点击由编辑器自身 mouseDown 处理（空文本=翻转），
             // 这里兜住锚点色点点击（空文本=翻转）与其余点击（先提交，与文字工具同语义）。
             // ⚠ 必须先于下方「焦点回收」执行：回收会把 firstResponder 从编辑器夺走，
@@ -315,8 +317,9 @@ final class SelectionView: NSView {
 
     /// 选区阶段：光标移动 → 更新窗口悬停高亮（事件驱动，仅会话期）
     override public func mouseMoved(with event: NSEvent) {
-        guard phase == .selecting, !windows.isEmpty else { return }
         let p = convert(event.locationInWindow, from: nil)
+        if ocrHandleMouseMoved(at: p) { return }
+        guard phase == .selecting, !windows.isEmpty else { return }
         guard let winFrame = window?.frame else { return }
         let global = CGPoint(x: winFrame.origin.x + p.x, y: winFrame.origin.y + p.y)
         let hit = WindowScanner.window(at: global, in: windows)
@@ -333,6 +336,7 @@ final class SelectionView: NSView {
             guard anchorPoint != nil else { return }
             dragPoint = p
         case .annotating:
+            if ocrHandleMouseDragged(at: p) { return }
             // 选区几何手势（调整大小 / 整体移动）：每帧绝对重映射，无累积漂移
             if selectionDragged(to: p) { needsDisplay = true; return }
             if activeTextEditor != nil { return }
@@ -396,6 +400,7 @@ final class SelectionView: NSView {
             onSelectionConfirmed?(sel)
             needsDisplay = true
         case .annotating:
+            if ocrHandleMouseUp() { return }
             let p = convert(event.locationInWindow, from: nil)
             // 选区几何手势收笔（无位移时静默清理，不污染撤销栈）
             if selectionMouseUp() { needsDisplay = true; return }
@@ -455,6 +460,7 @@ final class SelectionView: NSView {
             }
 
         case .annotating:
+            if ocrHandleKeyDown(with: event) { return }
             // ⌘Z/⇧⌘Z 必须抢先判定：Z 键 keyCode=6，若先进入下方备用位静默分支，
             // 撤销快捷键会被整体吞掉（2026-08-25 用户报告 ⌘Z 无法撤销的根因）。
             // ⚠ 按住 ⇧ 时 charactersIgnoringModifiers 为大写 "Z"，须同时接纳，
@@ -517,6 +523,11 @@ final class SelectionView: NSView {
 
     /// 全局鼠标移动 → 更新本视图的窗口悬停高亮
     func externalHoverUpdate(globalPoint: CGPoint) {
+        if ocr.mode == .active, let winFrame = window?.frame {
+            let p = NSPoint(x: globalPoint.x - winFrame.origin.x, y: globalPoint.y - winFrame.origin.y)
+            _ = ocrHandleMouseMoved(at: p)
+            return
+        }
         guard phase == .selecting, !windows.isEmpty else { return }
         let hit = WindowScanner.window(at: globalPoint, in: windows)
         if hit?.rect != hoveredWindow?.rect {
@@ -539,7 +550,15 @@ final class SelectionView: NSView {
         case .selecting:
             onCancel?()
         case .annotating:
-            if activeCalloutEditor != nil { finishCalloutEditor(committing: false) }
+            if ocr.isActiveOrLoading {
+                if ocr.selectionRange != nil {
+                    ocr.selectionRange = nil
+                    needsDisplay = true
+                } else {
+                    exitOCRMode()
+                }
+            }
+            else if activeCalloutEditor != nil { finishCalloutEditor(committing: false) }
             else if activeTextEditor != nil { finishTextEditor(committing: false) }
             else { onCancel?() }
         }
@@ -638,6 +657,8 @@ final class SelectionView: NSView {
         // 时不再返回 nil——旧行为=静默不写剪贴板，用户粘贴到的还是上一张。
         // 兜底退回本屏整帧；标注坐标是相对选区的，换成整帧后位置不再成立，故一并放弃，
         // 并在日志里写明（宁可多截一圈，也绝不把「这一张」丢掉）。
+        // 兜底退回本屏整帧；同步清空旧局部像素缓存避免 OCR/预览误用过时裁剪框
+        cachedCropPixel = nil
         Logger.warning("截图导出：选区裁剪越界（sel=\(Int(sel.width))x\(Int(sel.height))@\(Int(sel.minX)),\(Int(sel.minY))，冻结帧=\(frozenFrame.image.width)x\(frozenFrame.image.height)px）→ 退回本屏整帧，本次标注不参与合成", module: "Screenshot")
         return ExportSnapshot(
             base: frozenFrame.image,
@@ -686,7 +707,16 @@ final class SelectionView: NSView {
             drawCalloutTailPreview(in: sel)   // 方案④：统一绘制液态玻璃框体+尾巴+红点（编辑层透明无接缝）
             if let idx = selectedIndex { drawSelectionUI(forItemAt: idx) }
             if tool == .eraser { drawEraserFeedback() }
+            drawOCROverlay(in: sel)
         }
+    }
+
+    override public func menu(for event: NSEvent) -> NSMenu? {
+        let p = convert(event.locationInWindow, from: nil)
+        if let menu = ocrContextMenu(at: p) {
+            return menu
+        }
+        return super.menu(for: event)
     }
 
     /// 选区拖拽阶段局部放大镜（纯事件驱动绘制，最近邻 4x 放大辅助 1px 对齐）
@@ -828,7 +858,7 @@ final class SelectionView: NSView {
 
     /// 裁剪图的像素精确目标矩形：由取整后的像素矩形反解回点空间，
     /// 保证「N 像素 → N×scale 像素」严格 1:1，无每帧重采样（框选画面模糊/游动根因）。
-    private func pixelExactRect(for pixel: CGRect) -> NSRect {
+    func pixelExactRect(for pixel: CGRect) -> NSRect {
         let sx = CGFloat(frozenFrame.image.width) / max(bounds.width, 1)
         let sy = CGFloat(frozenFrame.image.height) / max(bounds.height, 1)
         return NSRect(x: CGFloat(pixel.minX) / sx,
@@ -961,7 +991,7 @@ final class SelectionView: NSView {
 
     /// 按住绘制时滚动滚轮（触控板双指）实时调粗细/字号——事件驱动，无定时器
     override public func scrollWheel(with event: NSEvent) {
-        guard phase == .annotating else { super.scrollWheel(with: event); return }
+        guard phase == .annotating, !ocr.isActiveOrLoading else { super.scrollWheel(with: event); return }
         // 选中已有标注 → 滚轮直接调整它（用户主路径）
         if let idx = selectedIndex, engine.items.indices.contains(idx) {
             // 框选马赛克的 width 无视觉意义：滚轮跳过（防无感改动全局粗细）
@@ -1094,7 +1124,9 @@ final class SelectionView: NSView {
 
     /// 光标悬停反馈：调整热区 / 无工具态可移动暗示
     override public func cursorUpdate(with event: NSEvent) {
-        if updateSelectionCursor(at: convert(event.locationInWindow, from: nil)) { return }
+        let p = convert(event.locationInWindow, from: nil)
+        if ocrHandleMouseMoved(at: p) { return }
+        if updateSelectionCursor(at: p) { return }
         super.cursorUpdate(with: event)
     }
 

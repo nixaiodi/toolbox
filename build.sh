@@ -45,6 +45,57 @@ if [[ "${TOOLBOX_DEBUG:-}" == "1" ]]; then
   echo "Debug mode: -D DEBUG enabled (debug logging active)"
 fi
 
+# Run the shared service lease registry check（共用服务引用计数底座）.
+LEASE_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-servicelease-tests"
+swiftc \
+  "$SRC_DIR/Core/SharedServiceLeaseRegistry.swift" \
+  "$TEST_DIR/SharedServiceLeaseTests.swift" \
+  -o "$LEASE_TEST_BINARY"
+"$LEASE_TEST_BINARY"
+rm -f "$LEASE_TEST_BINARY"
+
+# Run the clipboard filter, polling, and clothesline layout gates（晾衣绳剪贴板核心纯逻辑门禁）.
+CLIP_FILTER_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-clipfilter-tests"
+swiftc \
+  "$SRC_DIR/Clipboard/ClipboardFilterPolicy.swift" \
+  "$TEST_DIR/ClipboardFilterPolicyTests.swift" \
+  -o "$CLIP_FILTER_TEST_BINARY"
+"$CLIP_FILTER_TEST_BINARY"
+rm -f "$CLIP_FILTER_TEST_BINARY"
+
+CLIP_POLLING_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-clippolling-tests"
+swiftc \
+  "$SRC_DIR/Clipboard/ClipboardPollingPolicy.swift" \
+  "$TEST_DIR/ClipboardPollingPolicyTests.swift" \
+  -o "$CLIP_POLLING_TEST_BINARY"
+"$CLIP_POLLING_TEST_BINARY"
+rm -f "$CLIP_POLLING_TEST_BINARY"
+
+CLIP_LAYOUT_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-cliplayout-tests"
+swiftc \
+  "$SRC_DIR/Clipboard/ClotheslineLayoutPolicy.swift" \
+  "$TEST_DIR/ClotheslineLayoutPolicyTests.swift" \
+  -o "$CLIP_LAYOUT_TEST_BINARY"
+"$CLIP_LAYOUT_TEST_BINARY"
+rm -f "$CLIP_LAYOUT_TEST_BINARY"
+
+CLIP_PASTE_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-clippaste-tests"
+swiftc \
+  "$SRC_DIR/Clipboard/ClipboardPastePolicy.swift" \
+  "$TEST_DIR/ClipboardPastePolicyTests.swift" \
+  -o "$CLIP_PASTE_TEST_BINARY"
+"$CLIP_PASTE_TEST_BINARY"
+rm -f "$CLIP_PASTE_TEST_BINARY"
+
+# Run the screenshot OCR policy gate（截图本地 OCR 语言锁定与排版门禁）.
+SCREENSHOT_OCR_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-screenshot-ocr-tests"
+swiftc \
+  "$SRC_DIR/Screenshot/CaptureKit/ScreenshotOCRPolicy.swift" \
+  "$TEST_DIR/ScreenshotOCRPolicyTests.swift" \
+  -o "$SCREENSHOT_OCR_TEST_BINARY"
+"$SCREENSHOT_OCR_TEST_BINARY"
+rm -f "$SCREENSHOT_OCR_TEST_BINARY"
+
 # Run the pure compatibility regression check before touching the running app.
 # This protects the Xiaomi jump-peek rule from being silently removed during
 # later EdgeDock refactors.
@@ -109,6 +160,16 @@ swiftc \
   -o "$SESSION_LIVENESS_TEST_BINARY"
 "$SESSION_LIVENESS_TEST_BINARY"
 rm -f "$SESSION_LIVENESS_TEST_BINARY"
+
+# Run the EdgeDock floating-orb policy check（EDGEDOCK-ORB-1）.
+# 保护悬浮球展示门禁、左右半贴边静息态、归一化跨屏还原及气泡窗口防出屏几何。
+ORB_POLICY_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-orbpolicy-tests"
+swiftc \
+  "$SRC_DIR/EdgeDock/EdgeDockOrbPolicy.swift" \
+  "$TEST_DIR/EdgeDockOrbPolicyTests.swift" \
+  -o "$ORB_POLICY_TEST_BINARY"
+"$ORB_POLICY_TEST_BINARY"
+rm -f "$ORB_POLICY_TEST_BINARY"
 
 # Run the EdgeDock window-level contract check（EDGE-MC-1，李工 2026-10-22 报修）。
 # MC 检测把 CGWindowLevel 2...19 一律当 MC 覆盖窗；EdgeDock 的 overlay/命中条若落进
@@ -266,7 +327,7 @@ rm -f "$SCREENSHOT_SELFTEST_BIN"
 # ============================================================
 SCREENSHOT_UI_PROBE_BIN="${TMPDIR:-/tmp}/toolbox-ui-probe"
 UI_SOURCES=()
-while IFS= read -r f; do UI_SOURCES+=("$f"); done < <(find "$SRC_DIR/Screenshot" "$SRC_DIR/Core/ToolboxStorage.swift" "$SRC_DIR/Models/AppSettings.swift" "$SRC_DIR/Utils/Logger.swift" "$SRC_DIR/Utils/WindowBackingScale.swift" -name "*.swift" -type f ! -name "ScreenshotModule.swift" | sort)
+while IFS= read -r f; do UI_SOURCES+=("$f"); done < <(find "$SRC_DIR/Screenshot" "$SRC_DIR/Core/ToolboxStorage.swift" "$SRC_DIR/Models/AppSettings.swift" "$SRC_DIR/Utils/Logger.swift" "$SRC_DIR/Utils/WindowBackingScale.swift" "$SRC_DIR/Utils/ClosureMenuItem.swift" -name "*.swift" -type f ! -name "ScreenshotModule.swift" | sort)
 if swiftc -target "$TARGET" "${UI_SOURCES[@]}" \
   "$TEST_DIR/ScreenshotUIProbe/main.swift" \
   -o "$SCREENSHOT_UI_PROBE_BIN" 2> "${TMPDIR:-/tmp}/toolbox-uiprobe-err.txt"; then

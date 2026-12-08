@@ -53,20 +53,14 @@ final class ToolbarPanel: NSPanel {
         let originX = max(sf.minX + 8,
                           min(sel.midX - size.width / 2, sf.maxX - size.width - 8))
         var originY = sel.minY - margin - size.height               // ① 下方外部
-        let branch: String
         if originY < sf.minY + 8 {                                  // ② 下方放不下 → 上方外部
             let aboveY = sel.maxY + margin
             if aboveY + size.height <= sf.maxY - 8 {
                 originY = aboveY
-                branch = "above"
             } else {                                                // ③ 上下都放不下 → 选区内侧底部
                 originY = max(sf.minY + 8, sel.minY + margin)
-                branch = "inside"
             }
-        } else {
-            branch = "below"
         }
-        NSLog("[FSBAR] snapTo \(branch): sel=\(sel) size=\(size) screen=\(String(describing: sf)) -> x=\(originX) y=\(originY)")
         selectionGlobalRect = sel               // 记录选区：二级面板择优方位要用（内侧/上/下分支）
         setFrameOrigin(NSPoint(x: originX, y: originY))
     }
@@ -99,7 +93,7 @@ final class GradientPillButton: NSButton {
         if pillOn {
             let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
                                     xRadius: 10, yRadius: 10)
-            NSGradient(starting: Spectrum.pill[0], ending: Spectrum.pill[1])!
+            NSGradient(starting: Spectrum.pill[0], ending: Spectrum.pill[1])?
                 .draw(in: path, angle: -45)          // 视觉：左上蓝 → 右下青（CSS 135deg 同向）
             NSColor.white.withAlphaComponent(0.32).setStroke()
             path.lineWidth = 0.8
@@ -253,6 +247,7 @@ final class ToolbarView: NSView {
         var setEraserRect: (Bool) -> Void = { _ in }       // F4-12：橡皮擦 方框⇄画笔
         var undo: () -> Void = {}
         var redo: () -> Void = {}
+        var ocr: () -> Void = {}
         var pin: () -> Void = {}
         var download: () -> Void = {}                      // F4-12：原「存固定目录」升级为 NSSavePanel 自选位置
         var copy: () -> Void = {}
@@ -280,6 +275,7 @@ final class ToolbarView: NSView {
     private var topBandLayer: CAGradientLayer?
     private var undoButton: NSButton!
     private var redoButton: NSButton!
+    private var ocrButton: GradientPillButton!
 
     // —— 光谱主题资产 ——
     private enum HoverRole { case normal, cancel }
@@ -349,6 +345,12 @@ final class ToolbarView: NSView {
         mainStack.addArrangedSubview(divider())
 
         // —— 动作 ——
+        let ocrBtn = pillButton(symbol: "text.viewfinder", fallbackTitle: "文",
+                                tip: "OCR 识别文字（中/英，原位对照划选复制）", size: 30)
+        ocrBtn.action = #selector(ocrTapped)
+        ocrButton = ocrBtn
+        mainStack.addArrangedSubview(ocrBtn)
+
         let pinBtn = iconButton(symbol: "pin", fallbackTitle: "📌",
                                 tip: "贴图：钉在屏幕原位置（双击 / ⌘W 关闭）", size: 30)
         pinBtn.action = #selector(pinTapped)
@@ -556,7 +558,8 @@ final class ToolbarView: NSView {
                  canUndo: Bool, canRedo: Bool,
                  arrowLine: Bool = false, rectEllipse: Bool = false,
                  mosaicRect: Bool = false, mosaicStyle: MosaicStyle = .pixel,
-                 eraserRect: Bool = false) {
+                 eraserRect: Bool = false,
+                 isOCRMode: Bool = false) {
         // 无工具态（tool=nil）时所有药丸熄灭：拖动选区移动、点元素编辑
         let idx = tool.flatMap { ToolKind.allCases.firstIndex(of: $0) }
         let idxChanged = (idx != selectedToolIndex)
@@ -576,6 +579,8 @@ final class ToolbarView: NSView {
         redoButton.alphaValue = canRedo ? 1 : 0.5
         if !canUndo { applyHover(false, button: undoButton) }
         if !canRedo { applyHover(false, button: redoButton) }
+        ocrButton.alwaysPill = isOCRMode
+        if isOCRMode { ocrButton.layer?.backgroundColor = nil }
 
         // F4-12：二级选项面板开着 → 同步当前状态（滑条拖动中内部自行短路防打架）
         refreshState = ToolPanelState(colorIndex: colorIndex, width: strokeWidth,
@@ -782,6 +787,7 @@ final class ToolbarView: NSView {
     }
     @objc private func undoTapped()      { handlers.undo() }
     @objc private func redoTapped()      { handlers.redo() }
+    @objc private func ocrTapped()       { handlers.ocr() }
     @objc private func pinTapped()       { handlers.pin() }
     @objc private func downloadTapped()  { handlers.download() }
     @objc private func copyTapped()      { handlers.copy() }

@@ -36,6 +36,10 @@ enum EdgeDockWindowLevels {
   static let peekOverlay = 21
   /// 呼出窗口的彩色边框（原 floating = 3）。
   static let peekBorder = 21
+  /// 悬浮球窗口（EDGE-MC-1：必须 > 19）。
+  static let floatingOrb = 22
+  /// 悬浮球展开的气泡列表弹窗（EDGE-MC-1：必须 > 19）。
+  static let orbBubble = 22
 
   /// 全部层级（门禁用；新增窗口层级必须登记到这里）。
   static let all: [(name: String, level: Int)] = [
@@ -45,5 +49,7 @@ enum EdgeDockWindowLevels {
     ("ripple", ripple),
     ("peekOverlay", peekOverlay),
     ("peekBorder", peekBorder),
+    ("floatingOrb", floatingOrb),
+    ("orbBubble", orbBubble),
   ]
 }

@@ -19,7 +19,7 @@ import CoreGraphics
 func CGSMainConnectionID() -> CInt
 
 @_silgen_name("CGSSetWindowAlpha")
-private func CGSSetWindowAlpha(_ cid: CInt, _ wid: CInt, _ alpha: Float) -> CGError
+func CGSSetWindowAlpha(_ cid: CInt, _ wid: CInt, _ alpha: Float) -> CGError
 
 
 // MARK: - Identified Window (during drag)
@@ -57,6 +57,11 @@ class EdgeDockCoordinator {
   // MARK: - Overlays (one per screen edge)
   private var leftOverlay: EdgeDockOverlayWindow?
   private var rightOverlay: EdgeDockOverlayWindow?
+  private let orbController = EdgeDockOrbController()
+
+  private var isOrbDisplayMode: Bool {
+    EdgeDockDisplayMode.from(settingsService.edgeDockDisplayMode) == .floatingOrb
+  }
 
   // MARK: - Dependencies
   private let settingsService: SettingsService
@@ -139,6 +144,7 @@ class EdgeDockCoordinator {
     leftOverlay = EdgeDockOverlayWindow(edge: "left")
     rightOverlay = EdgeDockOverlayWindow(edge: "right")
     bindOverlayCallbacks()
+    bindOrbCallbacks()
 
     recoverPersistedSessions()
 
@@ -183,8 +189,18 @@ class EdgeDockCoordinator {
         guard let self else { return }
         if paused {
           self.resetDragState()
+          self.orbController.closeBubble()
         }
         self.rebuildEventMonitor()
+      }
+      .store(in: &cancellables)
+
+    settingsService.$edgeDockDisplayMode
+      .dropFirst()
+      .removeDuplicates()
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.refreshPresentationForModeChange()
       }
       .store(in: &cancellables)
 
@@ -252,18 +268,16 @@ class EdgeDockCoordinator {
     )
   }
 
-  /// G2（点击零功耗）：didActivateApplication 只在**有吸附窗**时订阅——
+  /// G2（点击零功耗）：didActivateApplication 只在**有吸附窗**时通过共用中心订阅——
   /// 无吸附窗时 A→B 切应用零唤醒；有吸附窗时保留召回（Dock 图标/MC/⌘Tab 覆盖）。
-  private var appActivationObserver: Any?
+  private var isObservingAppActivation = false
   private func updateAppActivationObserver() {
     let shouldObserve = settingsService.enableEdgeDock && !settingsService.isPaused && sessions.values.contains { $0.isSnapped }
     if shouldObserve {
-      guard appActivationObserver == nil else { return }
-      let obs = NSWorkspace.shared.notificationCenter.addObserver(
-        forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-      ) { [weak self] note in
+      guard !isObservingAppActivation else { return }
+      isObservingAppActivation = true
+      WorkspaceLifecycleHub.shared.acquireAppActivation(owner: "edgeDock.snapped") { [weak self] app in
         guard let self,
-              let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               let bid = app.bundleIdentifier,
               bid != Bundle.main.bundleIdentifier else { return }
         // EDGE-MULTI-1：peekWindow 为了让呼出窗口到最前会 activate 目标应用，
@@ -309,11 +323,10 @@ class EdgeDockCoordinator {
         }
         self.recallDockedWindows(forPID: app.processIdentifier)
       }
-      appActivationObserver = obs
       Logger.info("App 激活观察者已挂载（有吸附窗，召回启用）", module: "EdgeDock")
-    } else if let obs = appActivationObserver {
-      NSWorkspace.shared.notificationCenter.removeObserver(obs)
-      appActivationObserver = nil
+    } else if isObservingAppActivation {
+      isObservingAppActivation = false
+      WorkspaceLifecycleHub.shared.releaseAppActivation(owner: "edgeDock.snapped")
       Logger.info("App 激活观察者已卸载（无吸附窗，切应用零唤醒）", module: "EdgeDock")
     }
   }
@@ -339,9 +352,9 @@ class EdgeDockCoordinator {
       NotificationCenter.default.removeObserver(observer)
       screenChangeObserver = nil
     }
-    if let observer = appActivationObserver {
-      NSWorkspace.shared.notificationCenter.removeObserver(observer)
-      appActivationObserver = nil
+    if isObservingAppActivation {
+      isObservingAppActivation = false
+      WorkspaceLifecycleHub.shared.releaseAppActivation(owner: "edgeDock.snapped")
     }
     dragReleaseTimer?.invalidate()
     dragReleaseTimer = nil
@@ -378,6 +391,7 @@ class EdgeDockCoordinator {
     leftOverlay?.hideOverlay()
     rightOverlay?.hideOverlay()
     leftOverlay = nil; rightOverlay = nil
+    orbController.teardown()
     if restoreFailed == 0 {
       UserDefaults.standard.removeObject(forKey: persistenceKey)
     } else {
@@ -390,7 +404,10 @@ class EdgeDockCoordinator {
 
   func setMCActive(_ active: Bool) {
     isMCActive = active
-    if active { resetDragState() }
+    if active {
+      resetDragState()
+      orbController.closeBubble()
+    }
     rebuildEventMonitor()
   }
 
@@ -400,6 +417,7 @@ class EdgeDockCoordinator {
   func suspend() {
     stopPolling()
     cancelPeekAnimation()
+    orbController.closeBubble()
     // 合盖瞬间若正在拖拽，isDragging/draggedWindow/preDockFrame 会残留到唤醒后
     // （2026-09-09 交互瑕疵）。这里一并复位，避免唤醒后按旧状态判定吸附。
     resetDragState(hideIndicator: false)
@@ -612,8 +630,13 @@ class EdgeDockCoordinator {
     return pid
   }
 
-  /// 悬停吸附窗口缩略图时脉冲对应边缘线条（供 AppDelegate 使用）
-  func pulseLine(for windowID: CGWindowID) {    assertOnMainThread()
+  /// 悬停吸附窗口缩略图时脉冲对应边缘线条或悬浮球（供 AppDelegate 使用）
+  func pulseLine(for windowID: CGWindowID) {
+    assertOnMainThread()
+    if isOrbDisplayMode {
+      orbController.pulse()
+      return
+    }
     if let left = leftOverlay, left.currentMode == .lineStrip {
       left.pulseLine(for: windowID)
     }
@@ -850,20 +873,26 @@ class EdgeDockCoordinator {
       if !sessions.isEmpty {
         pruneDeadSessions(reason: "fn-down")
       }
-      // fn 按下时若正停在未锁定线条上，立即 peek
+      if isOrbDisplayMode {
+        orbController.handleFnPressed()
+      }
+      // fn 按下时若正停在未锁定线条或气泡行上，立即 peek
       guard let entry = hoveredLineEntry(), !entry.isLocked else { return }
       let key = "\(entry.pid)_\(entry.windowID)"
       guard sessions[key]?.isLocked != true else { return }
       performPeekWindow(key: key)
       fnPeekedSessionIDs.insert(key)
       Logger.info("fn-down peek (hover already on line) \(entry.appName) key=\(key)", module: "EdgeDock")
-    } else if !fnPeekedSessionIDs.isEmpty {
-      // 松开 fn：所有 fn 预览中的窗口立即缩回（锁定呼出不在此列）
-      let keys = fnPeekedSessionIDs
-      fnPeekedSessionIDs.removeAll()
-      for key in keys {
-        if let session = sessions[key], session.isPeeking, !session.isLocked {
-          unpeekWindow(key: key)
+    } else {
+      orbController.handleFnReleased()
+      if !fnPeekedSessionIDs.isEmpty {
+        // 松开 fn：所有 fn 预览中的窗口立即缩回（锁定呼出不在此列）
+        let keys = fnPeekedSessionIDs
+        fnPeekedSessionIDs.removeAll()
+        for key in keys {
+          if let session = sessions[key], session.isPeeking, !session.isLocked {
+            unpeekWindow(key: key)
+          }
         }
       }
     }
@@ -896,6 +925,9 @@ class EdgeDockCoordinator {
 
     // Restore line strip color before hiding (rebuild from colored state)
     overlay(for: session.edge)?.setLineLocked(false, for: session.windowID)
+    if isOrbDisplayMode {
+      orbController.setLocked(false, for: session.windowID)
+    }
 
     // Use hideWindow() (same 3-step strategy as initial dock) instead of
     // animateSmoothX(). Special windows like phone-mirror can lag behind
@@ -1006,7 +1038,11 @@ class EdgeDockCoordinator {
     }
 
     if refreshOverlay {
-      for edge in affectedEdges { updateOverlayForEdge(edge, animated: false) }
+      if isOrbDisplayMode {
+        updateOverlayForEdge("left", animated: false)
+      } else {
+        for edge in affectedEdges { updateOverlayForEdge(edge, animated: false) }
+      }
     }
     savePersistence()
     rebuildEventMonitor()
@@ -1043,7 +1079,11 @@ class EdgeDockCoordinator {
       Logger.info("Session cleaned up (app terminated): \(session.appName)", module: "EdgeDock")
     }
 
-    for edge in affectedEdges { updateOverlayForEdge(edge, animated: false) }
+    if isOrbDisplayMode {
+      updateOverlayForEdge("left", animated: false)
+    } else {
+      for edge in affectedEdges { updateOverlayForEdge(edge, animated: false) }
+    }
     savePersistence()
     rebuildEventMonitor()
   }
@@ -1151,8 +1191,14 @@ class EdgeDockCoordinator {
     rightOverlay?.hideOverlay()
 
     // 重建有吸附窗口的边缘 overlay（静默：屏幕迁移不播放 dock 动画）
-    let edges = Set(sessions.values.filter { $0.isSnapped }.map { $0.edge })
-    for edge in edges { updateOverlayForEdge(edge, animated: false) }
+    if isOrbDisplayMode {
+      updateOverlayForEdge("left", animated: false)
+      let newestScreen = sessions.values.filter { $0.isSnapped }.max { $0.dockSequence < $1.dockSequence }.flatMap { screenForSession($0) }
+      orbController.reconcileScreens(preferredScreen: newestScreen)
+    } else {
+      let edges = Set(sessions.values.filter { $0.isSnapped }.map { $0.edge })
+      for edge in edges { updateOverlayForEdge(edge, animated: false) }
+    }
 
     savePersistence()
 
@@ -1726,8 +1772,11 @@ class EdgeDockCoordinator {
     let defaults = UserDefaults.standard
     guard !defaults.bool(forKey: AppSettings.hasShownDockTutorial) else { return }
     defaults.set(true, forKey: AppSettings.hasShownDockTutorial)
+    let message = isOrbDisplayMode
+      ? "点击悬浮球=查看/呼出 · 按住 fn 悬停=预览\n再点已呼出项=吸回 · 点 × 或拖离边缘=解除"
+      : "按住 fn 悬停=预览 · 单击=呼出锁定\n再点灰线=吸附回去 · 拖离边缘=解除"
     ToastHUD.show(
-      "按住 fn 悬停=预览 · 单击=呼出锁定\n再点灰线=吸附回去 · 拖离边缘=解除",
+      message,
       duration: 6,
       on: screen
     )
@@ -1786,8 +1835,10 @@ class EdgeDockCoordinator {
     savePersistence()
     rebuildEventMonitor()
 
-    // v2：吸附成功后直接刷新线条条（每窗独立彩线，无磨砂条）
-    updateOverlayForEdge(edge)
+    // v2：吸附成功后直接刷新线条条或悬浮球（传入本次吸附的屏幕与纵坐标，跟随吸附位置出现）
+    let mouseLoc = NSEvent.mouseLocation
+    let anchorY = screen.frame.contains(mouseLoc) ? mouseLoc.y : savedFrame.midY
+    updateOverlayForEdge(edge, dockAnchorY: anchorY, anchorScreen: screen)
 
     Logger.info("Window docked: \(identified.appName) (\(identified.windowID)) to \(edge)", module: "EdgeDock")
     return true
@@ -1817,6 +1868,9 @@ class EdgeDockCoordinator {
     if targetSessionID == key { targetSessionID = nil }
     peekedSessionIDs.remove(key)
     fnPeekedSessionIDs.remove(key)
+    pendingRedockWork[key]?.cancel()
+    pendingRedockWork.removeValue(forKey: key)
+    lastGrayClick.removeValue(forKey: key)
 
     // 取消进行中的动画与隐藏 settle，避免旧回调把窗口拉回屏外
     cancelPeekAnimation()
@@ -1824,6 +1878,9 @@ class EdgeDockCoordinator {
 
     // 恢复 line 颜色（若 lineStrip 仍显示锁定样式，先还原再移除）
     overlay(for: session.edge)?.setLineLocked(false, for: session.windowID)
+    if isOrbDisplayMode {
+      orbController.setLocked(false, for: session.windowID)
+    }
 
     session.unsnap()
     sessions.removeValue(forKey: key)
@@ -2145,7 +2202,7 @@ class EdgeDockCoordinator {
         module: "EdgeDock"
       )
     } else {
-      setAXPosition(session.axElement, position: CGPoint(x: startX, y: axSavedPos.y))
+      setAXPosition(session.axElement, position: CGPoint(x: startX, y: peekY))
       animatePeekX(key: key, from: startX, to: peekX, y: peekY,
                    axElement: session.axElement, windowID: session.windowID,
                    alphaFrom: 1.0, alphaTo: 1.0,
@@ -2209,12 +2266,49 @@ class EdgeDockCoordinator {
     return (edge == "left") ? leftOverlay : rightOverlay
   }
 
-  /// 更新指定边缘的 overlay。
+  /// 更新指定边缘的 overlay（或悬浮球模式下的全局悬浮球）。
   ///
   /// v2：线条条是唯一静止态。吸附/解锁/恢复等场景都直接刷新 lineStrip，
   /// 不再播放「彩线→磨砂条」变形，也不再 2s 收拢。
-  func updateOverlayForEdge(_ edge: String, animated: Bool = true) {
+  func updateOverlayForEdge(
+    _ edge: String,
+    animated: Bool = true,
+    dockAnchorY: CGFloat? = nil,
+    anchorScreen: NSScreen? = nil
+  ) {
     assertOnMainThread()
+
+    if isOrbDisplayMode {
+      leftOverlay?.hideOverlay()
+      rightOverlay?.hideOverlay()
+      let allSnapped = sessions.values
+        .filter { $0.isSnapped }
+        .sorted { $0.dockSequence < $1.dockSequence }
+      let newest = allSnapped.last
+      let preferredScreen = newest.flatMap { screenForSession($0) }
+      let entries = allSnapped.map { s in
+        DockedWindowEntry(pid: s.pid, windowID: s.windowID, axElement: s.axElement,
+                          bundleID: s.bundleID, appName: s.appName, windowTitle: s.windowTitle,
+                          savedFrame: s.savedFrame, preDockFrame: s.preDockFrame,
+                          edge: s.edge, screenID: s.screenID,
+                          colorIndex: s.colorIndex, isLocked: s.isLocked)
+      }
+      let anchor: EdgeDockOrbAnchor? = (dockAnchorY != nil && anchorScreen != nil)
+        ? EdgeDockOrbAnchor(screen: anchorScreen!, edge: edge, y: dockAnchorY!)
+        : nil
+      orbController.update(
+        entries: entries,
+        preferredScreen: preferredScreen,
+        preferredEdge: newest?.edge ?? edge,
+        dockAnchor: anchor
+      )
+      if animated && !entries.isEmpty {
+        orbController.pulse()
+      }
+      return
+    }
+
+    orbController.hideAll()
     guard let ov = overlay(for: edge) else { return }
     let edgeSessions = sessions.values.filter { $0.edge == edge && $0.isSnapped }
 
@@ -2265,6 +2359,21 @@ class EdgeDockCoordinator {
 
   // MARK: - Overlay Callbacks
 
+  private func refreshPresentationForModeChange() {
+    assertOnMainThread()
+    if isOrbDisplayMode {
+      updateOverlayForEdge("left", animated: false)
+    } else {
+      orbController.hideAll()
+      leftOverlay?.hideOverlay()
+      rightOverlay?.hideOverlay()
+      let edges = Set(sessions.values.filter { $0.isSnapped }.map { $0.edge })
+      for edge in edges {
+        updateOverlayForEdge(edge, animated: false)
+      }
+    }
+  }
+
   private func bindOverlayCallbacks() {
     leftOverlay?.onLineHover = { [weak self] e in self?.handleLineHover(entry: e) }
     rightOverlay?.onLineHover = { [weak self] e in self?.handleLineHover(entry: e) }
@@ -2272,6 +2381,56 @@ class EdgeDockCoordinator {
     rightOverlay?.onLineUnhover = { [weak self] e in self?.handleLineUnhover(entry: e) }
     leftOverlay?.onLineClicked = { [weak self] e in self?.handleLineClicked(entry: e) }
     rightOverlay?.onLineClicked = { [weak self] e in self?.handleLineClicked(entry: e) }
+  }
+
+  private func bindOrbCallbacks() {
+    orbController.onWillOpenBubble = { [weak self] in
+      _ = self?.pruneDeadSessions(refreshOverlay: true, reason: "orb-open")
+    }
+    orbController.onItemClicked = { [weak self] entry in
+      self?.handleLineClicked(entry: entry, allowDoubleClickToUndock: false)
+    }
+    orbController.onItemUndock = { [weak self] entry in
+      guard let self else { return }
+      guard !self.settingsService.isPaused, self.settingsService.enableEdgeDock else { return }
+      let key = "\(entry.pid)_\(entry.windowID)"
+      guard !self.removeIfWindowDead(key: key, reason: "orb-undock") else { return }
+      self.pendingRedockWork[key]?.cancel()
+      self.pendingRedockWork[key] = nil
+      self.lastGrayClick[key] = nil
+      self.fnPeekedSessionIDs.remove(key)
+      self.peekedSessionIDs.remove(key)
+      if self.sessions[key]?.isLocked == true {
+        self.unlockSession(sessionID: key, hideBack: false)
+      }
+      self.performUndock(key: key)
+    }
+    orbController.onItemHover = { [weak self] entry in
+      self?.handleLineHover(entry: entry)
+    }
+    orbController.onItemUnhover = { [weak self] entry in
+      self?.handleLineUnhover(entry: entry)
+    }
+    orbController.onUndockAll = { [weak self] in
+      guard let self else { return }
+      guard !self.settingsService.isPaused, self.settingsService.enableEdgeDock else { return }
+      let keys = Array(self.sessions.keys)
+      for key in keys {
+        guard !self.removeIfWindowDead(key: key, reason: "orb-undock-all") else { continue }
+        self.pendingRedockWork[key]?.cancel()
+        self.pendingRedockWork[key] = nil
+        self.lastGrayClick[key] = nil
+        self.fnPeekedSessionIDs.remove(key)
+        self.peekedSessionIDs.remove(key)
+        if self.sessions[key]?.isLocked == true {
+          self.unlockSession(sessionID: key, hideBack: false)
+        }
+        self.performUndock(key: key)
+      }
+    }
+    orbController.onSwitchToLineMode = { [weak self] in
+      self?.settingsService.edgeDockDisplayMode = EdgeDockDisplayMode.lineStrip.rawValue
+    }
   }
 
   private func handleLineHover(entry: DockedWindowEntry) {
@@ -2321,6 +2480,7 @@ class EdgeDockCoordinator {
 
   /// 吸附中（非呼出/非锁定）的窗口若整窗回到屏内，立即按吸附策略重新隐藏。
   private func rehideIfUnexpectedlyVisible(_ session: EdgeDockSession) {
+    guard hideSettleWork[session.windowID] == nil else { return }
     guard let screen = screenForSession(session),
           let bounds = getCGWindowBounds(windowID: session.windowID) else { return }
     let f = screen.frame
@@ -2366,13 +2526,22 @@ class EdgeDockCoordinator {
   private var pendingRedockWork: [String: DispatchWorkItem] = [:]
   private var lastGrayClick: [String: Date] = [:]
 
-  private func handleLineClicked(entry: DockedWindowEntry) {
+  private func handleLineClicked(entry: DockedWindowEntry, allowDoubleClickToUndock: Bool = true) {
     guard !settingsService.isPaused, settingsService.enableEdgeDock else { return }
     let key = "\(entry.pid)_\(entry.windowID)"
     // 必须在写入任何锁定/双击状态前先核验窗口存活，已关闭窗口当场清理消掉高亮条
     guard !removeIfWindowDead(key: key, reason: "line-click") else { return }
 
     if entry.isLocked || sessions[key]?.isLocked == true {
+      if !allowDoubleClickToUndock {
+        // 悬浮球气泡已单独提供右侧 × 解除按钮，单击已呼出项无需等 0.3s 双击判定，零延迟吸回
+        pendingRedockWork[key]?.cancel()
+        pendingRedockWork[key] = nil
+        lastGrayClick[key] = nil
+        Logger.info("Orb item clicked (locked): immediate re-dock \(entry.appName)", module: "EdgeDock")
+        unlockSession(sessionID: key, hideBack: true)
+        return
+      }
       // 双击灰线 = 彻底解除吸附（解锁 + restore）；单击 = 再次吸附。
       // 单击需延迟判定，避免双击的第一击先把窗口缩回去。
       let now = Date()
@@ -2409,7 +2578,14 @@ class EdgeDockCoordinator {
     lockedSessionIDs.insert(key)
     if !lockOrder.contains(key) { lockOrder.append(key) }
     overlay(for: session.edge)?.setLineLocked(true, for: session.windowID)
+    if isOrbDisplayMode {
+      orbController.setLocked(true, for: session.windowID)
+    }
     if peekedSessionIDs.contains(key), session.isPeeking {
+      fnPeekedSessionIDs.remove(key)
+      markSelfActivation(bundleID: session.bundleID)
+      NSRunningApplication(processIdentifier: session.pid)?.activate()
+      AXUIElementPerformAction(session.axElement, kAXRaiseAction as CFString)
       Logger.debug("Line click: already peeking, converted to locked \(session.appName)", module: "EdgeDock")
     } else {
       performPeekWindow(key: key)
@@ -2531,8 +2707,12 @@ class EdgeDockCoordinator {
       Logger.info("Persistence pruned: \(entries.count - survivingEntries.count) stale entr\(entries.count - survivingEntries.count == 1 ? "y" : "ies") removed", module: "EdgeDock")
     }
 
-    let edges = Set(sessions.values.filter { $0.isSnapped }.map { $0.edge })
-    for edge in edges { updateOverlayForEdge(edge, animated: false) }
+    if isOrbDisplayMode {
+      updateOverlayForEdge("left", animated: false)
+    } else {
+      let edges = Set(sessions.values.filter { $0.isSnapped }.map { $0.edge })
+      for edge in edges { updateOverlayForEdge(edge, animated: false) }
+    }
     rebuildEventMonitor()
   }
 
@@ -2646,9 +2826,11 @@ class EdgeDockCoordinator {
     return AXUIElementSetAttributeValue(ax, kAXPositionAttribute as CFString, value) == .success
   }
 
-  func setAXSize(_ ax: AXUIElement, size: CGSize) {
+  @discardableResult
+  func setAXSize(_ ax: AXUIElement, size: CGSize) -> Bool {
     var sz = size
-    if let value = AXValueCreate(.cgSize, &sz) { AXUIElementSetAttributeValue(ax, kAXSizeAttribute as CFString, value) }
+    guard let value = AXValueCreate(.cgSize, &sz) else { return false }
+    return AXUIElementSetAttributeValue(ax, kAXSizeAttribute as CFString, value) == .success
   }
 
   // MARK: - Coordinate Conversion

@@ -15,13 +15,7 @@
 import AppKit
 import CoreGraphics
 
-// MARK: - Private APIs (shared with EdgeDockCoordinator)
-
-@_silgen_name("CGSMainConnectionID")
-func EdgeDockCGSMainConnectionID() -> CInt
-
-@_silgen_name("CGSSetWindowAlpha")
-private func EdgeDockCGSSetWindowAlpha(_ cid: CInt, _ wid: CInt, _ alpha: Float) -> CGError
+// MARK: - Private APIs (declared once in EdgeDockCoordinator.swift)
 
 /// 窗口吸附动画管理器
 class EdgeDockAnimator {
@@ -69,7 +63,7 @@ class EdgeDockAnimator {
     let fps: CGFloat = 60
     let totalFrames = max(Int(duration * Double(fps)), 1)
     var frame = 0
-    let cid = windowID != nil ? EdgeDockCGSMainConnectionID() : 0
+    let cid = windowID != nil ? CGSMainConnectionID() : 0
 
     let timer = Timer(timeInterval: 1.0 / Double(fps), repeats: true) { t in
       frame += 1
@@ -81,14 +75,14 @@ class EdgeDockAnimator {
         : (rawProgress * rawProgress * rawProgress)
       let x = startX + (endX - startX) * easedProgress
       setAXPosition(axElement, CGPoint(x: x, y: y))
-      if windowID != nil {
+      if let wid = windowID {
         let alpha = alphaFrom + (alphaTo - alphaFrom) * Float(easedProgress)
-        _ = EdgeDockCGSSetWindowAlpha(cid, CInt(windowID!), alpha)
+        _ = CGSSetWindowAlpha(cid, CInt(wid), alpha)
       }
       if frame >= totalFrames {
         t.invalidate()
         setAXPosition(axElement, CGPoint(x: endX, y: y))
-        if windowID != nil { _ = EdgeDockCGSSetWindowAlpha(cid, CInt(windowID!), alphaTo) }
+        if let wid = windowID { _ = CGSSetWindowAlpha(cid, CInt(wid), alphaTo) }
         completion?()
       }
     }
