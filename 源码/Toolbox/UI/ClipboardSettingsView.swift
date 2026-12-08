@@ -14,10 +14,13 @@ struct ClipboardSettingsView: View {
   @State private var isRecordingHotkey = false
   @State private var recordHint: String?
   @State private var keyMonitor: Any?
+  @State private var confirmingClear = false
+  @State private var clearConfirmWork: DispatchWorkItem?
 
-  /// 由后续 ClipboardCoordinator 注入打开目录与清空回调（未挂载时回退目录直开）
+  /// 由后续 ClipboardCoordinator 注入打开目录、清空、与试注册回调
   static var onOpenFolder: (() -> Void)?
   static var onClearHistory: (() -> Void)?
+  static var onApplyHotkey: ((HotkeyCombo) -> Bool)?
 
   private static let capacityChoices = [50, 100, 200]
 
@@ -30,16 +33,22 @@ struct ClipboardSettingsView: View {
         actionsCard
       }
     }
-    .onDisappear { stopRecording() }
+    .onDisappear {
+      stopRecording()
+      resetClearConfirm()
+    }
     .onChange(of: settingsService.enableClipboard) { _, enabled in
-      if !enabled { stopRecording() }
+      if !enabled {
+        stopRecording()
+        resetClearConfirm()
+      }
     }
   }
 
   // MARK: - 总开关
 
   private var enableCard: some View {
-    glassCard {
+    GlassCard {
       HStack(spacing: 10) {
         Image(systemName: "paperclip")
           .font(.system(size: 13))
@@ -56,30 +65,39 @@ struct ClipboardSettingsView: View {
               title: "晾衣绳剪贴板说明",
               tips: [
                 "按快捷键在屏幕顶部拉出晾衣绳，默认每次加载最近 50 条，滑至尽头可按 50 条加载更多",
-                "触控板双指左右滑或鼠标上下滚轮均可左右翻看历史；单击卡片复制并自动收起",
-                "拖拽可发送图片/文件；右键可 Pin 钉住到绳结左侧、摘下悬浮或删除（⌘Z 可撤销）",
-                "自动跳过密码框、密码管理器隐私数据与跨设备通用剪贴板；关闭即零驻留",
+                "触控板双指左右滑或鼠标上下滚轮均可左右翻看历史；单击卡片复制并自动收起，⌘点击打开链接/文件",
+                "拖拽可发送图片/文本；右键可 Pin 钉住、摘下悬浮或删除（⌘Z 可撤销）",
+                "自动跳过密码框/密码管理器、通用剪贴板；关闭即零驻留（无辅助功能权限时纯键盘唤醒不可用）",
               ]
             )
           }
-          Text(settingsService.enableClipboard ? "低功耗感知 · 快捷键呼出" : "已关闭（后台零驻留）")
+          Text(statusSubtitle)
             .font(.system(size: 10))
-            .foregroundColor(.white.opacity(0.55))
+            .foregroundColor(settingsService.isPaused && settingsService.enableClipboard
+              ? Color.orange.opacity(0.85)
+              : .white.opacity(0.55))
         }
 
         Spacer()
 
         GlassToggle(isOn: $settingsService.enableClipboard)
+          .accessibilityLabel("启用剪贴板")
       }
       .padding(.horizontal, 14)
       .padding(.vertical, 11)
     }
   }
 
+  private var statusSubtitle: String {
+    if !settingsService.enableClipboard { return "已关闭（后台零驻留）" }
+    if settingsService.isPaused { return "全局已暂停（后台停机）" }
+    return "低功耗感知 · 快捷键呼出"
+  }
+
   // MARK: - 快捷键
 
   private var hotkeyCard: some View {
-    glassCard {
+    GlassCard {
       VStack(spacing: 7) {
         HStack {
           Text("呼出快捷键")
@@ -107,8 +125,10 @@ struct ClipboardSettingsView: View {
 
           Button("默认") {
             stopRecording()
-            settingsService.clipboardHotkeyKeyCode = 9
-            settingsService.clipboardHotkeyModifiers = Int(HotkeyCombo.option)
+            let defaultCombo = HotkeyCombo(keyCode: 9, modifiers: HotkeyCombo.option)
+            if !applyClipboardHotkey(defaultCombo) {
+              recordHint = "默认组合 ⌥V 已被其他功能或应用占用"
+            }
           }
           .buttonStyle(.plain)
           .font(.system(size: 10, weight: .medium))
@@ -131,16 +151,13 @@ struct ClipboardSettingsView: View {
   }
 
   private var currentCombo: HotkeyCombo {
-    HotkeyCombo(
-      keyCode: UInt32(settingsService.clipboardHotkeyKeyCode),
-      modifiers: UInt32(settingsService.clipboardHotkeyModifiers)
-    )
+    settingsService.clipboardHotkey
   }
 
   // MARK: - 收录类型 & 容量
 
   private var typesAndLimitCard: some View {
-    glassCard {
+    GlassCard {
       VStack(spacing: 9) {
         HStack {
           Text("收录内容")
@@ -207,7 +224,7 @@ struct ClipboardSettingsView: View {
   // MARK: - 数据操作
 
   private var actionsCard: some View {
-    glassCard {
+    GlassCard {
       HStack {
         Button(action: {
           if let open = Self.onOpenFolder {
@@ -229,21 +246,42 @@ struct ClipboardSettingsView: View {
 
         Spacer()
 
-        Button(action: {
-          Self.onClearHistory?()
-        }) {
-          Label("清空记录", systemImage: "trash")
+        Button(action: { handleClearButtonTap() }) {
+          Label(confirmingClear ? "再次点击确认清空" : "清空记录", systemImage: confirmingClear ? "exclamationmark.triangle" : "trash")
             .font(.system(size: 11, weight: .medium))
-            .foregroundColor(Color.red.opacity(0.9))
+            .foregroundColor(settingsService.isPaused ? .white.opacity(0.35) : Color.red.opacity(0.92))
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(Capsule().fill(Color.red.opacity(0.14)))
+            .background(Capsule().fill(confirmingClear ? Color.red.opacity(0.28) : Color.red.opacity(settingsService.isPaused ? 0.06 : 0.14)))
         }
         .buttonStyle(.plain)
+        .disabled(settingsService.isPaused)
       }
       .padding(.horizontal, 14)
       .padding(.vertical, 9)
     }
+  }
+
+  private func handleClearButtonTap() {
+    guard !settingsService.isPaused else { return }
+    if !confirmingClear {
+      confirmingClear = true
+      clearConfirmWork?.cancel()
+      let work = DispatchWorkItem { [self] in
+        confirmingClear = false
+      }
+      clearConfirmWork = work
+      DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
+      return
+    }
+    resetClearConfirm()
+    Self.onClearHistory?()
+  }
+
+  private func resetClearConfirm() {
+    clearConfirmWork?.cancel()
+    clearConfirmWork = nil
+    confirmingClear = false
   }
 
   // MARK: - 快捷键录制（仅录制期挂本地监视器，空闲零开销）
@@ -256,9 +294,30 @@ struct ClipboardSettingsView: View {
     }
   }
 
+  private func applyClipboardHotkey(_ candidate: HotkeyCombo) -> Bool {
+    if let action = HotkeyRecordingHelper.conflictsWithScreenshot(candidate) {
+      recordHint = "已被「截图 - \(action.displayName)」使用，请换一个"
+      return false
+    }
+    if let reservedMsg = HotkeyRecordingHelper.conflictsWithSystemOrModuleReserved(candidate) {
+      recordHint = reservedMsg
+      return false
+    }
+    if let apply = Self.onApplyHotkey {
+      if !apply(candidate) {
+        recordHint = "该组合已被系统或其他软件占用，请换一个"
+        return false
+      }
+      return true
+    }
+    settingsService.clipboardHotkey = candidate
+    return true
+  }
+
   private func startRecording() {
     stopRecording()
     isRecordingHotkey = true
+    HotkeyRecordingHelper.isRecording = true
     recordHint = nil
     keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
       guard isRecordingHotkey else { return event }
@@ -267,55 +326,27 @@ struct ClipboardSettingsView: View {
         stopRecording()
         return nil
       }
-      let mods = carbonModifiers(from: event.modifierFlags)
+      let mods = HotkeyRecordingHelper.carbonModifiers(from: event.modifierFlags)
       let hasPrimaryModifier = (mods & (HotkeyCombo.command | HotkeyCombo.option | HotkeyCombo.control)) != 0
       let candidate = HotkeyCombo(keyCode: code, modifiers: mods)
       guard hasPrimaryModifier || candidate.isAllowedSingleKey else {
         recordHint = "需含 ⌘ / ⌥ / ⌃ 修饰键，或按 F1–F12 单键"
         return nil
       }
-      // 避免与截图已配置的组合撞车
-      let screenshotUsed = HotkeyStore.loadAll().values.contains(candidate)
-      if screenshotUsed {
-        recordHint = "该组合已被截图功能使用，请换一个"
-        return nil
+      if applyClipboardHotkey(candidate) {
+        stopRecording()
       }
-      settingsService.clipboardHotkeyKeyCode = Int(candidate.keyCode)
-      settingsService.clipboardHotkeyModifiers = Int(candidate.modifiers)
-      stopRecording()
       return nil
     }
   }
 
   private func stopRecording() {
     isRecordingHotkey = false
+    HotkeyRecordingHelper.isRecording = false
     recordHint = nil
     if let monitor = keyMonitor {
       NSEvent.removeMonitor(monitor)
       keyMonitor = nil
     }
-  }
-
-  private func carbonModifiers(from flags: NSEvent.ModifierFlags) -> UInt32 {
-    var m: UInt32 = 0
-    if flags.contains(.command) { m |= HotkeyCombo.command }
-    if flags.contains(.option) { m |= HotkeyCombo.option }
-    if flags.contains(.control) { m |= HotkeyCombo.control }
-    if flags.contains(.shift) { m |= HotkeyCombo.shift }
-    return m
-  }
-
-  // MARK: - Builders
-
-  private func glassCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-    content()
-      .background(
-        RoundedRectangle(cornerRadius: 14)
-          .fill(Color.black.opacity(0.4))
-          .overlay(
-            RoundedRectangle(cornerRadius: 14)
-              .stroke(Color.white.opacity(0.1), lineWidth: 0.5)
-          )
-      )
   }
 }

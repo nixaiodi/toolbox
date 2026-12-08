@@ -141,7 +141,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // 4.7 剪贴板（晾衣绳版）：零敏感权限、低功耗按需启停；关闭或暂停即销毁实例零驻留
     bindClipboardLifecycle(settings: settings)
 
-    // 5. 设置权限授权后的回调
+    // 5. 先刷新权限快照再登记需求租约，避免启动瞬间无谓起停轮询 Timer
+    accessibility.refreshPermissionsNow()
     accessibility.hasRegisteredDemands = true
     bindPermissionDemands(accessibility: accessibility, settings: settings)
     accessibility.onAllPermissionsGranted = { [weak self] in

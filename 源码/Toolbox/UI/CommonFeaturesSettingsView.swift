@@ -25,7 +25,7 @@ struct CommonFeaturesSettingsView: View {
   // MARK: - 1. 外接屏息屏（无需辅助功能权限）
 
   private var externalDisplayCard: some View {
-    glassCard {
+    GlassCard {
       VStack(spacing: 8) {
         HStack(spacing: 6) {
           Text("外接显示器")
@@ -110,7 +110,7 @@ struct CommonFeaturesSettingsView: View {
           }
         }
 
-        if let msg = controller.lastMessage ?? controller.blockedReason {
+        if let msg = controller.lastMessage ?? (controller.hasExternalDisplay ? controller.blockedReason : nil) {
           Text(msg)
             .font(.system(size: 10))
             .foregroundColor(controller.lastMessage == nil
@@ -134,7 +134,7 @@ struct CommonFeaturesSettingsView: View {
   // MARK: - 2. 清理模式
 
   private var cleaningModeCard: some View {
-    glassCard {
+    GlassCard {
       HStack(spacing: 10) {
         Text("🧹")
           .font(.system(size: 18))
@@ -184,7 +184,7 @@ struct CommonFeaturesSettingsView: View {
   // MARK: - 3. 窗口吸附
 
   private var edgeDockCard: some View {
-    glassCard {
+    GlassCard {
       HStack(spacing: 10) {
         Image(systemName: "sidebar.left")
           .font(.system(size: 13))
@@ -238,27 +238,13 @@ struct CommonFeaturesSettingsView: View {
         accessibilityService.requestScreenRecordingPermission()
       }
     }) {
-      Text("去授权")
-        .font(.system(size: 11, weight: .medium))
+      Text(!accessibilityService.isAccessibilityTrusted ? "授辅助功能" : "授录屏权限")
+        .font(.system(size: 10.5, weight: .medium))
         .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1))
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 9)
         .padding(.vertical, 5)
         .background(Capsule().fill(Color.white.opacity(0.1)))
     }
     .buttonStyle(.plain)
-  }
-
-  // MARK: - Builders
-
-  private func glassCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-    content()
-      .background(
-        RoundedRectangle(cornerRadius: 14)
-          .fill(Color.black.opacity(0.4))
-          .overlay(
-            RoundedRectangle(cornerRadius: 14)
-              .stroke(Color.white.opacity(0.1), lineWidth: 0.5)
-          )
-      )
   }
 }

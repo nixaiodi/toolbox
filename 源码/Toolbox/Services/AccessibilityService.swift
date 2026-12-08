@@ -110,6 +110,12 @@ class AccessibilityService: NSObject, ObservableObject {
 
   /// 申请/释放权限兜底轮询租约（模块开启且需要对应权限时申请，关闭时释放）
   func setPollingDemand(owner: String, required: Bool) {
+    guard Thread.isMainThread else {
+      DispatchQueue.main.async { [weak self] in
+        self?.setPollingDemand(owner: owner, required: required)
+      }
+      return
+    }
     if required {
       _ = pollingLeaseRegistry.acquire(service: .accessibilityPolling, owner: owner)
       if !allPermissionsGranted {
@@ -123,14 +129,20 @@ class AccessibilityService: NSObject, ObservableObject {
   }
 
   func startPeriodicCheck() {
+    guard Thread.isMainThread else {
+      DispatchQueue.main.async { [weak self] in self?.startPeriodicCheck() }
+      return
+    }
     guard permissionCheckTimer == nil, !allPermissionsGranted else { return }
     // 若已有显式租约表但当前无任何模块需要权限，跳过轮询
     let hasExplicitNoDemand = !pollingLeaseRegistry.isActive(.accessibilityPolling) && hasRegisteredDemands
     guard !hasExplicitNoDemand else { return }
-    permissionCheckTimer = Timer.scheduledTimer(withTimeInterval: periodicCheckInterval, repeats: true) { [weak self] _ in
+    let timer = Timer.scheduledTimer(withTimeInterval: periodicCheckInterval, repeats: true) { [weak self] _ in
       guard !(self?.isSleeping ?? true) else { return }
       self?.performPeriodicCheck()
     }
+    timer.tolerance = 1.0
+    permissionCheckTimer = timer
   }
 
   /// 是否接入了模块需求登记（未登记前保持兼容行为）

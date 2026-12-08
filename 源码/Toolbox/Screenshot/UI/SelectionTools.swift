@@ -22,8 +22,12 @@ extension SelectionView {
     /// - 马赛克/橡皮的矩形⇄画笔改由面板点选（决策#5：三段式循环废除）
     @discardableResult
     func applyToolSelection(_ kind: ToolKind?) -> String? {
-        if kind != nil, ocr.isActiveOrLoading {
-            exitOCRMode()
+        if kind != nil {
+            if ocr.isActiveOrLoading {
+                exitOCRMode()
+            } else {
+                ocr.clearToastOnly(on: self)
+            }
         }
         // 切工具前落库进行中的滚轮/滑条调整与打开中的行内编辑器
         commitWidthEdit()

@@ -19,7 +19,7 @@ import CoreGraphics
 func CGSMainConnectionID() -> CInt
 
 @_silgen_name("CGSSetWindowAlpha")
-private func CGSSetWindowAlpha(_ cid: CInt, _ wid: CInt, _ alpha: Float) -> CGError
+func CGSSetWindowAlpha(_ cid: CInt, _ wid: CInt, _ alpha: Float) -> CGError
 
 
 // MARK: - Identified Window (during drag)
@@ -2643,9 +2643,11 @@ class EdgeDockCoordinator {
     return AXUIElementSetAttributeValue(ax, kAXPositionAttribute as CFString, value) == .success
   }
 
-  func setAXSize(_ ax: AXUIElement, size: CGSize) {
+  @discardableResult
+  func setAXSize(_ ax: AXUIElement, size: CGSize) -> Bool {
     var sz = size
-    if let value = AXValueCreate(.cgSize, &sz) { AXUIElementSetAttributeValue(ax, kAXSizeAttribute as CFString, value) }
+    guard let value = AXValueCreate(.cgSize, &sz) else { return false }
+    return AXUIElementSetAttributeValue(ax, kAXSizeAttribute as CFString, value) == .success
   }
 
   // MARK: - Coordinate Conversion

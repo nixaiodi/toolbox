@@ -114,6 +114,9 @@ final class ExternalDisplaySleepController: ObservableObject {
   /// Popover 每次打开时刷新（显示器热插拔的兜底；正常由系统通知驱动）
   func refreshNow() {
     refreshDisplays()
+    if !displays.isEmpty && !hardwareAvailable {
+      probeHardwareAsync()
+    }
   }
 
   // MARK: - 对外动作

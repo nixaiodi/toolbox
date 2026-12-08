@@ -31,14 +31,24 @@ final class ClipboardCoordinator {
   }
 
   deinit {
-    stop()
+    if Thread.isMainThread {
+      stop()
+    }
   }
 
   func start() {
     guard !started else { return }
     started = true
 
-    // 绑定设置面板回调
+    store.onItemsRemoved = { removedIDs in
+      for id in removedIDs {
+        ClipboardHeldManager.shared.close(id: id)
+      }
+    }
+    monitor.onWillPauseForSleep = { [weak self] in
+      self?.store.flushSync()
+    }
+
     ClipboardSettingsView.onOpenFolder = {
       let dir = ToolboxStorage.clipboardDirectory
       ToolboxStorage.ensureProtectedDirectory(dir)
@@ -47,13 +57,19 @@ final class ClipboardCoordinator {
     ClipboardSettingsView.onClearHistory = { [weak self] in
       self?.store.clearAll(keepPinned: false)
     }
+    ClipboardSettingsView.onApplyHotkey = { [weak self] combo in
+      self?.applyHotkey(combo) ?? false
+    }
 
     // 启动低功耗监测
     monitor.start()
 
-    // 注册呼出热键（按快捷键即时核对一次剪贴板后再展开）
+    // 注册呼出热键（录制热键期间抑制触发，按快捷键即时核对一次剪贴板后再展开）
     hotkeyManager.onTrigger = { [weak self] in
-      guard let self, !self.settingsService.isPaused, !self.settingsService.isCleaningModeActive else { return }
+      guard let self,
+            !HotkeyRecordingHelper.isRecording,
+            !self.settingsService.isPaused,
+            !self.settingsService.isCleaningModeActive else { return }
       self.monitor.checkNow()
       self.panelController.toggle()
     }
@@ -81,16 +97,14 @@ final class ClipboardCoordinator {
       }
       .store(in: &cancellables)
 
-    Publishers.CombineLatest(
-      settingsService.$clipboardHotkeyKeyCode,
-      settingsService.$clipboardHotkeyModifiers
-    )
-    .dropFirst()
-    .receive(on: DispatchQueue.main)
-    .sink { [weak self] _, _ in
-      self?.registerConfiguredHotkey()
-    }
-    .store(in: &cancellables)
+    settingsService.$clipboardHotkey
+      .dropFirst()
+      .removeDuplicates()
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.registerConfiguredHotkey()
+      }
+      .store(in: &cancellables)
 
     Logger.info("剪贴板（晾衣绳）模块已启动", module: "Clipboard")
   }
@@ -100,13 +114,16 @@ final class ClipboardCoordinator {
     started = false
     cancellables.removeAll()
     hotkeyManager.unregister()
+    monitor.onWillPauseForSleep = nil
     monitor.stop()
-    panelController.teardown()
+    panelController.teardown(flushPendingDeletes: true)
+    store.onItemsRemoved = nil
     ClipboardHeldManager.shared.closeAll()
     store.flushSync()
 
     ClipboardSettingsView.onOpenFolder = nil
     ClipboardSettingsView.onClearHistory = nil
+    ClipboardSettingsView.onApplyHotkey = nil
     Logger.info("剪贴板（晾衣绳）模块已彻底关闭与释放", module: "Clipboard")
   }
 
@@ -114,16 +131,23 @@ final class ClipboardCoordinator {
     store.flushSync()
   }
 
+  /// 试注册并原子更新热键（失败保留原热键并返回 false，绝不静默回退导致 UI 失真）
+  @discardableResult
+  func applyHotkey(_ combo: HotkeyCombo) -> Bool {
+    guard hotkeyManager.register(combo: combo) else {
+      return false
+    }
+    settingsService.clipboardHotkey = combo
+    return true
+  }
+
   private func registerConfiguredHotkey() {
-    let combo = HotkeyCombo(
-      keyCode: UInt32(settingsService.clipboardHotkeyKeyCode),
-      modifiers: UInt32(settingsService.clipboardHotkeyModifiers)
-    )
+    let combo = settingsService.clipboardHotkey
     if !hotkeyManager.register(combo: combo) {
-      // 若默认组合（如 ⌥V）被其他应用占用，回退 ⌃⌥V 尝试保底
       let fallback = HotkeyCombo(keyCode: combo.keyCode, modifiers: HotkeyCombo.control | HotkeyCombo.option)
-      if fallback != combo {
-        _ = hotkeyManager.register(combo: fallback)
+      if fallback != combo, hotkeyManager.register(combo: fallback) {
+        settingsService.clipboardHotkey = fallback
+        Logger.warning("剪贴板热键 \(combo.displayFull) 被占用，已自动切换为 \(fallback.displayFull)", module: "Clipboard")
       }
     }
   }

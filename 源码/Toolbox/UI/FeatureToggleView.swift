@@ -12,7 +12,7 @@ struct FeatureToggleView: View {
 
   var body: some View {
     VStack(spacing: 12) {
-      glassCard {
+      GlassCard {
         VStack(spacing: 0) {
           HStack(spacing: 5) {
             Text("快捷键功能")
@@ -50,7 +50,7 @@ struct FeatureToggleView: View {
         }
       }
 
-      glassCard {
+      GlassCard {
         VStack(spacing: 0) {
           HStack(spacing: 5) {
             Text("关窗动效（实验）")
@@ -142,20 +142,6 @@ struct FeatureToggleView: View {
     .onAppear {
       MCExitEffectCoordinator.shared.prepareIfNeeded()
     }
-  }
-
-  // MARK: - Glass Card
-
-  private func glassCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-    content()
-      .background(
-        RoundedRectangle(cornerRadius: 14)
-          .fill(Color.black.opacity(0.4))
-          .overlay(
-            RoundedRectangle(cornerRadius: 14)
-              .stroke(Color.white.opacity(0.1), lineWidth: 0.5)
-          )
-      )
   }
 
   // MARK: - Setting Row

@@ -35,6 +35,7 @@ struct HelpTooltipButton: View {
       )
       .contentShape(Circle().inset(by: -4))
       .background(HelpAnchorProbe(anchorView: $anchorView))
+      .accessibilityLabel("\(title)：\(tips.joined(separator: "；"))")
       .onHover { inside in
         hovering = inside
         if inside, let view = anchorView, let win = view.window {
@@ -45,7 +46,8 @@ struct HelpTooltipButton: View {
             title: title,
             tips: tips,
             warning: warning,
-            anchorScreenRect: screenRect
+            anchorScreenRect: screenRect,
+            hostWindowFrame: win.frame
           )
         } else {
           HelpTooltipPanel.shared.hide(owner: id)
@@ -89,7 +91,14 @@ private final class HelpTooltipPanel {
 
   private init() {}
 
-  func show(owner: UUID, title: String, tips: [String], warning: String?, anchorScreenRect: NSRect) {
+  func show(
+    owner: UUID,
+    title: String,
+    tips: [String],
+    warning: String?,
+    anchorScreenRect: NSRect,
+    hostWindowFrame: NSRect?
+  ) {
     currentOwner = owner
 
     let content = HelpTooltipContentView(title: title, tips: tips, warning: warning)
@@ -101,9 +110,17 @@ private final class HelpTooltipPanel {
     let p = ensurePanel()
     hosting.frame = NSRect(x: 0, y: 0, width: width, height: height)
     p.contentView = hosting
+    p.contentView?.layoutSubtreeIfNeeded()
 
-    let frame = placedFrame(size: NSSize(width: width, height: height), anchor: anchorScreenRect)
-    p.setFrame(frame, display: true)
+    let (frame, screen) = placedFrame(
+      size: NSSize(width: width, height: height),
+      anchor: anchorScreenRect,
+      hostWindowFrame: hostWindowFrame
+    )
+    p.setFrame(frame, display: false)
+    if let screen {
+      WindowBackingScale.apply(p, for: screen)
+    }
     p.alphaValue = 1
     p.orderFrontRegardless()
   }
@@ -135,21 +152,29 @@ private final class HelpTooltipPanel {
     return p
   }
 
-  private func placedFrame(size: NSSize, anchor: NSRect) -> NSRect {
+  private func placedFrame(
+    size: NSSize,
+    anchor: NSRect,
+    hostWindowFrame: NSRect?
+  ) -> (NSRect, NSScreen?) {
     let screen = NSScreen.screens.first { $0.frame.intersects(anchor) } ?? NSScreen.main ?? NSScreen.screens.first
     let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
-    // 优先放在按钮右侧，空间不足放左侧
+    // 优先放在按钮右侧（或 Popover 外侧），若右侧贴屏边且左侧向内会遮挡主面板，则向 Popover 左外侧弹出
     var x = anchor.maxX + 10
     if x + size.width > visible.maxX - 8 {
-      x = anchor.minX - size.width - 10
+      if let hostFrame = hostWindowFrame, hostFrame.minX - size.width - 10 >= visible.minX + 8 {
+        x = hostFrame.minX - size.width - 10
+      } else {
+        x = anchor.minX - size.width - 10
+      }
     }
     x = max(visible.minX + 8, min(x, visible.maxX - size.width - 8))
 
     var y = anchor.midY - size.height / 2
     y = max(visible.minY + 8, min(y, visible.maxY - size.height - 8))
 
-    return NSRect(x: x.rounded(), y: y.rounded(), width: size.width, height: size.height)
+    return (NSRect(x: x.rounded(), y: y.rounded(), width: size.width, height: size.height), screen)
   }
 }
 

@@ -139,6 +139,25 @@ enum ScreenshotOCRPolicyTests {
     let spacePos = ScreenshotOCRPolicy.hitTest(lines: [repairedLine], pointNorm: CGPoint(x: repaired[12].midX, y: originY + charH * 0.5))
     assertEqual(spacePos, ScreenshotOCRTextPos(lineIndex: 0, charIndex: 12), "空格区应精确命中该空格索引")
 
+    // 6. 竖排文本插值与 midY 命中测试
+    let vBox = CGRect(x: 0.20, y: 0.30, width: 0.04, height: 0.30)
+    let vRaw: [CGRect?] = [
+      CGRect(x: 0.20, y: 0.54, width: 0.04, height: 0.05),
+      CGRect(x: 0.0, y: 1.0, width: 0.0, height: 0.0), // 空格哨兵
+      CGRect(x: 0.20, y: 0.42, width: 0.04, height: 0.05),
+    ]
+    let vRepaired = ScreenshotOCRPolicy.repairCharBoxes(vRaw, lineBoundingBox: vBox)
+    assertEqual(vRepaired.count, 3, "竖排字符框数应一致")
+    assertTrue(vRepaired[1].minY >= 0.469 && vRepaired[1].maxY <= 0.541 && abs(vRepaired[1].minX - 0.20) < 0.01,
+               "竖排空格应垂直插值于上下两字之间")
+    let vLine = ScreenshotOCRLine(
+      text: "天 地",
+      boundingBox: vBox,
+      chars: zip("天 地", vRepaired).map { ScreenshotOCRCharBox(character: String($0), boundingBox: $1) }
+    )
+    let vHit = ScreenshotOCRPolicy.hitTest(lines: [vLine], pointNorm: CGPoint(x: 0.22, y: 0.44))
+    assertEqual(vHit, ScreenshotOCRTextPos(lineIndex: 0, charIndex: 2), "竖排应按 midY 精准命中下方字符")
+
     print("SCREENSHOT_OCR_POLICY_OK")
   }
 }

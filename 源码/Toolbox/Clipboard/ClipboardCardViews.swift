@@ -26,6 +26,12 @@ final class ClotheslineViewModel: ObservableObject {
   }
 }
 
+private struct ClotheslineRenderEntry: Identifiable {
+  let index: Int
+  let item: ClipboardItem
+  var id: UUID { item.id }
+}
+
 // MARK: - 主晾衣绳视图
 
 struct ClotheslineView: View {
@@ -33,7 +39,7 @@ struct ClotheslineView: View {
   @ObservedObject var vm: ClotheslineViewModel
 
   let onCardClick: (ClipboardItem) -> Void
-  let onCardDoubleClick: (ClipboardItem) -> Void
+  let onCardOpen: (ClipboardItem) -> Void
   let onDelete: ([UUID]) -> Void
   let onTogglePin: (UUID) -> Void
   let onHold: (ClipboardItem) -> Void
@@ -44,12 +50,18 @@ struct ClotheslineView: View {
   let onRequestSearchFocus: () -> Void
   let onDismiss: () -> Void
 
+  private var trimmedQuery: String {
+    vm.query.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private var isFiltering: Bool {
+    !trimmedQuery.isEmpty
+  }
+
   private var filteredItems: [ClipboardItem] {
     let all = store.items
-    guard !vm.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-      return all
-    }
-    return all.filter { vm.fallingIDs.contains($0.id) || store.matchesQuery($0, query: vm.query) }
+    guard isFiltering else { return all }
+    return all.filter { vm.fallingIDs.contains($0.id) || store.matchesQuery($0, query: trimmedQuery) }
   }
 
   private var pageResult: (items: [ClipboardItem], hiddenOlderCount: Int) {
@@ -70,11 +82,11 @@ struct ClotheslineView: View {
       let page = pageResult
       let shownItems = page.items
       let hiddenOlderCount = page.hiddenOlderCount
-      let pinnedLeadCount = vm.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      let pinnedLeadCount = !isFiltering
         ? shownItems.prefix { $0.isPinned }.count
         : 0
       let scroll = vm.scrollOffset
-      let kx = vm.query.isEmpty
+      let kx = !isFiltering
         ? knotX(items: shownItems, width: width, scroll: scroll, pinned: pinnedLeadCount)
         : nil
       let renderIndices = ClotheslineLayoutPolicy.visibleRenderIndices(
@@ -84,6 +96,7 @@ struct ClotheslineView: View {
         scrollOffset: scroll,
         pinnedCount: pinnedLeadCount
       )
+      let renderEntries = renderIndices.map { ClotheslineRenderEntry(index: $0, item: shownItems[$0]) }
       let anchorsPinned = pinnedLeadCount > 0 && pinnedLeadCount < vm.visibleCount - 1 && shownItems.count > vm.visibleCount
 
       ZStack(alignment: .topLeading) {
@@ -134,9 +147,10 @@ struct ClotheslineView: View {
           }
         }
 
-        // 视口裁剪：仅挂载当前屏幕可见区间内的卡片（几十上百条也不降帧、不提前解码图片）
-        ForEach(renderIndices, id: \.self) { index in
-          let item = shownItems[index]
+        // 视口裁剪 + 按 item.id 稳定标识（滚动/删改绝不串状态）
+        ForEach(renderEntries) { entry in
+          let index = entry.index
+          let item = entry.item
           let x = ClotheslineLayoutPolicy.cardCenterX(
             index: index,
             count: shownItems.count,
@@ -158,10 +172,11 @@ struct ClotheslineView: View {
             store: store,
             vm: vm,
             onClick: { onCardClick(item) },
-            onDoubleClick: { onCardDoubleClick(item) },
+            onCmdOpen: { onCardOpen(item) },
             onDelete: {
               if vm.selectedIDs.contains(item.id) && vm.selectedIDs.count > 1 {
-                onDelete(Array(vm.selectedIDs))
+                let ordered = store.items.map(\.id).filter { vm.selectedIDs.contains($0) }
+                onDelete(ordered)
               } else {
                 onDelete([item.id])
               }
@@ -169,8 +184,12 @@ struct ClotheslineView: View {
             onTogglePin: { onTogglePin(item.id) },
             onHold: { onHold(item) },
             onCopyPath: {
-              let targets = vm.selectedIDs.contains(item.id) ? Array(vm.selectedIDs) : [item.id]
-              onCopyPath(targets)
+              if vm.selectedIDs.contains(item.id) && vm.selectedIDs.count > 1 {
+                let ordered = store.items.map(\.id).filter { vm.selectedIDs.contains($0) }
+                onCopyPath(ordered)
+              } else {
+                onCopyPath([item.id])
+              }
             },
             onClearLoose: onClearLoose
           )
@@ -224,7 +243,7 @@ struct ClotheslineView: View {
   }
 
   private func emptyHint(width: CGFloat) -> some View {
-    let text = vm.query.isEmpty ? "复制文本、链接或图片后，内容会挂在这里" : "未找到匹配的剪贴板记录"
+    let text = !isFiltering ? "复制文本、链接或图片后，内容会挂在这里" : "未找到匹配的剪贴板记录"
     return Text(text)
       .font(.system(size: 12, weight: .medium, design: .rounded))
       .foregroundStyle(.secondary)
@@ -466,7 +485,7 @@ struct ClipboardCardItemView: View {
   @ObservedObject var vm: ClotheslineViewModel
 
   let onClick: () -> Void
-  let onDoubleClick: () -> Void
+  let onCmdOpen: () -> Void
   let onDelete: () -> Void
   let onTogglePin: () -> Void
   let onHold: () -> Void
@@ -475,7 +494,7 @@ struct ClipboardCardItemView: View {
 
   @State private var swing: Double = 0
   @State private var hovering = false
-  @State private var arrived = false
+  @State private var arrived = true
 
   private var copied: Bool { vm.copiedID == item.id }
   private var selected: Bool { vm.selectedIDs.contains(item.id) }
@@ -545,7 +564,8 @@ struct ClipboardCardItemView: View {
           ClipboardCardInteractionOverlay(
             item: item,
             fileURL: store.fileURL(for: item),
-            dragImage: store.thumbnail(for: item) ?? NSImage(size: contentSize),
+            dragImage: item.kind == .image ? store.thumbnail(for: item) : nil,
+            allowCornerAction: hovering && !dragging,
             onClick: {
               if vm.selectedIDs.contains(item.id) && vm.selectedIDs.count > 1 {
                 onClick()
@@ -559,7 +579,7 @@ struct ClipboardCardItemView: View {
                 vm.selectedIDs.remove(item.id)
               }
             },
-            onDoubleClick: onDoubleClick,
+            onCmdOpen: onCmdOpen,
             onCornerButton: {
               if item.isPinned {
                 onTogglePin()
@@ -573,7 +593,11 @@ struct ClipboardCardItemView: View {
             onHold: onHold,
             onCopyPath: onCopyPath,
             onDelete: onDelete,
-            onClearLoose: onClearLoose
+            onClearLoose: onClearLoose,
+            dragTextProvider: { [weak store] in
+              guard let store, item.kind != .image else { return nil }
+              return store.fullText(for: item)
+            }
           )
         )
         .overlay(alignment: .bottom) {
@@ -600,12 +624,13 @@ struct ClipboardCardItemView: View {
     .rotationEffect(.degrees(falling && !reduceMotion ? 16 : 0), anchor: .top)
     .animation(falling ? .easeIn(duration: 0.35) : .spring(response: 0.42, dampingFraction: 0.72), value: falling)
     .onAppear {
-      if reduceMotion {
-        arrived = true
-      } else {
-        swing = 10
+      if !reduceMotion && !vm.revealed {
+        arrived = false
+        swing = 8
         withAnimation(.spring(response: 0.42, dampingFraction: 0.72)) { arrived = true }
         withAnimation(.interpolatingSpring(stiffness: 44, damping: 2.6)) { swing = 0 }
+      } else {
+        arrived = true
       }
     }
     .onChange(of: vm.gustTick) { _, _ in
@@ -747,10 +772,11 @@ struct ClipboardNoteCardView: View {
 struct ClipboardCardInteractionOverlay: NSViewRepresentable {
   let item: ClipboardItem
   let fileURL: URL
-  let dragImage: NSImage
+  let dragImage: NSImage?
+  let allowCornerAction: Bool
   let onClick: () -> Void
   let onShiftClick: () -> Void
-  let onDoubleClick: () -> Void
+  let onCmdOpen: () -> Void
   let onCornerButton: () -> Void
   let onDragStart: () -> Void
   let onDragEnd: () -> Void
@@ -759,6 +785,7 @@ struct ClipboardCardInteractionOverlay: NSViewRepresentable {
   let onCopyPath: () -> Void
   let onDelete: () -> Void
   let onClearLoose: () -> Void
+  let dragTextProvider: () -> String?
 
   func makeNSView(context: Context) -> CardGrabNSView {
     let view = CardGrabNSView()
@@ -774,9 +801,10 @@ struct ClipboardCardInteractionOverlay: NSViewRepresentable {
     view.item = item
     view.fileURL = fileURL
     view.dragImage = dragImage
+    view.allowCornerAction = allowCornerAction
     view.onClick = onClick
     view.onShiftClick = onShiftClick
-    view.onDoubleClick = onDoubleClick
+    view.onCmdOpen = onCmdOpen
     view.onCornerButton = onCornerButton
     view.onDragStart = onDragStart
     view.onDragEnd = onDragEnd
@@ -785,6 +813,7 @@ struct ClipboardCardInteractionOverlay: NSViewRepresentable {
     view.onCopyPath = onCopyPath
     view.onDelete = onDelete
     view.onClearLoose = onClearLoose
+    view.dragTextProvider = dragTextProvider
   }
 }
 
@@ -792,9 +821,10 @@ final class CardGrabNSView: NSView, NSDraggingSource {
   var item: ClipboardItem?
   var fileURL: URL?
   var dragImage: NSImage?
+  var allowCornerAction = false
   var onClick: (() -> Void)?
   var onShiftClick: (() -> Void)?
-  var onDoubleClick: (() -> Void)?
+  var onCmdOpen: (() -> Void)?
   var onCornerButton: (() -> Void)?
   var onDragStart: (() -> Void)?
   var onDragEnd: (() -> Void)?
@@ -803,28 +833,27 @@ final class CardGrabNSView: NSView, NSDraggingSource {
   var onCopyPath: (() -> Void)?
   var onDelete: (() -> Void)?
   var onClearLoose: (() -> Void)?
+  var dragTextProvider: (() -> String?)?
 
   private var mouseDownPoint: NSPoint?
+  private var pressedCornerButton = false
   private var didDrag = false
 
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+  private var cornerRect: NSRect {
+    NSRect(x: 0, y: bounds.height - 28, width: 28, height: 28)
+  }
 
   override func mouseDown(with event: NSEvent) {
     didDrag = false
     let pt = convert(event.locationInWindow, from: nil)
     mouseDownPoint = pt
-
-    // 左上角关闭/取消固定热区
-    let cornerRect = NSRect(x: 0, y: bounds.height - 28, width: 28, height: 28)
-    if cornerRect.contains(pt) {
-      onCornerButton?()
-      mouseDownPoint = nil
-      return
-    }
+    pressedCornerButton = allowCornerAction && cornerRect.contains(pt)
   }
 
   override func mouseDragged(with event: NSEvent) {
-    guard let start = mouseDownPoint, !didDrag else { return }
+    guard let start = mouseDownPoint, !didDrag, !pressedCornerButton else { return }
     let current = convert(event.locationInWindow, from: nil)
     let dist = hypot(current.x - start.x, current.y - start.y)
     guard dist > 6, let url = fileURL else { return }
@@ -834,22 +863,35 @@ final class CardGrabNSView: NSView, NSDraggingSource {
     onDragStart?()
 
     let pbItem = NSPasteboardItem()
+    if let text = dragTextProvider?(), !text.isEmpty {
+      pbItem.setString(text, forType: .string)
+    }
     pbItem.setString(url.absoluteString, forType: .fileURL)
     let draggingItem = NSDraggingItem(pasteboardWriter: pbItem)
-    let preview = dragImage ?? NSImage(size: bounds.size)
+    let preview = dragImage ?? makeTextDragPreview(size: bounds.size)
     draggingItem.setDraggingFrame(bounds.insetBy(dx: 8, dy: 8), contents: preview)
     beginDraggingSession(with: [draggingItem], event: event, source: self)
   }
 
   override func mouseUp(with event: NSEvent) {
-    defer { mouseDownPoint = nil }
-    guard mouseDownPoint != nil, !didDrag else { return }
-    if event.modifierFlags.contains(.shift) {
-      onShiftClick?()
+    defer {
+      mouseDownPoint = nil
+      pressedCornerButton = false
+    }
+    let pt = convert(event.locationInWindow, from: nil)
+    if pressedCornerButton {
+      if cornerRect.contains(pt) {
+        onCornerButton?()
+      }
       return
     }
-    if event.clickCount >= 2 {
-      onDoubleClick?()
+    guard mouseDownPoint != nil, !didDrag else { return }
+    if event.modifierFlags.contains(.command) {
+      onCmdOpen?()
+      return
+    }
+    if event.modifierFlags.contains(.shift) {
+      onShiftClick?()
       return
     }
     onClick?()
@@ -858,22 +900,46 @@ final class CardGrabNSView: NSView, NSDraggingSource {
   override func menu(for event: NSEvent) -> NSMenu? {
     guard let item else { return nil }
     let menu = NSMenu()
-    menu.addItem(ClipboardClosureMenuItem(title: "复制") { [weak self] in self?.onClick?() })
-    menu.addItem(ClipboardClosureMenuItem(title: "复制文件路径") { [weak self] in self?.onCopyPath?() })
+    menu.addItem(ClosureMenuItem(title: "复制") { [weak self] in self?.onClick?() })
+    menu.addItem(ClosureMenuItem(title: "复制文件路径") { [weak self] in self?.onCopyPath?() })
     if item.kind == .link, let url = item.linkURL {
-      menu.addItem(ClipboardClosureMenuItem(title: "在浏览器打开") { NSWorkspace.shared.open(url) })
+      menu.addItem(ClosureMenuItem(title: "在浏览器打开 (⌘点击)") { NSWorkspace.shared.open(url) })
+    } else {
+      menu.addItem(ClosureMenuItem(title: "用默认应用打开 (⌘点击)") { [weak self] in self?.onCmdOpen?() })
     }
     menu.addItem(.separator())
-    menu.addItem(ClipboardClosureMenuItem(title: item.isPinned ? "取消钉住" : "钉到绳结左侧") { [weak self] in
+    menu.addItem(ClosureMenuItem(title: item.isPinned ? "取消钉住" : "钉到绳结左侧") { [weak self] in
       self?.onTogglePin?()
     })
-    menu.addItem(ClipboardClosureMenuItem(title: "摘下桌面悬浮") { [weak self] in
+    menu.addItem(ClosureMenuItem(title: "摘下桌面悬浮") { [weak self] in
       self?.onHold?()
     })
     menu.addItem(.separator())
-    menu.addItem(ClipboardClosureMenuItem(title: "删除") { [weak self] in self?.onDelete?() })
-    menu.addItem(ClipboardClosureMenuItem(title: "清空未钉住条目") { [weak self] in self?.onClearLoose?() })
+    menu.addItem(ClosureMenuItem(title: "删除") { [weak self] in self?.onDelete?() })
+    menu.addItem(ClosureMenuItem(title: "清空未钉住条目") { [weak self] in self?.onClearLoose?() })
     return menu
+  }
+
+  private func makeTextDragPreview(size: NSSize) -> NSImage {
+    let w = max(90, size.width - 16)
+    let h = max(64, size.height - 16)
+    let img = NSImage(size: NSSize(width: w, height: h), flipped: false) { rect in
+      let path = NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10)
+      NSColor(white: 0.16, alpha: 0.90).setFill()
+      path.fill()
+      NSColor.white.withAlphaComponent(0.32).setStroke()
+      path.lineWidth = 0.8
+      path.stroke()
+      let title = (self.item?.previewTitle.isEmpty == false ? self.item?.previewTitle : self.item?.previewBody) ?? "剪贴板文本"
+      let attrs: [NSAttributedString.Key: Any] = [
+        .font: NSFont.systemFont(ofSize: 10.5, weight: .medium),
+        .foregroundColor: NSColor.white,
+      ]
+      let str = NSAttributedString(string: String(title.prefix(48)), attributes: attrs)
+      str.draw(in: rect.insetBy(dx: 8, dy: 8))
+      return true
+    }
+    return img
   }
 
   func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
@@ -882,24 +948,5 @@ final class CardGrabNSView: NSView, NSDraggingSource {
 
   func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
     onDragEnd?()
-  }
-}
-
-private final class ClipboardClosureMenuItem: NSMenuItem {
-  private let handler: () -> Void
-
-  init(title: String, handler: @escaping () -> Void) {
-    self.handler = handler
-    super.init(title: title, action: #selector(trigger), keyEquivalent: "")
-    self.target = self
-  }
-
-  @available(*, unavailable)
-  required init(coder: NSCoder) {
-    fatalError("init(coder:) has not been implemented")
-  }
-
-  @objc private func trigger() {
-    handler()
   }
 }

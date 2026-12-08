@@ -460,7 +460,7 @@ final class SelectionView: NSView {
             }
 
         case .annotating:
-            if ocrHandleKeyDown(with: event) { needsDisplay = true; return }
+            if ocrHandleKeyDown(with: event) { return }
             // ⌘Z/⇧⌘Z 必须抢先判定：Z 键 keyCode=6，若先进入下方备用位静默分支，
             // 撤销快捷键会被整体吞掉（2026-08-25 用户报告 ⌘Z 无法撤销的根因）。
             // ⚠ 按住 ⇧ 时 charactersIgnoringModifiers 为大写 "Z"，须同时接纳，
@@ -657,6 +657,8 @@ final class SelectionView: NSView {
         // 时不再返回 nil——旧行为=静默不写剪贴板，用户粘贴到的还是上一张。
         // 兜底退回本屏整帧；标注坐标是相对选区的，换成整帧后位置不再成立，故一并放弃，
         // 并在日志里写明（宁可多截一圈，也绝不把「这一张」丢掉）。
+        // 兜底退回本屏整帧；同步清空旧局部像素缓存避免 OCR/预览误用过时裁剪框
+        cachedCropPixel = nil
         Logger.warning("截图导出：选区裁剪越界（sel=\(Int(sel.width))x\(Int(sel.height))@\(Int(sel.minX)),\(Int(sel.minY))，冻结帧=\(frozenFrame.image.width)x\(frozenFrame.image.height)px）→ 退回本屏整帧，本次标注不参与合成", module: "Screenshot")
         return ExportSnapshot(
             base: frozenFrame.image,
@@ -989,7 +991,7 @@ final class SelectionView: NSView {
 
     /// 按住绘制时滚动滚轮（触控板双指）实时调粗细/字号——事件驱动，无定时器
     override public func scrollWheel(with event: NSEvent) {
-        guard phase == .annotating else { super.scrollWheel(with: event); return }
+        guard phase == .annotating, !ocr.isActiveOrLoading else { super.scrollWheel(with: event); return }
         // 选中已有标注 → 滚轮直接调整它（用户主路径）
         if let idx = selectedIndex, engine.items.indices.contains(idx) {
             // 框选马赛克的 width 无视觉意义：滚轮跳过（防无感改动全局粗细）

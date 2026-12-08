@@ -194,6 +194,51 @@ enum ClipboardFilterPolicyTests {
     assertTrue(ClipboardFilterPolicy.looksLikeCode(code), "应识别代码缩进与花括号")
     assertTrue(ClipboardFilterPolicy.looksLikeMarkdown("# 标题\n- 项目一"), "应识别 Markdown 标题与列表")
 
+    // 8. 敏感密码管理器兜底拦截（未写 ConcealedType 时）与前置载荷跳读判定
+    assertEqual(
+      ClipboardFilterPolicy.classify(
+        isSecureInputEnabled: false,
+        frontmostBundleID: "com.bitwarden.desktop",
+        itemTypeIdentifiers: [["public.utf8-plain-text"]],
+        plainText: "master-password",
+        hasImageRepresentation: false,
+        imageByteCount: 0,
+        textEnabled: true,
+        linksEnabled: true,
+        imagesEnabled: true
+      ),
+      .ignore(.secureInput),
+      "命中敏感密码管理器 BundleID 时应按安全输入拦截"
+    )
+    assertEqual(
+      ClipboardFilterPolicy.shouldReadImagePayload(
+        isSecureInputEnabled: false,
+        itemTypeIdentifiers: [[ClipboardFilterPolicy.selfCopyTypeIdentifier, "public.png"]],
+        plainText: nil,
+        hasImageRepresentation: true,
+        textEnabled: true,
+        imagesEnabled: true
+      ),
+      false,
+      "自身回声标记不得拉取图片二进制载荷"
+    )
+
+    // 9. Word/Pages 富文本（含 RTF + 预览 TIFF + 纯文本）应优先按文本收录，不存成图片
+    assertEqual(
+      ClipboardFilterPolicy.classify(
+        isSecureInputEnabled: false,
+        itemTypeIdentifiers: [["public.rtf", "public.utf8-plain-text", "public.tiff"]],
+        plainText: "项目年度汇报正文",
+        hasImageRepresentation: true,
+        imageByteCount: 18000,
+        textEnabled: true,
+        linksEnabled: true,
+        imagesEnabled: true
+      ),
+      .captureText("项目年度汇报正文"),
+      "带 RTF 的富文本文档选区应优先收录为文本而非渲染 TIFF"
+    )
+
     print("CLIPBOARD_FILTER_POLICY_OK")
   }
 }

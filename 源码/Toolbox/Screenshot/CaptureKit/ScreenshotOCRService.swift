@@ -11,13 +11,18 @@ enum ScreenshotOCRService {
 
   /// 对给定图像执行一次性本地高精度文字识别，并返回按阅读顺序排列的逐字符位置行
   static func recognizeLines(in image: CGImage) -> [ScreenshotOCRLine] {
+    // 1x 屏或超小选区（高/宽不足 100px）自动做 2x 双三次上采样，大幅提升低分屏小字识别率
+    let preparedImage = upscaleIfTiny(image)
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.usesLanguageCorrection = true
     request.automaticallyDetectsLanguage = false
     request.recognitionLanguages = ScreenshotOCRPolicy.recognitionLanguages
+    if min(preparedImage.width, preparedImage.height) < 160 {
+      request.minimumTextHeight = 0.015
+    }
 
-    let handler = VNImageRequestHandler(cgImage: image, options: [:])
+    let handler = VNImageRequestHandler(cgImage: preparedImage, options: [:])
     do {
       try handler.perform([request])
     } catch {
@@ -52,5 +57,30 @@ enum ScreenshotOCRService {
       }
     }
     return ScreenshotOCRPolicy.sortLines(rawLines)
+  }
+
+  private static func upscaleIfTiny(_ image: CGImage) -> CGImage {
+    let w = image.width
+    let h = image.height
+    guard w > 0, h > 0, min(w, h) < 100, max(w, h) <= 2400 else {
+      return image
+    }
+    let nw = w * 2
+    let nh = h * 2
+    guard let cs = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
+          let ctx = CGContext(
+            data: nil,
+            width: nw,
+            height: nh,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+          ) else {
+      return image
+    }
+    ctx.interpolationQuality = .high
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: nw, height: nh))
+    return ctx.makeImage() ?? image
   }
 }

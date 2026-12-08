@@ -125,8 +125,10 @@ final class ScreenshotModule {
     // MARK: - 动作入口（菜单栏 / Popover 调用）
 
     func handle(_ action: HotkeyAction) {
-        // 与其他模块一致：全局「暂停功能」或清理模式锁键盘时不触发截图
-        guard settings?.isPaused != true, settings?.isCleaningModeActive != true else { return }
+        // 与其他模块一致：录制热键、全局「暂停功能」或清理模式锁键盘时不触发截图
+        guard !HotkeyRecordingHelper.isRecording,
+              settings?.isPaused != true,
+              settings?.isCleaningModeActive != true else { return }
         // 单行低频日志（同 [FSBAR] 先例）：验证签名过滤后路由正确性的现场证据
         Logger.info("截图动作触发: \(action.rawValue)", module: "Screenshot")
         switch action {
@@ -143,12 +145,20 @@ final class ScreenshotModule {
     /// 应用新组合：注册 + 持久化 + HUD 反馈。失败（被占用等）返回 false，原组合保持。
     @discardableResult
     func applyCombo(_ action: HotkeyAction, combo: HotkeyCombo) -> Bool {
-        // 禁止将两个截图动作绑定到同一个组合键
+        // 禁止将两个截图动作绑定到同一个组合键，也禁止与剪贴板/系统保留键撞车
         for other in HotkeyAction.allCases where other != action {
             if effectiveCombos[other] == combo {
                 ToastHUD.show("❌ 该组合已被「\(other.displayName)」占用", duration: 2.2)
                 return false
             }
+        }
+        if settings?.enableClipboard == true && HotkeyRecordingHelper.currentClipboardCombo(settings: settings) == combo {
+            ToastHUD.show("❌ 该组合已被剪贴板热键占用", duration: 2.2)
+            return false
+        }
+        if let reserved = HotkeyRecordingHelper.conflictsWithSystemOrModuleReserved(combo) {
+            ToastHUD.show("❌ \(reserved)", duration: 2.2)
+            return false
         }
         do {
             let final = try hotkeys.register(action, combo: combo)

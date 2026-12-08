@@ -53,20 +53,14 @@ final class ToolbarPanel: NSPanel {
         let originX = max(sf.minX + 8,
                           min(sel.midX - size.width / 2, sf.maxX - size.width - 8))
         var originY = sel.minY - margin - size.height               // ① 下方外部
-        let branch: String
         if originY < sf.minY + 8 {                                  // ② 下方放不下 → 上方外部
             let aboveY = sel.maxY + margin
             if aboveY + size.height <= sf.maxY - 8 {
                 originY = aboveY
-                branch = "above"
             } else {                                                // ③ 上下都放不下 → 选区内侧底部
                 originY = max(sf.minY + 8, sel.minY + margin)
-                branch = "inside"
             }
-        } else {
-            branch = "below"
         }
-        NSLog("[FSBAR] snapTo \(branch): sel=\(sel) size=\(size) screen=\(String(describing: sf)) -> x=\(originX) y=\(originY)")
         selectionGlobalRect = sel               // 记录选区：二级面板择优方位要用（内侧/上/下分支）
         setFrameOrigin(NSPoint(x: originX, y: originY))
     }
@@ -99,7 +93,7 @@ final class GradientPillButton: NSButton {
         if pillOn {
             let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
                                     xRadius: 10, yRadius: 10)
-            NSGradient(starting: Spectrum.pill[0], ending: Spectrum.pill[1])!
+            NSGradient(starting: Spectrum.pill[0], ending: Spectrum.pill[1])?
                 .draw(in: path, angle: -45)          // 视觉：左上蓝 → 右下青（CSS 135deg 同向）
             NSColor.white.withAlphaComponent(0.32).setStroke()
             path.lineWidth = 0.8

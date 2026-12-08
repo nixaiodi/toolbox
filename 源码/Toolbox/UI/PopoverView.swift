@@ -88,9 +88,10 @@ struct PopoverView: View {
         .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1))
       }
       welcomeRow(icon: "display", title: "外接屏息屏", detail: "一键只熄灭外接显示器，内建屏继续工作")
-      welcomeRow(icon: "camera.viewfinder", title: "截图与贴图", detail: "区域截图、标注与桌面悬浮贴图")
-      welcomeRow(icon: "rectangle.lefthalf.inset.filled", title: "边缘吸附", detail: "窗口拖到屏幕左右边缘吸附隐藏，悬停预览、单击取回")
-      welcomeRow(icon: "macwindow.on.rectangle", title: "调度中心增强", detail: "调度中心里悬停缩略图可关闭/最小化窗口")
+      welcomeRow(icon: "paperclip", title: "晾衣绳剪贴板", detail: "快捷键在屏幕顶部呼出，支持左右翻页、拖拽与悬浮")
+      welcomeRow(icon: "camera.viewfinder", title: "截图与文字识别", detail: "框选标注、原位 OCR 文字划选复制与桌面悬浮贴图")
+      welcomeRow(icon: "rectangle.lefthalf.inset.filled", title: "窗口吸附与滚轮", detail: "边缘隐藏窗口；独立反转外接鼠标滚轮并平滑惯性")
+      welcomeRow(icon: "macwindow.on.rectangle", title: "调度中心与清理", detail: "悬停缩略图快捷关窗；清理模式锁定键盘防误触")
     }
     .padding(12)
     .background(
@@ -205,15 +206,16 @@ struct PopoverView: View {
 
   private var footerCard: some View {
     VStack(spacing: 0) {
-      HStack {
+      HStack(spacing: 8) {
         settingToggle(label: "暂停", isOn: $settingsService.isPaused)
-        Spacer()
+        Spacer(minLength: 4)
         settingToggle(label: "自启", isOn: $settingsService.autoLaunch)
-        Spacer()
-        HStack(spacing: 5) {
-          Text("翻转滚轮")
-            .font(.system(size: 12))
+        Spacer(minLength: 4)
+        HStack(spacing: 4) {
+          Text("滚轮反转")
+            .font(.system(size: 11.5))
             .lineLimit(1)
+            .minimumScaleFactor(0.85)
             .foregroundColor(.white)
           HelpTooltipButton(
             title: "滚轮方向反转说明",
@@ -223,9 +225,10 @@ struct PopoverView: View {
             ]
           )
           GlassToggle(isOn: $settingsService.enableScrollWheelFlip)
+            .accessibilityLabel("滚轮反转")
         }
       }
-      .padding(.horizontal, 14)
+      .padding(.horizontal, 12)
       .padding(.vertical, 14)
 
       Divider()
@@ -273,12 +276,14 @@ struct PopoverView: View {
   // MARK: - Helpers
 
   private func settingToggle(label: String, isOn: Binding<Bool>) -> some View {
-    HStack(spacing: 7) {
+    HStack(spacing: 5) {
       Text(label)
-        .font(.system(size: 12))
+        .font(.system(size: 11.5))
         .lineLimit(1)
+        .minimumScaleFactor(0.85)
         .foregroundColor(.white)
       GlassToggle(isOn: isOn)
+        .accessibilityLabel(label)
     }
   }
 }
@@ -306,6 +311,8 @@ struct GlassToggle: View {
       }
     }
     .buttonStyle(.plain)
+    .accessibilityValue(isOn ? "已开启" : "已关闭")
+    .accessibilityAddTraits(.isToggle)
   }
 }
 

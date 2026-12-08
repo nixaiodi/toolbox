@@ -125,24 +125,18 @@ class SettingsService: ObservableObject {
     }
   }
 
-  /// 保留上限（25 / 50 / 100，默认 50）
+  /// 保留上限（50 / 100 / 200，默认 200）
   @Published var clipboardMaxItems: Int {
     didSet {
       UserDefaults.standard.set(clipboardMaxItems, forKey: AppSettings.clipboardMaxItems)
     }
   }
 
-  /// 呼出热键键码（默认 V = 9）
-  @Published var clipboardHotkeyKeyCode: Int {
+  /// 呼出热键（原子组合，避免键码与修饰键分步写入引发半更新瞬态）
+  @Published var clipboardHotkey: HotkeyCombo {
     didSet {
-      UserDefaults.standard.set(clipboardHotkeyKeyCode, forKey: AppSettings.clipboardHotkeyKeyCode)
-    }
-  }
-
-  /// 呼出热键修饰键（默认 Option = 0x0800）
-  @Published var clipboardHotkeyModifiers: Int {
-    didSet {
-      UserDefaults.standard.set(clipboardHotkeyModifiers, forKey: AppSettings.clipboardHotkeyModifiers)
+      UserDefaults.standard.set(Int(clipboardHotkey.keyCode), forKey: AppSettings.clipboardHotkeyKeyCode)
+      UserDefaults.standard.set(Int(clipboardHotkey.modifiers), forKey: AppSettings.clipboardHotkeyModifiers)
     }
   }
 
@@ -188,8 +182,9 @@ class SettingsService: ObservableObject {
     self.enableClipboardImages = UserDefaults.standard.object(forKey: AppSettings.enableClipboardImages) as? Bool ?? true
     let savedMax = UserDefaults.standard.object(forKey: AppSettings.clipboardMaxItems) as? Int
     self.clipboardMaxItems = [50, 100, 200].contains(savedMax ?? 0) ? (savedMax ?? 200) : 200
-    self.clipboardHotkeyKeyCode = UserDefaults.standard.object(forKey: AppSettings.clipboardHotkeyKeyCode) as? Int ?? 9
-    self.clipboardHotkeyModifiers = UserDefaults.standard.object(forKey: AppSettings.clipboardHotkeyModifiers) as? Int ?? Int(HotkeyCombo.option)
+    let savedHotKey = UserDefaults.standard.object(forKey: AppSettings.clipboardHotkeyKeyCode) as? Int ?? 9
+    let savedMods = UserDefaults.standard.object(forKey: AppSettings.clipboardHotkeyModifiers) as? Int ?? Int(HotkeyCombo.option)
+    self.clipboardHotkey = HotkeyCombo(keyCode: UInt32(savedHotKey), modifiers: UInt32(savedMods))
     self.enableMCCloseEffect = UserDefaults.standard.object(forKey: AppSettings.enableMCCloseEffect) as? Bool ?? true
     self.mcCloseEffectID = UserDefaults.standard.string(forKey: AppSettings.mcCloseEffectID) ?? MCExitEffectPolicy.randomEffectID
     let savedSpeed = UserDefaults.standard.object(forKey: AppSettings.mcCloseEffectSpeed) as? Double

@@ -10,7 +10,7 @@ final class ClipboardHeldManager {
 
   static let shared = ClipboardHeldManager()
 
-  private var openPanels: [UUID: NSPanel] = [:]
+  private var openPanels: [UUID: HeldClipboardPanel] = [:]
 
   private init() {}
 
@@ -65,21 +65,25 @@ final class ClipboardHeldManager {
       onClose: { [weak self] in self?.close(id: itemID) }
     )
     panel.contentView = NSHostingView(rootView: rootView)
+    panel.contentView?.layoutSubtreeIfNeeded()
     if let screen {
       WindowBackingScale.apply(panel, for: screen)
     }
+    panel.installScreenObserver()
     panel.orderFrontRegardless()
     openPanels[itemID] = panel
   }
 
   func close(id: UUID) {
     guard let panel = openPanels.removeValue(forKey: id) else { return }
+    panel.teardownObserver()
     panel.orderOut(nil)
     panel.contentView = nil
   }
 
   func closeAll() {
     for (_, panel) in openPanels {
+      panel.teardownObserver()
       panel.orderOut(nil)
       panel.contentView = nil
     }
@@ -88,8 +92,29 @@ final class ClipboardHeldManager {
 }
 
 private final class HeldClipboardPanel: NSPanel {
+  private var screenObserver: NSObjectProtocol?
+
   override var canBecomeKey: Bool { false }
   override var canBecomeMain: Bool { false }
+
+  func installScreenObserver() {
+    teardownObserver()
+    screenObserver = NotificationCenter.default.addObserver(
+      forName: NSWindow.didChangeScreenNotification,
+      object: self,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self, let screen = self.screen else { return }
+      WindowBackingScale.apply(self, for: screen)
+    }
+  }
+
+  func teardownObserver() {
+    if let screenObserver {
+      NotificationCenter.default.removeObserver(screenObserver)
+      self.screenObserver = nil
+    }
+  }
 }
 
 private struct HeldClipboardCardContent: View {
@@ -129,32 +154,33 @@ private struct HeldClipboardCardContent: View {
           .stroke(Color.white.opacity(0.35), lineWidth: 0.75)
       )
 
-      if hovering {
-        HStack(spacing: 6) {
-          Button(action: {
-            onCopy()
-            copiedToast = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { copiedToast = false }
-          }) {
-            Image(systemName: copiedToast ? "checkmark" : "doc.on.doc")
-              .font(.system(size: 10, weight: .semibold))
-              .foregroundColor(.white)
-              .frame(width: 22, height: 22)
-              .background(Color.black.opacity(0.55), in: Circle())
-          }
-          .buttonStyle(.plain)
-
-          Button(action: onClose) {
-            Image(systemName: "xmark")
-              .font(.system(size: 10, weight: .bold))
-              .foregroundColor(.white)
-              .frame(width: 22, height: 22)
-              .background(Color.black.opacity(0.55), in: Circle())
-          }
-          .buttonStyle(.plain)
+      HStack(spacing: 6) {
+        Button(action: {
+          onCopy()
+          copiedToast = true
+          DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { copiedToast = false }
+        }) {
+          Image(systemName: copiedToast ? "checkmark" : "doc.on.doc")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundColor(.white)
+            .frame(width: 22, height: 22)
+            .background(Color.black.opacity(hovering ? 0.65 : 0.35), in: Circle())
         }
-        .padding(10)
+        .buttonStyle(.plain)
+        .accessibilityLabel("复制悬浮内容")
+
+        Button(action: onClose) {
+          Image(systemName: "xmark")
+            .font(.system(size: 10, weight: .bold))
+            .foregroundColor(.white)
+            .frame(width: 22, height: 22)
+            .background(Color.black.opacity(hovering ? 0.65 : 0.35), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("关闭悬浮窗")
       }
+      .padding(10)
+      .opacity(hovering ? 1 : 0.45)
     }
     .onHover { hovering = $0 }
   }

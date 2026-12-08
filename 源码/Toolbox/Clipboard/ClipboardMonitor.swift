@@ -19,8 +19,19 @@ final class ClipboardMonitor {
   private var timer: DispatchSourceTimer?
   private var currentTier: ClipboardPollingTier = .paused
   private var isRunning = false
-  private var isSleepingOrLocked = false
+  private var isSystemSleeping = false
+  private var isScreenAsleep = false
+  private var isScreenLocked = false
   private var lastChangeCount: Int = NSPasteboard.general.changeCount
+  private var lockObserver: NSObjectProtocol?
+  private var unlockObserver: NSObjectProtocol?
+
+  private var isEnvironmentInactive: Bool {
+    isSystemSleeping || isScreenAsleep || isScreenLocked
+  }
+
+  /// 即将休眠或息屏前触发，用于同步落盘防止索引丢失
+  var onWillPauseForSleep: (() -> Void)?
 
   /// 仅当亮屏深度闲置停表（> 90s 无操作）期间挂起的一次性键鼠唤醒哨兵：
   /// 一旦用户回到同一应用点击右键或按下按键（如 ⌘C），立即触发唤醒并自注销，
@@ -37,13 +48,22 @@ final class ClipboardMonitor {
   }
 
   deinit {
-    stop()
+    if Thread.isMainThread {
+      stop()
+    } else {
+      timer?.cancel()
+      timer = nil
+      delayedCheckWork?.cancel()
+      delayedCheckWork = nil
+    }
   }
 
   func start() {
     guard !isRunning else { return }
     isRunning = true
-    isSleepingOrLocked = false
+    isSystemSleeping = false
+    isScreenAsleep = false
+    isScreenLocked = false
     lastChangeCount = NSPasteboard.general.changeCount
 
     WorkspaceLifecycleHub.shared.acquireAppActivation(owner: "clipboard.monitor") { [weak self] _ in
@@ -51,11 +71,26 @@ final class ClipboardMonitor {
     }
     WorkspaceLifecycleHub.shared.acquireSleepWake(
       owner: "clipboard.monitor",
-      onWillSleep: { [weak self] in self?.setSleeping(true) },
-      onDidWake: { [weak self] in self?.setSleeping(false) },
-      onScreensDidSleep: { [weak self] in self?.setSleeping(true) },
-      onScreensDidWake: { [weak self] in self?.setSleeping(false) }
+      onWillSleep: { [weak self] in self?.updateSleepState(systemSleeping: true) },
+      onDidWake: { [weak self] in self?.updateSleepState(systemSleeping: false) },
+      onScreensDidSleep: { [weak self] in self?.updateSleepState(screenAsleep: true) },
+      onScreensDidWake: { [weak self] in self?.updateSleepState(screenAsleep: false) }
     )
+    let dnc = DistributedNotificationCenter.default()
+    lockObserver = dnc.addObserver(
+      forName: Notification.Name("com.apple.screenIsLocked"),
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.updateSleepState(screenLocked: true)
+    }
+    unlockObserver = dnc.addObserver(
+      forName: Notification.Name("com.apple.screenIsUnlocked"),
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.updateSleepState(screenLocked: false)
+    }
 
     reconfigureTimer()
     Logger.info("剪贴板低功耗监测已启动", module: "Clipboard")
@@ -69,7 +104,11 @@ final class ClipboardMonitor {
     removeWakeSentinel()
     cancelTimer()
     currentTier = .paused
-    WorkspaceLifecycleHub.shared.releaseAll(ownerPrefix: "clipboard")
+    let dnc = DistributedNotificationCenter.default()
+    if let lockObserver { dnc.removeObserver(lockObserver); self.lockObserver = nil }
+    if let unlockObserver { dnc.removeObserver(unlockObserver); self.unlockObserver = nil }
+    WorkspaceLifecycleHub.shared.releaseAppActivation(owner: "clipboard.monitor")
+    WorkspaceLifecycleHub.shared.releaseSleepWake(owner: "clipboard.monitor")
     Logger.info("剪贴板监测已停止，共用租约已释放", module: "Clipboard")
   }
 
@@ -87,22 +126,34 @@ final class ClipboardMonitor {
 
   // MARK: - Private Lifecycle
 
-  private func setSleeping(_ sleeping: Bool) {
-    isSleepingOrLocked = sleeping
-    if sleeping {
+  private func updateSleepState(
+    systemSleeping: Bool? = nil,
+    screenAsleep: Bool? = nil,
+    screenLocked: Bool? = nil
+  ) {
+    let wasInactive = isEnvironmentInactive
+    if let systemSleeping { isSystemSleeping = systemSleeping }
+    if let screenAsleep { isScreenAsleep = screenAsleep }
+    if let screenLocked { isScreenLocked = screenLocked }
+    let nowInactive = isEnvironmentInactive
+
+    if nowInactive {
+      if !wasInactive {
+        onWillPauseForSleep?()
+      }
       delayedCheckWork?.cancel()
       delayedCheckWork = nil
       removeWakeSentinel()
       cancelTimer()
       currentTier = .paused
-    } else if isRunning {
+    } else if wasInactive && isRunning {
       pollPasteboardIfNeeded()
       reconfigureTimer()
     }
   }
 
   private func handleUserSignal(delayFollowUp: Bool) {
-    guard isRunning, !isSleepingOrLocked else { return }
+    guard isRunning, !isEnvironmentInactive else { return }
     removeWakeSentinel()
     pollPasteboardIfNeeded()
     reconfigureTimer()
@@ -111,7 +162,7 @@ final class ClipboardMonitor {
       // 键鼠刚按下瞬间，目标应用往往在随后数十毫秒才把数据写入剪贴板
       delayedCheckWork?.cancel()
       let work = DispatchWorkItem { [weak self] in
-        guard let self, self.isRunning, !self.isSleepingOrLocked else { return }
+        guard let self, self.isRunning, !self.isEnvironmentInactive else { return }
         self.pollPasteboardIfNeeded()
         self.reconfigureTimer()
       }
@@ -128,7 +179,7 @@ final class ClipboardMonitor {
     let desired = ClipboardPollingPolicy.nextTier(
       isModuleEnabled: settingsService.enableClipboard,
       isPaused: settingsService.isPaused,
-      isSleepingOrLocked: isSleepingOrLocked,
+      isSleepingOrLocked: isEnvironmentInactive,
       hasAnyKindEnabled: anyKind,
       secondsSinceLastUserInput: idleSeconds
     )
@@ -140,7 +191,7 @@ final class ClipboardMonitor {
       // 挂载一次性哨兵，保证用户回来在同一窗口直接 ⌘C 或右键复制也能 0ms 醒来！
       let canWakeOnInput = settingsService.enableClipboard
         && !settingsService.isPaused
-        && !isSleepingOrLocked
+        && !isEnvironmentInactive
         && anyKind
       if canWakeOnInput {
         installWakeSentinelIfNeeded()
@@ -221,25 +272,49 @@ final class ClipboardMonitor {
 
     let items = pb.pasteboardItems ?? []
     let typeMatrix = items.map { $0.types.map(\.rawValue) }
+    let secureInput = IsSecureEventInputEnabled()
+    let frontBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+
+    if let fastIgnore = ClipboardFilterPolicy.preflightIgnoreReason(
+      isSecureInputEnabled: secureInput,
+      frontmostBundleID: frontBundleID,
+      itemTypeIdentifiers: typeMatrix
+    ) {
+      Logger.info("剪贴板变更已前置跳过（changeCount=\(count), reason=\(fastIgnore.rawValue)）", module: "Clipboard")
+      return
+    }
+
     let hasImage = pb.availableType(from: [.png, .tiff]) != nil
     let plainText = pb.string(forType: .string)
 
     let fileExt: String? = {
-      guard let urlStr = pb.string(forType: .fileURL), let url = URL(string: urlStr) else {
+      guard let urlStr = pb.string(forType: .fileURL),
+            let url = URL(string: urlStr) else {
         return nil
       }
-      return url.pathExtension
+      let resolved = (url as NSURL).filePathURL ?? url
+      return resolved.pathExtension
     }()
 
     var imageType: NSPasteboard.PasteboardType?
     var rawImageData: Data?
-    if hasImage, let matchedType = pb.availableType(from: [.png, .tiff]) {
+    if ClipboardFilterPolicy.shouldReadImagePayload(
+      isSecureInputEnabled: secureInput,
+      frontmostBundleID: frontBundleID,
+      itemTypeIdentifiers: typeMatrix,
+      plainText: plainText,
+      hasImageRepresentation: hasImage,
+      textEnabled: settingsService.enableClipboardText,
+      imagesEnabled: settingsService.enableClipboardImages,
+      fileURLPathExtension: fileExt
+    ), let matchedType = pb.availableType(from: [.png, .tiff]) {
       imageType = matchedType
       rawImageData = pb.data(forType: matchedType)
     }
 
     let decision = ClipboardFilterPolicy.classify(
-      isSecureInputEnabled: IsSecureEventInputEnabled(),
+      isSecureInputEnabled: secureInput,
+      frontmostBundleID: frontBundleID,
       itemTypeIdentifiers: typeMatrix,
       plainText: plainText,
       hasImageRepresentation: hasImage,
@@ -269,12 +344,12 @@ final class ClipboardMonitor {
       }
 
     case .captureImage:
-      guard let imageType, let rawImageData, pb.changeCount == count else { return }
-      // 大图 PNG 转码放到后台队列，避免阻塞主线程
+      guard let imageType, let rawImageData else { return }
+      // 大图 PNG 转码放到后台队列，避免阻塞主线程；完成后只要模块仍活跃即收录（不因连续复制丢图）
       DispatchQueue.global(qos: .userInitiated).async { [weak self] in
         guard let decoded = Self.normalizePNG(from: rawImageData, type: imageType) else { return }
         DispatchQueue.main.async {
-          guard let self, self.isRunning, NSPasteboard.general.changeCount == count else { return }
+          guard let self, self.isRunning, !self.isEnvironmentInactive else { return }
           if let item = self.store.addImage(pngData: decoded.png, pixelWidth: decoded.width, pixelHeight: decoded.height) {
             Logger.info("剪贴板已收录图片（changeCount=\(count), \(decoded.width)x\(decoded.height)）", module: "Clipboard")
             self.onCaptured?(item)
@@ -292,6 +367,18 @@ final class ClipboardMonitor {
   }
 
   private static func normalizePNG(from data: Data, type: NSPasteboard.PasteboardType) -> (png: Data, width: Int, height: Int)? {
+    // 先仅读图像头尺寸校验像素上限，防超大图全量解码 OOM
+    if let source = CGImageSourceCreateWithData(data as CFData, nil),
+       let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+       let pw = props[kCGImagePropertyPixelWidth] as? Int,
+       let ph = props[kCGImagePropertyPixelHeight] as? Int {
+      guard pw > 0, ph > 0, pw <= 80_000_000 / max(1, ph) else {
+        return nil
+      }
+      if type == .png {
+        return (data, pw, ph)
+      }
+    }
     guard let rep = NSBitmapImageRep(data: data),
           rep.pixelsWide > 0,
           rep.pixelsHigh > 0,

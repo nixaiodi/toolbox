@@ -64,27 +64,46 @@ enum ScreenshotOCRPolicy {
     return true
   }
 
-  /// 对整行原始字符框做异常值清理与几何插值（让空格/空白字符落在相邻有效字符之间）
+  /// 判定观测框是否为竖排文本（如竖排中文书页/侧边栏，高显著大于宽且至少 2 字）
+  static func isVerticalLine(_ box: CGRect, charCount: Int) -> Bool {
+    charCount >= 2 && box.height > box.width * 1.4
+  }
+
+  /// 对整行原始字符框做异常值清理与几何插值（兼顾横排 X 间隙与竖排 Y 间隙插值）
   static func repairCharBoxes(_ rawBoxes: [CGRect?], lineBoundingBox lineBox: CGRect) -> [CGRect] {
     guard !rawBoxes.isEmpty else { return [] }
     var result: [CGRect?] = rawBoxes.map { box in
       guard let box, isValidCharBox(box, within: lineBox) else { return nil }
       return box
     }
+    let vertical = isVerticalLine(lineBox, charCount: rawBoxes.count)
 
     let validIndices = result.indices.filter { result[$0] != nil }
     guard !validIndices.isEmpty else {
-      // 极端兜底：整行没有单字框，按字符数等分 lineBoundingBox
+      // 极端兜底：整行没有单字框，按字符数沿主轴等分 lineBoundingBox
       let count = CGFloat(rawBoxes.count)
-      let stepW = max(0.001, lineBox.width / count)
-      let safeH = max(0.001, lineBox.height)
-      return (0..<rawBoxes.count).map { idx in
-        CGRect(
-          x: lineBox.minX + CGFloat(idx) * stepW,
-          y: lineBox.minY,
-          width: stepW,
-          height: safeH
-        )
+      if vertical {
+        let stepH = max(0.001, lineBox.height / count)
+        let safeW = max(0.001, lineBox.width)
+        return (0..<rawBoxes.count).map { idx in
+          CGRect(
+            x: lineBox.minX,
+            y: lineBox.maxY - CGFloat(idx + 1) * stepH,
+            width: safeW,
+            height: stepH
+          )
+        }
+      } else {
+        let stepW = max(0.001, lineBox.width / count)
+        let safeH = max(0.001, lineBox.height)
+        return (0..<rawBoxes.count).map { idx in
+          CGRect(
+            x: lineBox.minX + CGFloat(idx) * stepW,
+            y: lineBox.minY,
+            width: stepW,
+            height: safeH
+          )
+        }
       }
     }
 
@@ -104,56 +123,104 @@ enum ScreenshotOCRPolicy {
       let prevBox = runStart > 0 ? result[runStart - 1] : nil
       let nextBox = runEnd < result.count ? result[runEnd] : nil
 
-      switch (prevBox, nextBox) {
-      case let (p?, n?):
-        let yMin = min(p.minY, n.minY)
-        let yMax = max(p.maxY, n.maxY)
-        let h = max(0.002, yMax - yMin)
-        let gap = n.minX - p.maxX
-        if gap > 0.0005 {
-          let step = gap / CGFloat(runCount)
+      if vertical {
+        switch (prevBox, nextBox) {
+        case let (p?, n?):
+          let xMin = min(p.minX, n.minX)
+          let xMax = max(p.maxX, n.maxX)
+          let w = max(0.002, xMax - xMin)
+          let gap = p.minY - n.maxY
+          if gap > 0.0005 {
+            let step = gap / CGFloat(runCount)
+            for k in 0..<runCount {
+              result[runStart + k] = CGRect(
+                x: xMin,
+                y: p.minY - CGFloat(k + 1) * step,
+                width: w,
+                height: step
+              )
+            }
+          } else {
+            let h = min(0.004, max(0.001, min(p.height, n.height) * 0.25))
+            for k in 0..<runCount {
+              result[runStart + k] = CGRect(x: xMin, y: p.minY - h * 0.5, width: w, height: h)
+            }
+          }
+        case let (p?, nil):
+          let h = min(0.012, max(0.002, p.height * 0.45))
           for k in 0..<runCount {
             result[runStart + k] = CGRect(
-              x: p.maxX + CGFloat(k) * step,
-              y: yMin,
-              width: step,
+              x: p.minX,
+              y: max(0, p.minY - CGFloat(k + 1) * h),
+              width: max(0.002, p.width),
               height: h
             )
           }
-        } else {
-          let w = min(0.004, max(0.001, min(p.width, n.width) * 0.25))
+        case let (nil, n?):
+          let h = min(0.012, max(0.002, n.height * 0.45))
           for k in 0..<runCount {
             result[runStart + k] = CGRect(
-              x: p.maxX - w * 0.5,
-              y: yMin,
+              x: n.minX,
+              y: n.maxY + CGFloat(runCount - 1 - k) * h,
+              width: max(0.002, n.width),
+              height: h
+            )
+          }
+        case (nil, nil):
+          break
+        }
+      } else {
+        switch (prevBox, nextBox) {
+        case let (p?, n?):
+          let yMin = min(p.minY, n.minY)
+          let yMax = max(p.maxY, n.maxY)
+          let h = max(0.002, yMax - yMin)
+          let gap = n.minX - p.maxX
+          if gap > 0.0005 {
+            let step = gap / CGFloat(runCount)
+            for k in 0..<runCount {
+              result[runStart + k] = CGRect(
+                x: p.maxX + CGFloat(k) * step,
+                y: yMin,
+                width: step,
+                height: h
+              )
+            }
+          } else {
+            let w = min(0.004, max(0.001, min(p.width, n.width) * 0.25))
+            for k in 0..<runCount {
+              result[runStart + k] = CGRect(
+                x: p.maxX - w * 0.5,
+                y: yMin,
+                width: w,
+                height: h
+              )
+            }
+          }
+        case let (p?, nil):
+          let w = min(0.012, max(0.002, p.width * 0.45))
+          for k in 0..<runCount {
+            result[runStart + k] = CGRect(
+              x: p.maxX + CGFloat(k) * w,
+              y: p.minY,
               width: w,
-              height: h
+              height: max(0.002, p.height)
             )
           }
+        case let (nil, n?):
+          let w = min(0.012, max(0.002, n.width * 0.45))
+          for k in 0..<runCount {
+            let offset = CGFloat(runCount - k) * w
+            result[runStart + k] = CGRect(
+              x: max(0, n.minX - offset),
+              y: n.minY,
+              width: w,
+              height: max(0.002, n.height)
+            )
+          }
+        case (nil, nil):
+          break
         }
-      case let (p?, nil):
-        let w = min(0.012, max(0.002, p.width * 0.45))
-        for k in 0..<runCount {
-          result[runStart + k] = CGRect(
-            x: p.maxX + CGFloat(k) * w,
-            y: p.minY,
-            width: w,
-            height: max(0.002, p.height)
-          )
-        }
-      case let (nil, n?):
-        let w = min(0.012, max(0.002, n.width * 0.45))
-        for k in 0..<runCount {
-          let offset = CGFloat(runCount - k) * w
-          result[runStart + k] = CGRect(
-            x: max(0, n.minX - offset),
-            y: n.minY,
-            width: w,
-            height: max(0.002, n.height)
-          )
-        }
-      case (nil, nil):
-        break
       }
     }
 
@@ -244,11 +311,14 @@ enum ScreenshotOCRPolicy {
     let chars = lines[lineIdx].chars
     guard !chars.isEmpty else { return nil }
 
-    // 2. 在命中行内按 X 定位最近字符
+    // 2. 在命中行内按主轴定位最近字符（横排比 X，竖排比 Y）
+    let vertical = isVerticalLine(lines[lineIdx].boundingBox, charCount: chars.count)
     var bestCharIdx = 0
     var bestCharDist = CGFloat.greatestFiniteMagnitude
     for (ci, c) in chars.enumerated() {
-      let d = abs(c.boundingBox.midX - pointNorm.x)
+      let d = vertical
+        ? abs(c.boundingBox.midY - pointNorm.y)
+        : abs(c.boundingBox.midX - pointNorm.x)
       if d < bestCharDist {
         bestCharDist = d
         bestCharIdx = ci

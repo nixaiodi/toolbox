@@ -26,6 +26,8 @@ final class SelectionOCRController {
   var copyButtonRect: NSRect = .zero
   var exitButtonRect: NSRect = .zero
   var pillBarRect: NSRect = .zero
+  var requestGeneration: UInt64 = 0
+  var avoidToolbarGlobalRect: NSRect?
   private var toastClearWork: DispatchWorkItem?
 
   var isActiveOrLoading: Bool { mode != .inactive }
@@ -33,6 +35,7 @@ final class SelectionOCRController {
   func reset() {
     toastClearWork?.cancel()
     toastClearWork = nil
+    requestGeneration &+= 1
     mode = .inactive
     lines = []
     selectionRange = nil
@@ -43,6 +46,14 @@ final class SelectionOCRController {
     copyButtonRect = .zero
     exitButtonRect = .zero
     pillBarRect = .zero
+  }
+
+  func clearToastOnly(on owner: NSView) {
+    guard statusToast != nil else { return }
+    toastClearWork?.cancel()
+    toastClearWork = nil
+    statusToast = nil
+    owner.needsDisplay = true
   }
 
   func showToast(_ message: String, on owner: NSView) {
@@ -62,10 +73,13 @@ extension SelectionView {
 
   // MARK: - 状态控制
 
-  func enterOCRLoading() {
-    // 若正在编辑文字/注释，先落库提交
+  @discardableResult
+  func enterOCRLoading() -> UInt64 {
+    // 若正在编辑文字/注释，先落库提交并清除历史标注选中态
     finishTextEditor(committing: true, announceSelection: false)
     finishCalloutEditor(committing: true, announceSelection: false)
+    selectedIndex = nil
+    selectionAutoSelected = false
     if tool != nil {
       tool = nil
       onToolActivated?(nil)
@@ -75,6 +89,7 @@ extension SelectionView {
     window?.invalidateCursorRects(for: self)
     onStateChanged?()
     needsDisplay = true
+    return ocr.requestGeneration
   }
 
   func applyOCRLines(_ lines: [ScreenshotOCRLine]) {
@@ -91,6 +106,9 @@ extension SelectionView {
     ocr.mode = .active
     ocr.selectionRange = nil
     ocr.dragAnchor = nil
+    if let sel = confirmedRect {
+      _ = computeAndSyncOCRMiniBarLayout(in: sel)
+    }
     window?.invalidateCursorRects(for: self)
     onStateChanged?()
     needsDisplay = true
@@ -149,6 +167,7 @@ extension SelectionView {
     if Clipboard.writeText(text) {
       let label = ocr.selectionRange != nil ? "已复制选中 \(trimmed.count) 字" : "已复制全部 \(trimmed.count) 字"
       ocr.showToast(label, on: self)
+      if let sel = confirmedRect { _ = computeAndSyncOCRMiniBarLayout(in: sel) }
       return true
     }
     return false
@@ -161,6 +180,7 @@ extension SelectionView {
       anchor: ScreenshotOCRTextPos(lineIndex: 0, charIndex: 0),
       focus: ScreenshotOCRTextPos(lineIndex: ocr.lines.count - 1, charIndex: lastLine.chars.count - 1)
     )
+    if let sel = confirmedRect { _ = computeAndSyncOCRMiniBarLayout(in: sel) }
     needsDisplay = true
   }
 
@@ -257,7 +277,11 @@ extension SelectionView {
   }
 
   func ocrHandleMouseMoved(at p: NSPoint) -> Bool {
-    guard ocr.mode == .active else { return false }
+    guard ocr.isActiveOrLoading else { return false }
+    if ocr.mode == .loading {
+      NSCursor.arrow.set()
+      return true
+    }
     if ocr.pillBarRect.contains(p) {
       NSCursor.arrow.set()
     } else if let sel = confirmedRect, sel.contains(p) {
@@ -271,13 +295,13 @@ extension SelectionView {
   func ocrHandleKeyDown(with event: NSEvent) -> Bool {
     guard ocr.isActiveOrLoading else { return false }
     let chars = event.charactersIgnoringModifiers ?? ""
-    let hasCmd = event.modifierFlags.contains(.command)
+    let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
 
-    if hasCmd, chars == "c" || chars == "C" {
+    if mods == .command, chars == "c" || chars == "C" {
       _ = copyOCRText(allIfNoSelection: true)
       return true
     }
-    if hasCmd, chars == "a" || chars == "A" {
+    if mods == .command, chars == "a" || chars == "A" {
       selectAllOCRText()
       return true
     }
@@ -290,7 +314,7 @@ extension SelectionView {
       }
       return true
     }
-    if event.keyCode == 36 || event.keyCode == 76 { // Return
+    if mods.isEmpty, event.keyCode == 36 || event.keyCode == 76 { // Return
       _ = copyOCRText(allIfNoSelection: true)
       return true
     }
@@ -301,16 +325,16 @@ extension SelectionView {
     guard ocr.mode == .active, let sel = confirmedRect, sel.contains(p) else { return nil }
     let menu = NSMenu()
     if ocr.selectionRange != nil {
-      menu.addItem(OCRClosureMenuItem(title: "复制选中文字") { [weak self] in
+      menu.addItem(ClosureMenuItem(title: "复制选中文字") { [weak self] in
         _ = self?.copyOCRText(allIfNoSelection: false)
       })
     }
-    menu.addItem(OCRClosureMenuItem(title: "复制全部文字") { [weak self] in
+    menu.addItem(ClosureMenuItem(title: "复制全部文字") { [weak self] in
       self?.selectAllOCRText()
       _ = self?.copyOCRText(allIfNoSelection: true)
     })
     menu.addItem(.separator())
-    menu.addItem(OCRClosureMenuItem(title: "退出文字识别") { [weak self] in
+    menu.addItem(ClosureMenuItem(title: "退出文字识别") { [weak self] in
       self?.exitOCRMode()
     })
     return menu
@@ -384,17 +408,28 @@ extension SelectionView {
     str.draw(at: NSPoint(x: rect.minX + 16, y: rect.midY - textSize.height / 2))
   }
 
-  private func drawOCRMiniActionBar(in sel: NSRect) {
-    let statusText: String
+  private struct OCRMiniBarLayout {
+    let barRect: NSRect
+    let copyRect: NSRect
+    let exitRect: NSRect
+    let statusStr: NSAttributedString
+    let copyStr: NSAttributedString
+    let exitStr: NSAttributedString
+  }
+
+  @discardableResult
+  private func computeAndSyncOCRMiniBarLayout(in sel: NSRect) -> OCRMiniBarLayout {
+    let rawStatusText: String
     if let toast = ocr.statusToast {
-      statusText = toast
+      rawStatusText = toast
     } else if let range = ocr.selectionRange {
       let count = ScreenshotOCRPolicy.selectedText(in: ocr.lines, range: range)
         .trimmingCharacters(in: .whitespacesAndNewlines).count
-      statusText = "已选 \(count) 字 · ⌘C 复制"
+      rawStatusText = "已选 \(count) 字 · ⌘C"
     } else {
-      statusText = "识别 \(ocr.lines.count) 处文字 · 拖选或复制"
+      rawStatusText = "识别 \(ocr.lines.count) 处 · 拖选或复制"
     }
+    let statusText = rawStatusText.count > 22 ? String(rawStatusText.prefix(21)) + "…" : rawStatusText
 
     let copyTitle = ocr.selectionRange != nil ? "复制选中" : "复制全部"
     let exitTitle = "退出识别"
@@ -405,20 +440,66 @@ extension SelectionView {
     let copyStr = NSAttributedString(string: copyTitle, attributes: [.font: btnFont, .foregroundColor: NSColor.white])
     let exitStr = NSAttributedString(string: exitTitle, attributes: [.font: labelFont, .foregroundColor: NSColor.white.withAlphaComponent(0.82)])
 
-    let statusW = statusStr.size().width
+    let maxAvailableW = max(210, bounds.width - 16)
     let copyW = copyStr.size().width + 20
     let exitW = exitStr.size().width + 18
-    let totalW = 14 + statusW + 10 + copyW + 6 + exitW + 8
+    let fixedOverhead = 14 + 10 + copyW + 6 + exitW + 8
+    let statusW = min(statusStr.size().width, max(60, maxAvailableW - fixedOverhead))
+    let totalW = min(maxAvailableW, fixedOverhead + statusW)
     let barH: CGFloat = 32
 
-    // 优先贴选区上方外缘，上方空间不足则贴选区内侧顶部
-    var barY = sel.maxY + 10
-    if barY + barH > bounds.maxY - 8 {
-      barY = max(bounds.minY + 8, sel.maxY - barH - 10)
-    }
     let barX = max(bounds.minX + 8, min(sel.midX - totalW / 2, bounds.maxX - totalW - 8))
+    let avoidLocal: NSRect? = {
+      guard let global = ocr.avoidToolbarGlobalRect, let win = window else { return nil }
+      return NSRect(
+        x: global.minX - win.frame.minX,
+        y: global.minY - win.frame.minY,
+        width: global.width,
+        height: global.height
+      ).insetBy(dx: -4, dy: -4)
+    }()
+
+    // 候选顺序：上外缘 -> 下外缘 -> 内侧顶(高足够时) -> 内侧底
+    var candidates: [CGFloat] = [sel.maxY + 10, sel.minY - barH - 10]
+    if sel.height >= barH + 18 {
+      candidates.append(sel.maxY - barH - 10)
+      candidates.append(sel.minY + 10)
+    }
+
+    let safeTop = bounds.maxY - barH - 8
+    let safeBottom = bounds.minY + 8
+    var chosenY: CGFloat?
+    for cy in candidates {
+      guard cy >= safeBottom && cy <= safeTop else { continue }
+      let rect = NSRect(x: barX.rounded(), y: cy.rounded(), width: totalW.rounded(), height: barH)
+      if let avoidLocal, rect.intersects(avoidLocal) {
+        continue
+      }
+      chosenY = cy
+      break
+    }
+    let barY = chosenY ?? max(safeBottom, min(sel.maxY + 10, safeTop))
     let barRect = NSRect(x: barX.rounded(), y: barY.rounded(), width: totalW.rounded(), height: barH)
+    let copyRect = NSRect(x: barRect.minX + 14 + statusW + 10, y: barRect.minY + 4, width: copyW, height: barH - 8)
+    let exitRect = NSRect(x: copyRect.maxX + 6, y: barRect.minY + 4, width: exitW, height: barH - 8)
+
     ocr.pillBarRect = barRect
+    ocr.copyButtonRect = copyRect
+    ocr.exitButtonRect = exitRect
+    return OCRMiniBarLayout(
+      barRect: barRect,
+      copyRect: copyRect,
+      exitRect: exitRect,
+      statusStr: statusStr,
+      copyStr: copyStr,
+      exitStr: exitStr
+    )
+  }
+
+  private func drawOCRMiniActionBar(in sel: NSRect) {
+    let layout = computeAndSyncOCRMiniBarLayout(in: sel)
+    let barRect = layout.barRect
+    let barH = barRect.height
 
     let barPath = NSBezierPath(roundedRect: barRect, xRadius: barH / 2, yRadius: barH / 2)
     NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114, alpha: 0.90).setFill()
@@ -427,39 +508,24 @@ extension SelectionView {
     barPath.lineWidth = 0.9
     barPath.stroke()
 
-    statusStr.draw(at: NSPoint(x: barRect.minX + 14, y: barRect.midY - statusStr.size().height / 2))
+    let textMaxW = max(40, layout.copyRect.minX - (barRect.minX + 14) - 8)
+    layout.statusStr.draw(in: NSRect(
+      x: barRect.minX + 14,
+      y: barRect.midY - layout.statusStr.size().height / 2,
+      width: textMaxW,
+      height: layout.statusStr.size().height + 2
+    ))
 
-    let copyRect = NSRect(x: barRect.minX + 14 + statusW + 10, y: barRect.minY + 4, width: copyW, height: barH - 8)
-    ocr.copyButtonRect = copyRect
+    let copyRect = layout.copyRect
     let copyPath = NSBezierPath(roundedRect: copyRect, xRadius: (barH - 8) / 2, yRadius: (barH - 8) / 2)
     NSColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 0.85).setFill()
     copyPath.fill()
-    copyStr.draw(at: NSPoint(x: copyRect.midX - copyStr.size().width / 2, y: copyRect.midY - copyStr.size().height / 2))
+    layout.copyStr.draw(at: NSPoint(x: copyRect.midX - layout.copyStr.size().width / 2, y: copyRect.midY - layout.copyStr.size().height / 2))
 
-    let exitRect = NSRect(x: copyRect.maxX + 6, y: barRect.minY + 4, width: exitW, height: barH - 8)
-    ocr.exitButtonRect = exitRect
+    let exitRect = layout.exitRect
     let exitPath = NSBezierPath(roundedRect: exitRect, xRadius: (barH - 8) / 2, yRadius: (barH - 8) / 2)
     NSColor.white.withAlphaComponent(0.14).setFill()
     exitPath.fill()
-    exitStr.draw(at: NSPoint(x: exitRect.midX - exitStr.size().width / 2, y: exitRect.midY - exitStr.size().height / 2))
-  }
-}
-
-private final class OCRClosureMenuItem: NSMenuItem {
-  private let handler: () -> Void
-
-  init(title: String, handler: @escaping () -> Void) {
-    self.handler = handler
-    super.init(title: title, action: #selector(trigger), keyEquivalent: "")
-    self.target = self
-  }
-
-  @available(*, unavailable)
-  required init(coder: NSCoder) {
-    fatalError("init(coder:) has not been implemented")
-  }
-
-  @objc private func trigger() {
-    handler()
+    layout.exitStr.draw(at: NSPoint(x: exitRect.midX - layout.exitStr.size().width / 2, y: exitRect.midY - layout.exitStr.size().height / 2))
   }
 }

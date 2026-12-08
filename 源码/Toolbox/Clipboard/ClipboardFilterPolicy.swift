@@ -36,10 +36,26 @@ enum ClipboardFilterPolicy {
   static let tiffTypeIdentifier = "public.tiff"
   static let fileURLTypeIdentifier = "public.file-url"
   static let icnsTypeIdentifier = "com.apple.icns"
+  static let rtfTypeIdentifier = "public.rtf"
+  static let rtfdTypeIdentifier = "com.apple.flat-rtfd"
 
   static let imageFileExtensions: Set<String> = [
     "png", "jpg", "jpeg", "heic", "tiff", "tif", "gif", "webp", "bmp"
   ]
+
+  /// 常见密码管理器应用标识兜底屏蔽（防止部分版本未写 ConcealedType 时明文入库）
+  static let sensitiveAppBundleIDs: Set<String> = [
+    "com.1password.1password",
+    "com.agilebits.onepassword7",
+    "com.bitwarden.desktop",
+    "com.apple.keychainaccess",
+    "org.keepassxc.keepassxc",
+    "com.dashlane.Dashlane",
+    "com.lastpass.LastPass",
+  ]
+
+  /// 复用链接正则探测器（避免每次分类或卡片渲染重复初始化）
+  private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
   /// 硬性隐私/防循环/跨设备拦截标记（遵循 nspasteboard.org）
   static let hardBlockedTypeIdentifiers: Set<String> = [
@@ -53,10 +69,64 @@ enum ClipboardFilterPolicy {
   /// 兼容旧名（指向硬拦截集合）
   static var blockedTypeIdentifiers: Set<String> { hardBlockedTypeIdentifiers }
 
+  /// 快速判断是否被安全状态、敏感应用或类型黑名单拦截（在拉取剪贴板大二进制数据前前置执行）
+  static func preflightIgnoreReason(
+    isSecureInputEnabled: Bool,
+    frontmostBundleID: String? = nil,
+    itemTypeIdentifiers: [[String]]
+  ) -> ClipboardIgnoreReason? {
+    guard !isSecureInputEnabled else { return .secureInput }
+    if let bid = frontmostBundleID, sensitiveAppBundleIDs.contains(bid) {
+      return .secureInput
+    }
+    guard !itemTypeIdentifiers.isEmpty else { return .disabledOrEmpty }
+    for types in itemTypeIdentifiers {
+      if !hardBlockedTypeIdentifiers.isDisjoint(with: types) {
+        return .blockedType
+      }
+    }
+    return nil
+  }
+
+  /// 是否应当实际向剪贴板拉取图片二进制载荷（前置过滤后仅必要时才读取）
+  static func shouldReadImagePayload(
+    isSecureInputEnabled: Bool,
+    frontmostBundleID: String? = nil,
+    itemTypeIdentifiers: [[String]],
+    plainText: String?,
+    hasImageRepresentation: Bool,
+    textEnabled: Bool,
+    imagesEnabled: Bool,
+    fileURLPathExtension: String? = nil
+  ) -> Bool {
+    guard hasImageRepresentation else { return false }
+    if preflightIgnoreReason(
+      isSecureInputEnabled: isSecureInputEnabled,
+      frontmostBundleID: frontmostBundleID,
+      itemTypeIdentifiers: itemTypeIdentifiers
+    ) != nil {
+      return false
+    }
+    let flatTypes = Set(itemTypeIdentifiers.flatMap { $0 })
+    let hasFileURL = flatTypes.contains(fileURLTypeIdentifier)
+    let hasICNS = flatTypes.contains(icnsTypeIdentifier)
+    if hasFileURL && hasICNS {
+      let ext = fileURLPathExtension?.lowercased() ?? ""
+      if !imageFileExtensions.contains(ext) { return false }
+    }
+    let hasRichText = flatTypes.contains(rtfTypeIdentifier) || flatTypes.contains(rtfdTypeIdentifier)
+    let hasPlain = !(plainText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    if hasRichText && hasPlain && !hasFileURL && textEnabled {
+      return false
+    }
+    return imagesEnabled
+  }
+
   /// 决定本次剪贴板变更该如何收录
   /// - Parameter fileURLPathExtension: 当剪贴板包含 `public.file-url` 时可选传入其路径扩展名（小写），用于区分 Finder 文件夹图标与真实图片文件
   static func classify(
     isSecureInputEnabled: Bool,
+    frontmostBundleID: String? = nil,
     itemTypeIdentifiers: [[String]],
     plainText: String?,
     hasImageRepresentation: Bool,
@@ -66,29 +136,36 @@ enum ClipboardFilterPolicy {
     imagesEnabled: Bool,
     fileURLPathExtension: String? = nil
   ) -> ClipboardCaptureDecision {
-    guard !isSecureInputEnabled else {
-      return .ignore(.secureInput)
-    }
-    guard !itemTypeIdentifiers.isEmpty else {
-      return .ignore(.disabledOrEmpty)
+    if let reason = preflightIgnoreReason(
+      isSecureInputEnabled: isSecureInputEnabled,
+      frontmostBundleID: frontmostBundleID,
+      itemTypeIdentifiers: itemTypeIdentifiers
+    ) {
+      return .ignore(reason)
     }
 
     var hasFileURL = false
     var hasICNS = false
+    var hasRichText = false
     for types in itemTypeIdentifiers {
-      if !hardBlockedTypeIdentifiers.isDisjoint(with: types) {
-        return .ignore(.blockedType)
-      }
       if types.contains(fileURLTypeIdentifier) {
         hasFileURL = true
       }
       if types.contains(icnsTypeIdentifier) {
         hasICNS = true
       }
+      if types.contains(rtfTypeIdentifier) || types.contains(rtfdTypeIdentifier) {
+        hasRichText = true
+      }
     }
 
-    // 表格选区/富文本/微信图片往往同时附带图片或 file-url，优先按图片分流
-    if hasImageRepresentation {
+    let trimmedPlain = plainText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+    // Word / Pages / Numbers 复制带格式文本/表格时常同时附带 RTF 与预览 TIFF，优先按富文本收录
+    let preferRichTextOverSnapshot = hasRichText && !trimmedPlain.isEmpty && !hasFileURL && textEnabled
+
+    // 微信/Qt/纯图或纯 PNG+文本选区优先按图片分流
+    if hasImageRepresentation && !preferRichTextOverSnapshot {
       // Finder 复制普通文件/文件夹会同时放入 public.file-url + com.apple.icns + 图标 tiff；
       // 若包含 file-url 且含 icns（且非图片后缀文件），视为文件图标而非真实复制的图片。
       if hasFileURL && hasICNS {
@@ -112,16 +189,15 @@ enum ClipboardFilterPolicy {
     guard textEnabled || linksEnabled, let raw = plainText else {
       return .ignore(.disabledOrEmpty)
     }
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else {
+    guard !trimmedPlain.isEmpty else {
       return .ignore(.disabledOrEmpty)
     }
     guard raw.count <= maxTextChars else {
       return .ignore(.oversized)
     }
 
-    if extractWebURL(trimmed) != nil {
-      return linksEnabled ? .captureLink(trimmed) : .ignore(.disabledOrEmpty)
+    if extractWebURL(trimmedPlain) != nil {
+      return linksEnabled ? .captureLink(trimmedPlain) : .ignore(.disabledOrEmpty)
     }
     return textEnabled ? .captureText(raw) : .ignore(.disabledOrEmpty)
   }
@@ -130,8 +206,9 @@ enum ClipboardFilterPolicy {
   static func extractWebURL(_ text: String) -> URL? {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty,
+          trimmed.count <= 8192,
           !trimmed.contains(where: \.isWhitespace),
-          let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
+          let detector = linkDetector else {
       return nil
     }
     let nsText = trimmed as NSString

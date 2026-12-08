@@ -309,7 +309,7 @@ rm -f "$SCREENSHOT_SELFTEST_BIN"
 # ============================================================
 SCREENSHOT_UI_PROBE_BIN="${TMPDIR:-/tmp}/toolbox-ui-probe"
 UI_SOURCES=()
-while IFS= read -r f; do UI_SOURCES+=("$f"); done < <(find "$SRC_DIR/Screenshot" "$SRC_DIR/Core/ToolboxStorage.swift" "$SRC_DIR/Models/AppSettings.swift" "$SRC_DIR/Utils/Logger.swift" "$SRC_DIR/Utils/WindowBackingScale.swift" -name "*.swift" -type f ! -name "ScreenshotModule.swift" | sort)
+while IFS= read -r f; do UI_SOURCES+=("$f"); done < <(find "$SRC_DIR/Screenshot" "$SRC_DIR/Core/ToolboxStorage.swift" "$SRC_DIR/Models/AppSettings.swift" "$SRC_DIR/Utils/Logger.swift" "$SRC_DIR/Utils/WindowBackingScale.swift" "$SRC_DIR/Utils/ClosureMenuItem.swift" -name "*.swift" -type f ! -name "ScreenshotModule.swift" | sort)
 if swiftc -target "$TARGET" "${UI_SOURCES[@]}" \
   "$TEST_DIR/ScreenshotUIProbe/main.swift" \
   -o "$SCREENSHOT_UI_PROBE_BIN" 2> "${TMPDIR:-/tmp}/toolbox-uiprobe-err.txt"; then

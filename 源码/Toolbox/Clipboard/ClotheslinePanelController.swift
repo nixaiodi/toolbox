@@ -5,6 +5,7 @@
 
 import AppKit
 import Carbon.HIToolbox
+import Combine
 import SwiftUI
 
 final class ClotheslinePanelController {
@@ -15,15 +16,38 @@ final class ClotheslinePanelController {
 
   private var isShown = false
   private var retractWork: DispatchWorkItem?
+  private var autoHideWork: DispatchWorkItem?
+  private var pendingDeleteIDs: Set<UUID> = []
   private var clickOutsideMonitor: Any?
   private var keyDownMonitor: Any?
+  private var screenChangeObserver: NSObjectProtocol?
+  private var cancellables = Set<AnyCancellable>()
 
   init(store: ClipboardStore) {
     self.store = store
+    vm.$query
+      .dropFirst()
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.vm.scrollOffset = 0
+      }
+      .store(in: &cancellables)
+    store.$items
+      .dropFirst()
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.clampScrollOffset()
+      }
+      .store(in: &cancellables)
   }
 
   deinit {
-    teardown()
+    if Thread.isMainThread {
+      teardown(flushPendingDeletes: false)
+    } else {
+      retractWork?.cancel()
+      autoHideWork?.cancel()
+    }
   }
 
   var isVisible: Bool { isShown }
@@ -39,6 +63,8 @@ final class ClotheslinePanelController {
   func show() {
     retractWork?.cancel()
     retractWork = nil
+    autoHideWork?.cancel()
+    autoHideWork = nil
 
     let screen = screenUnderPointer()
     let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -51,7 +77,9 @@ final class ClotheslinePanelController {
     )
 
     let p = ensurePanel()
-    p.setFrame(targetFrame, display: true)
+    p.ignoresMouseEvents = false
+    p.setFrame(targetFrame, display: false)
+    p.contentView?.layoutSubtreeIfNeeded()
     if let screen {
       WindowBackingScale.apply(p, for: screen)
     }
@@ -66,8 +94,8 @@ final class ClotheslinePanelController {
     vm.query = ""
 
     isShown = true
-    p.allowsKeyForSearch = false
-    p.orderFrontRegardless()
+    p.allowsKeyFocus = true
+    p.makeKeyAndOrderFront(nil)
     Logger.info("晾衣绳面板展开（条目数=\(store.items.count)）", module: "Clipboard")
 
     // 下一帧开启展开动画与轻风微晃
@@ -83,13 +111,16 @@ final class ClotheslinePanelController {
   func hide() {
     guard isShown else { return }
     isShown = false
+    autoHideWork?.cancel()
+    autoHideWork = nil
     removeTemporaryMonitors()
 
     vm.revealed = false
     vm.isSearching = false
     vm.query = ""
     vm.selectedIDs.removeAll()
-    panel?.allowsKeyForSearch = false
+    panel?.allowsKeyFocus = false
+    panel?.ignoresMouseEvents = true
 
     retractWork?.cancel()
     let work = DispatchWorkItem { [weak self] in
@@ -106,9 +137,17 @@ final class ClotheslinePanelController {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.24, execute: work)
   }
 
-  func teardown() {
+  func teardown(flushPendingDeletes: Bool = false) {
     retractWork?.cancel()
     retractWork = nil
+    autoHideWork?.cancel()
+    autoHideWork = nil
+    if flushPendingDeletes && !pendingDeleteIDs.isEmpty {
+      let pending = Array(pendingDeleteIDs)
+      pendingDeleteIDs.removeAll()
+      vm.fallingIDs.removeAll()
+      store.remove(pending, recordUndo: false)
+    }
     isShown = false
     removeTemporaryMonitors()
     panel?.orderOut(nil)
@@ -127,12 +166,18 @@ final class ClotheslinePanelController {
       store: store,
       vm: vm,
       onCardClick: { [weak self] item in self?.handleCardClick(item) },
-      onCardDoubleClick: { [weak self] item in self?.handleCardDoubleClick(item) },
+      onCardOpen: { [weak self] item in self?.handleCardOpen(item) },
       onDelete: { [weak self] ids in self?.animateDelete(ids) },
-      onTogglePin: { [weak self] id in self?.store.togglePin(id) },
+      onTogglePin: { [weak self] id in
+        self?.store.togglePin(id)
+        self?.clampScrollOffset()
+      },
       onHold: { [weak self] item in self?.handleHold(item) },
       onCopyPath: { [weak self] ids in self?.copyPaths(ids) },
-      onClearLoose: { [weak self] in self?.store.clearAll(keepPinned: true) },
+      onClearLoose: { [weak self] in
+        self?.store.clearAll(keepPinned: true)
+        self?.clampScrollOffset()
+      },
       onLoadMore: { [weak self] in self?.loadMoreHistory() },
       onScrollToNewest: { [weak self] in
         withAnimation(.spring(response: 0.38, dampingFraction: 0.85)) {
@@ -164,14 +209,19 @@ final class ClotheslinePanelController {
     }
     guard store.writeToPasteboard(targets) else { return }
     vm.copiedID = item.id
-
-    // 点击卡片写入剪贴板后短展示复制反馈，随后自动收起晾衣绳
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) { [weak self] in
-      self?.hide()
-    }
+    scheduleAutoHide()
   }
 
-  private func handleCardDoubleClick(_ item: ClipboardItem) {
+  private func scheduleAutoHide() {
+    autoHideWork?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      self?.hide()
+    }
+    autoHideWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.20, execute: work)
+  }
+
+  private func handleCardOpen(_ item: ClipboardItem) {
     if item.kind == .link, let url = item.linkURL {
       NSWorkspace.shared.open(url)
       hide()
@@ -187,7 +237,8 @@ final class ClotheslinePanelController {
   }
 
   private func copyPaths(_ ids: [UUID]) {
-    let items = store.items.filter { ids.contains($0.id) }
+    let idSet = Set(ids)
+    let items = store.items.filter { idSet.contains($0.id) }
     guard !items.isEmpty else { return }
     let escaped = items.map { shellEscape(store.fileURL(for: $0).path) }.joined(separator: " ")
     let pb = NSPasteboard.general
@@ -199,32 +250,65 @@ final class ClotheslinePanelController {
     if let first = items.first {
       vm.copiedID = first.id
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) { [weak self] in
-      self?.hide()
-    }
+    scheduleAutoHide()
   }
 
   private func animateDelete(_ ids: [UUID]) {
+    let idSet = Set(ids)
+    guard !idSet.isEmpty else { return }
     let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     guard !reduceMotion else {
-      store.remove(ids)
+      store.remove(Array(idSet))
+      clampScrollOffset()
       return
     }
-    for id in ids {
+    for id in idSet {
       vm.fallingIDs.insert(id)
+      pendingDeleteIDs.insert(id)
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.34) { [weak self] in
-      guard let self else { return }
-      self.store.remove(ids)
-      for id in ids {
-        self.vm.fallingIDs.remove(id)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.34) { [weak self, weak store] in
+      let remaining: [UUID]
+      if let self {
+        let settled = Array(self.pendingDeleteIDs.intersection(idSet))
+        self.pendingDeleteIDs.subtract(idSet)
+        for id in idSet { self.vm.fallingIDs.remove(id) }
+        remaining = settled
+      } else {
+        remaining = Array(idSet)
       }
+      if !remaining.isEmpty {
+        store?.remove(remaining)
+      }
+      self?.clampScrollOffset()
     }
   }
 
   private func loadMoreHistory() {
     vm.loadedLimit += ClotheslineLayoutPolicy.loadMoreStep
     vm.triggerGust()
+  }
+
+  private func currentMaxScrollOffset() -> CGFloat {
+    let searching = !vm.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let sourceItems: [ClipboardItem] = searching
+      ? store.items.filter { store.matchesQuery($0, query: vm.query) }
+      : store.items
+    let slots = sourceItems.map { ClotheslineSlotItem(id: $0.id, isPinned: $0.isPinned, createdAt: $0.createdAt) }
+    let page = ClotheslineLayoutPolicy.pageSlice(items: slots, loadedLimit: vm.loadedLimit, isSearching: searching)
+    let pinnedCount = searching ? 0 : page.visibleItems.prefix { $0.isPinned }.count
+    return ClotheslineLayoutPolicy.maxScrollOffset(
+      totalCount: page.visibleItems.count,
+      pinnedCount: pinnedCount,
+      visibleCount: vm.visibleCount,
+      hasMoreOlderItems: page.hiddenOlderCount > 0
+    )
+  }
+
+  private func clampScrollOffset() {
+    let maxScroll = currentMaxScrollOffset()
+    if vm.scrollOffset > maxScroll || vm.scrollOffset < 0 {
+      vm.scrollOffset = max(0, min(maxScroll, vm.scrollOffset))
+    }
   }
 
   private func handleScroll(_ event: NSEvent) {
@@ -234,28 +318,13 @@ final class ClotheslinePanelController {
       hasPreciseDeltas: event.hasPreciseScrollingDeltas
     )
     guard step != 0 else { return }
-
-    let searching = !vm.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    let sourceItems: [ClipboardItem] = searching
-      ? store.items.filter { store.matchesQuery($0, query: vm.query) }
-      : store.items
-
-    let slots = sourceItems.map { ClotheslineSlotItem(id: $0.id, isPinned: $0.isPinned, createdAt: $0.createdAt) }
-    let page = ClotheslineLayoutPolicy.pageSlice(items: slots, loadedLimit: vm.loadedLimit, isSearching: searching)
-    let pinnedCount = searching ? 0 : page.visibleItems.prefix { $0.isPinned }.count
-
-    let maxScroll = ClotheslineLayoutPolicy.maxScrollOffset(
-      totalCount: page.visibleItems.count,
-      pinnedCount: pinnedCount,
-      visibleCount: vm.visibleCount,
-      hasMoreOlderItems: page.hiddenOlderCount > 0
-    )
+    let maxScroll = currentMaxScrollOffset()
     vm.scrollOffset = max(0, min(maxScroll, vm.scrollOffset + step))
   }
 
   private func focusSearchField() {
     guard let panel else { return }
-    panel.allowsKeyForSearch = true
+    panel.allowsKeyFocus = true
     panel.makeKey()
     // 找到内置 NSTextField 并聚焦
     DispatchQueue.main.async {
@@ -287,13 +356,16 @@ final class ClotheslinePanelController {
 
     keyDownMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
       guard let self, self.isShown else { return event }
-      let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+      let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
 
       if event.keyCode == UInt16(kVK_Escape) {
+        // 中文输入法组词态优先交还给输入法取消候选
+        if let tv = self.panel?.firstResponder as? NSTextView, tv.hasMarkedText() {
+          return event
+        }
         if self.vm.isSearching {
           self.vm.isSearching = false
           self.vm.query = ""
-          self.panel?.allowsKeyForSearch = false
         } else {
           self.hide()
         }
@@ -304,7 +376,6 @@ final class ClotheslinePanelController {
         self.vm.isSearching.toggle()
         if !self.vm.isSearching {
           self.vm.query = ""
-          self.panel?.allowsKeyForSearch = false
         } else {
           self.focusSearchField()
         }
@@ -321,9 +392,7 @@ final class ClotheslinePanelController {
         }
         if let first = targets.first, self.store.writeToPasteboard(targets.map(\.id)) {
           self.vm.copiedID = first.id
-          DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) { [weak self] in
-            self?.hide()
-          }
+          self.scheduleAutoHide()
           return nil
         }
       }
@@ -331,11 +400,38 @@ final class ClotheslinePanelController {
       if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "z", !self.vm.isSearching {
         if self.store.undoLastDelete() {
           self.vm.triggerGust()
+          self.clampScrollOffset()
         }
         return nil
       }
 
       return event
+    }
+
+    // 切换前台应用（如 ⌘Tab / Spotlight）时自动收起晾衣绳
+    WorkspaceLifecycleHub.shared.acquireAppActivation(owner: "clipboard.panel") { [weak self] app in
+      guard let self, self.isShown else { return }
+      if app.bundleIdentifier != Bundle.main.bundleIdentifier {
+        self.hide()
+      }
+    }
+
+    // 展开期屏幕热插拔或分辨率更改时同步重算尺寸与 DPI
+    screenChangeObserver = NotificationCenter.default.addObserver(
+      forName: NSApplication.didChangeScreenParametersNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self, self.isShown, let panel = self.panel else { return }
+      let screen = self.screenUnderPointer()
+      let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+      let totalHeight = ClotheslineLayoutPolicy.panelHeight + 48
+      let frame = NSRect(x: visible.minX, y: visible.maxY - totalHeight, width: visible.width, height: totalHeight)
+      panel.setFrame(frame, display: false)
+      panel.contentView?.layoutSubtreeIfNeeded()
+      if let screen { WindowBackingScale.apply(panel, for: screen) }
+      self.vm.visibleCount = ClotheslineLayoutPolicy.visibleCapacity(forScreenWidth: visible.width)
+      self.clampScrollOffset()
     }
   }
 
@@ -348,6 +444,11 @@ final class ClotheslinePanelController {
       NSEvent.removeMonitor(monitor)
       keyDownMonitor = nil
     }
+    if let obs = screenChangeObserver {
+      NotificationCenter.default.removeObserver(obs)
+      screenChangeObserver = nil
+    }
+    WorkspaceLifecycleHub.shared.releaseAppActivation(owner: "clipboard.panel")
   }
 
   private func screenUnderPointer() -> NSScreen? {
@@ -370,7 +471,7 @@ final class ClotheslinePanelController {
 
 private final class ClotheslinePanel: NSPanel {
   var onScroll: ((NSEvent) -> Void)?
-  var allowsKeyForSearch = false
+  var allowsKeyFocus = false
 
   init(contentView: NSView) {
     super.init(
@@ -391,7 +492,7 @@ private final class ClotheslinePanel: NSPanel {
     self.contentView = contentView
   }
 
-  override var canBecomeKey: Bool { allowsKeyForSearch }
+  override var canBecomeKey: Bool { allowsKeyFocus }
   override var canBecomeMain: Bool { false }
 
   override func sendEvent(_ event: NSEvent) {

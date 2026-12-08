@@ -62,10 +62,10 @@ final class WorkspaceLifecycleHub {
     onScreensDidWake: (() -> Void)? = nil
   ) {
     assertMainThread()
-    if let onWillSleep { sleepHandlers[owner] = onWillSleep }
-    if let onDidWake { wakeHandlers[owner] = onDidWake }
-    if let onScreensDidSleep { screenSleepHandlers[owner] = onScreensDidSleep }
-    if let onScreensDidWake { screenWakeHandlers[owner] = onScreensDidWake }
+    if let onWillSleep { sleepHandlers[owner] = onWillSleep } else { sleepHandlers.removeValue(forKey: owner) }
+    if let onDidWake { wakeHandlers[owner] = onDidWake } else { wakeHandlers.removeValue(forKey: owner) }
+    if let onScreensDidSleep { screenSleepHandlers[owner] = onScreensDidSleep } else { screenSleepHandlers.removeValue(forKey: owner) }
+    if let onScreensDidWake { screenWakeHandlers[owner] = onScreensDidWake } else { screenWakeHandlers.removeValue(forKey: owner) }
     if registry.acquire(service: .workspaceSleepWake, owner: owner) {
       installSleepWakeObserversIfNeeded()
     }
@@ -130,8 +130,8 @@ final class WorkspaceLifecycleHub {
     ) { [weak self] note in
       guard let self,
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-      for handler in self.appActivationHandlers.values {
-        handler(app)
+      for key in Array(self.appActivationHandlers.keys) {
+        self.appActivationHandlers[key]?(app)
       }
     }
   }
@@ -147,10 +147,18 @@ final class WorkspaceLifecycleHub {
     guard sleepWakeObservers.isEmpty else { return }
     let nc = NSWorkspace.shared.notificationCenter
     let specs: [(Notification.Name, (WorkspaceLifecycleHub) -> Void)] = [
-      (NSWorkspace.willSleepNotification, { hub in hub.sleepHandlers.values.forEach { $0() } }),
-      (NSWorkspace.didWakeNotification, { hub in hub.wakeHandlers.values.forEach { $0() } }),
-      (NSWorkspace.screensDidSleepNotification, { hub in hub.screenSleepHandlers.values.forEach { $0() } }),
-      (NSWorkspace.screensDidWakeNotification, { hub in hub.screenWakeHandlers.values.forEach { $0() } }),
+      (NSWorkspace.willSleepNotification, { hub in
+        for key in Array(hub.sleepHandlers.keys) { hub.sleepHandlers[key]?() }
+      }),
+      (NSWorkspace.didWakeNotification, { hub in
+        for key in Array(hub.wakeHandlers.keys) { hub.wakeHandlers[key]?() }
+      }),
+      (NSWorkspace.screensDidSleepNotification, { hub in
+        for key in Array(hub.screenSleepHandlers.keys) { hub.screenSleepHandlers[key]?() }
+      }),
+      (NSWorkspace.screensDidWakeNotification, { hub in
+        for key in Array(hub.screenWakeHandlers.keys) { hub.screenWakeHandlers[key]?() }
+      }),
     ]
     for (name, dispatch) in specs {
       let obs = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in

@@ -45,13 +45,17 @@ struct ClipboardItem: Identifiable, Codable, Equatable {
     return (path.isEmpty || path == "/") ? "" : path
   }
 
-  var relativeTimeText: String {
+  private static let relativeFormatter: DateFormatter = {
     let f = DateFormatter()
     f.locale = Locale(identifier: "zh_Hans")
     f.dateStyle = .short
     f.timeStyle = .short
     f.doesRelativeDateFormatting = true
-    return f.string(from: createdAt)
+    return f
+  }()
+
+  var relativeTimeText: String {
+    Self.relativeFormatter.string(from: createdAt)
   }
 }
 
@@ -60,11 +64,16 @@ final class ClipboardStore: ObservableObject {
 
   @Published private(set) var items: [ClipboardItem] = []
 
-  /// 内存缩略图缓存（面板隐藏时可按需清理）
+  /// 内存缩略图缓存（仅缓存列表尺寸 480px，面板隐藏时释放）
   private var thumbCache: [UUID: NSImage] = [:]
   private var saveIndexWork: DispatchWorkItem?
+  /// 串行索引落盘队列，消除防抖写与同步 flush 交叉覆盖竞态
+  private let ioQueue = DispatchQueue(label: "com.toolbox.clipboard.io", qos: .utility)
 
-  /// 单步撤销记录（支持 ⌘Z 恢复刚删除的卡片）
+  /// 条目被移除时的回调（联动关闭已打开的桌面悬浮参考窗）
+  var onItemsRemoved: (([UUID]) -> Void)?
+
+  /// 单步撤销记录（支持 ⌘Z 恢复刚删除的少批量卡片）
   private struct DeletedSnapshot {
     let item: ClipboardItem
     let rawData: Data
@@ -89,7 +98,8 @@ final class ClipboardStore: ObservableObject {
   }
 
   func fileURL(for item: ClipboardItem) -> URL {
-    rootDir.appendingPathComponent(item.fileName)
+    let safeName = URL(fileURLWithPath: item.fileName).lastPathComponent
+    return rootDir.appendingPathComponent(safeName)
   }
 
   // MARK: - 收录新条目
@@ -120,9 +130,14 @@ final class ClipboardStore: ObservableObject {
       if let rtfData {
         let rName = "\(id.uuidString).rtf"
         let rURL = rootDir.appendingPathComponent(rName)
-        try rtfData.write(to: rURL, options: .atomic)
-        ToolboxStorage.protectPrivate(rURL)
-        rtfName = rName
+        do {
+          try rtfData.write(to: rURL, options: .atomic)
+          ToolboxStorage.protectPrivate(rURL)
+          rtfName = rName
+        } catch {
+          try? FileManager.default.removeItem(at: fileURL)
+          throw error
+        }
       }
     } catch {
       Logger.warning("保存剪贴板文本失败: \(error.localizedDescription)", module: "Clipboard")
@@ -201,22 +216,34 @@ final class ClipboardStore: ObservableObject {
     scheduleSaveIndex()
   }
 
-  func remove(_ ids: [UUID]) {
+  func remove(_ ids: [UUID], recordUndo: Bool = true) {
     let idSet = Set(ids)
     let targets = items.filter { idSet.contains($0.id) }
     guard !targets.isEmpty else { return }
 
-    var batch: [DeletedSnapshot] = []
-    for item in targets {
-      let url = fileURL(for: item)
-      let raw = (try? Data(contentsOf: url)) ?? Data()
-      let rtfData = item.rtfFileName.flatMap { try? Data(contentsOf: rootDir.appendingPathComponent($0)) }
-      batch.append(DeletedSnapshot(item: item, rawData: raw, rtfData: rtfData))
-      deleteBackingFiles(for: item)
-      thumbCache.removeValue(forKey: item.id)
+    // 仅小批量交互删卡时构建内存撤销快照；批量/清空场景直接释放避免读取多张大图 OOM 与敏感数据驻留
+    if recordUndo && targets.count <= 20 {
+      var batch: [DeletedSnapshot] = []
+      for item in targets {
+        let url = fileURL(for: item)
+        let raw = (try? Data(contentsOf: url)) ?? Data()
+        let rtfData = item.rtfFileName.flatMap {
+          try? Data(contentsOf: rootDir.appendingPathComponent(URL(fileURLWithPath: $0).lastPathComponent))
+        }
+        batch.append(DeletedSnapshot(item: item, rawData: raw, rtfData: rtfData))
+        deleteBackingFiles(for: item)
+        thumbCache.removeValue(forKey: item.id)
+      }
+      undoBatch = batch
+    } else {
+      for item in targets {
+        deleteBackingFiles(for: item)
+        thumbCache.removeValue(forKey: item.id)
+      }
+      undoBatch.removeAll()
     }
-    undoBatch = batch
     items.removeAll { idSet.contains($0.id) }
+    onItemsRemoved?(targets.map(\.id))
     scheduleSaveIndex()
   }
 
@@ -248,7 +275,7 @@ final class ClipboardStore: ObservableObject {
 
   func clearAll(keepPinned: Bool = false) {
     let targets = keepPinned ? items.filter { !$0.isPinned } : items
-    remove(targets.map(\.id))
+    remove(targets.map(\.id), recordUndo: keepPinned && targets.count <= 20)
   }
 
   // MARK: - 写回系统剪贴板
@@ -291,7 +318,6 @@ final class ClipboardStore: ObservableObject {
         if let png = try? Data(contentsOf: url) {
           entry.setData(png, forType: .png)
         }
-        entry.setString(url.absoluteString, forType: .fileURL)
         entry.setData(Data(), forType: NSPasteboard.PasteboardType(ClipboardFilterPolicy.selfCopyTypeIdentifier))
         return entry
       }
@@ -308,9 +334,10 @@ final class ClipboardStore: ObservableObject {
     thumbCache.removeAll()
   }
 
-  /// 加载卡片展示缩略图（同步轻量降采样）
+  /// 加载卡片展示缩略图（列表缓存仅保留 <=480px，高清悬浮请求直解不串用低清缓存）
   func thumbnail(for item: ClipboardItem, maxPixelDimension: CGFloat = 480) -> NSImage? {
-    if let cached = thumbCache[item.id] { return cached }
+    let isListThumb = maxPixelDimension <= 480
+    if isListThumb, let cached = thumbCache[item.id] { return cached }
     guard item.kind == .image else { return nil }
     let url = fileURL(for: item)
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
@@ -320,10 +347,12 @@ final class ClipboardStore: ObservableObject {
       kCGImageSourceThumbnailMaxPixelSize: Int(maxPixelDimension),
     ]
     guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary) else {
-      return NSImage(contentsOf: url)
+      return isListThumb ? nil : NSImage(contentsOf: url)
     }
     let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-    thumbCache[item.id] = image
+    if isListThumb {
+      thumbCache[item.id] = image
+    }
     return image
   }
 
@@ -378,12 +407,16 @@ final class ClipboardStore: ObservableObject {
       }
       thumbCache.removeValue(forKey: evictedID)
     }
+    if !result.evictedIDs.isEmpty {
+      onItemsRemoved?(result.evictedIDs)
+    }
   }
 
   private func deleteBackingFiles(for item: ClipboardItem) {
     try? FileManager.default.removeItem(at: fileURL(for: item))
     if let rtfName = item.rtfFileName {
-      try? FileManager.default.removeItem(at: rootDir.appendingPathComponent(rtfName))
+      let safeRTF = URL(fileURLWithPath: rtfName).lastPathComponent
+      try? FileManager.default.removeItem(at: rootDir.appendingPathComponent(safeRTF))
     }
   }
 
@@ -429,22 +462,28 @@ final class ClipboardStore: ObservableObject {
     let dir = rootDir
     let dest = indexFile
     let work = DispatchWorkItem {
-      guard let data = try? JSONEncoder().encode(snapshot) else { return }
-      ToolboxStorage.ensureProtectedDirectory(dir)
-      try? data.write(to: dest, options: .atomic)
-      ToolboxStorage.protectPrivate(dest)
+      Self.persistIndex(snapshot: snapshot, dir: dir, dest: dest)
     }
     saveIndexWork = work
-    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.35, execute: work)
+    ioQueue.asyncAfter(deadline: .now() + 0.35, execute: work)
   }
 
-  /// 同步落盘（退出时调用，确保最后一个更新不丢失）
+  /// 同步落盘（退出/休眠前调用，在串行 ioQueue 上排空并写最新快照）
   func flushSync() {
     saveIndexWork?.cancel()
     saveIndexWork = nil
-    guard let data = try? JSONEncoder().encode(items) else { return }
-    ToolboxStorage.ensureProtectedDirectory(rootDir)
-    try? data.write(to: indexFile, options: .atomic)
-    ToolboxStorage.protectPrivate(indexFile)
+    let snapshot = items
+    let dir = rootDir
+    let dest = indexFile
+    ioQueue.sync {
+      Self.persistIndex(snapshot: snapshot, dir: dir, dest: dest)
+    }
+  }
+
+  private static func persistIndex(snapshot: [ClipboardItem], dir: URL, dest: URL) {
+    guard let data = try? JSONEncoder().encode(snapshot) else { return }
+    ToolboxStorage.ensureProtectedDirectory(dir)
+    try? data.write(to: dest, options: .atomic)
+    ToolboxStorage.protectPrivate(dest)
   }
 }
