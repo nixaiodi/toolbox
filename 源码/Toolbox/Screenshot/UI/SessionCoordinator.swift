@@ -59,6 +59,22 @@ final class SessionCoordinator {
                       !view.isTextEditing else { return event }
                 if event.modifierFlags.contains(.shift) { view.redo() } else { view.undo() }
                 return nil                                   // 已消费
+            case .keyDown where event.modifierFlags.contains(.command)
+                && (event.charactersIgnoringModifiers == "c"
+                    || event.charactersIgnoringModifiers == "C"):
+                if let view = self.resolveEventTargetView(), view.phase == .annotating, view.ocr.mode == .active {
+                    _ = view.copyOCRText(allIfNoSelection: true)
+                    return nil
+                }
+                return event
+            case .keyDown where event.modifierFlags.contains(.command)
+                && (event.charactersIgnoringModifiers == "a"
+                    || event.charactersIgnoringModifiers == "A"):
+                if let view = self.resolveEventTargetView(), view.phase == .annotating, view.ocr.mode == .active {
+                    view.selectAllOCRText()
+                    return nil
+                }
+                return event
             default:
                 return event
             }
@@ -341,7 +357,8 @@ final class SessionCoordinator {
                         rectEllipse: view.rectAsEllipse,
                         mosaicRect: view.mosaicMode == .rect,
                         mosaicStyle: view.mosaicStyle,
-                        eraserRect: view.eraserMode == .rect)
+                        eraserRect: view.eraserMode == .rect,
+                        isOCRMode: view.ocr.isActiveOrLoading)
     }
 
     // MARK: - 导出（Enter=复制 · 💾=保存 · 📌=贴图）+ 历史入库
@@ -400,25 +417,24 @@ final class SessionCoordinator {
 
     private func ocrActive(from source: SelectionView? = nil) {
         HUD.dismiss()
-        guard let view = resolveExportView(preferred: source), let snap = view.exportSnapshot() else {
-            onFeedback?("请先框选需要识别的区域")
-            teardown()
+        guard let view = resolveExportView(preferred: source) else { return }
+        if view.ocr.isActiveOrLoading {
+            view.exitOCRMode()
             return
         }
-        let globalRect = CoordinateMapper.globalRect(fromPixel: snap.pixelRectInFrame, geometry: snap.geometry)
-        let feedback = self.onFeedback
-        teardown()
+        guard let snap = view.exportSnapshot() else {
+            view.ocr.showToast("请先框选需要识别的区域", on: view)
+            return
+        }
+        // 保持截图覆盖层不退出：进入加载态并直接在当前选区原位渲染识别结果
+        view.enterOCRLoading()
 
         Task.detached(priority: .userInitiated) {
             let targetImage = Self.compositeSelectionImage(from: snap) ?? snap.base
-            let text = ScreenshotOCRService.recognizeText(in: targetImage)
-            await MainActor.run {
-                guard !text.isEmpty else {
-                    feedback?("未在选区中识别到文字")
-                    return
-                }
-                Clipboard.writeText(text)
-                ScreenshotOCRResultPanel.shared.show(text: text, near: globalRect)
+            let lines = ScreenshotOCRService.recognizeLines(in: targetImage)
+            await MainActor.run { [weak self, weak view] in
+                guard let self, self.active, let view, view.ocr.mode == .loading else { return }
+                view.applyOCRLines(lines)
             }
         }
     }

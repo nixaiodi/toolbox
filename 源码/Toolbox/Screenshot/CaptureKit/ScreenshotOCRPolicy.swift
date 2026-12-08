@@ -1,15 +1,45 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
 // ScreenshotOCRPolicy.swift
-// 截图本地 OCR 语言白名单与文本行视觉顺序排版纯逻辑
+// 截图本地 OCR 语言白名单、阅读顺序排版、字符定位与跨行划选纯逻辑
 
 import CoreGraphics
 import Foundation
 
-/// 单行识别观测结果（归一化坐标：左下角为原点，y 向上）
-struct ScreenshotOCRObservation: Equatable {
+/// 单个字符及其在选区图像中的归一化矩形（原点在左下角，y 向上）
+struct ScreenshotOCRCharBox: Equatable {
+  let character: String
+  let boundingBox: CGRect
+}
+
+/// 一行识别结果（包含整行矩形与逐字符精确框）
+struct ScreenshotOCRLine: Equatable {
   let text: String
   let boundingBox: CGRect
+  let chars: [ScreenshotOCRCharBox]
+}
+
+/// 字符级选区定位点
+struct ScreenshotOCRTextPos: Equatable, Comparable {
+  let lineIndex: Int
+  let charIndex: Int
+
+  static func < (lhs: ScreenshotOCRTextPos, rhs: ScreenshotOCRTextPos) -> Bool {
+    if lhs.lineIndex != rhs.lineIndex {
+      return lhs.lineIndex < rhs.lineIndex
+    }
+    return lhs.charIndex < rhs.charIndex
+  }
+}
+
+/// 跨行文本选区范围（闭区间）
+struct ScreenshotOCRTextRange: Equatable {
+  let anchor: ScreenshotOCRTextPos
+  let focus: ScreenshotOCRTextPos
+
+  var ordered: (start: ScreenshotOCRTextPos, end: ScreenshotOCRTextPos) {
+    anchor <= focus ? (anchor, focus) : (focus, anchor)
+  }
 }
 
 enum ScreenshotOCRPolicy {
@@ -23,14 +53,11 @@ enum ScreenshotOCRPolicy {
     return abs(a.midY - b.midY) <= minHeight * 0.55
   }
 
-  /// 按视觉阅读顺序重排并拼接识别文本：从上到下（midY 降序），同行从左到右（minX 升序）
-  static func formatRecognizedText(from observations: [ScreenshotOCRObservation]) -> String {
-    let valid = observations
-      .map { ScreenshotOCRObservation(text: $0.text.trimmingCharacters(in: .whitespacesAndNewlines), boundingBox: $0.boundingBox) }
-      .filter { !$0.text.isEmpty }
-    guard !valid.isEmpty else { return "" }
+  /// 按视觉阅读顺序排好行列表：从上到下（midY 降序），同行从左到右（minX 升序）
+  static func sortLines(_ rawLines: [ScreenshotOCRLine]) -> [ScreenshotOCRLine] {
+    let valid = rawLines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.chars.isEmpty }
+    guard !valid.isEmpty else { return [] }
 
-    // 先按 y 降序粗排，再聚合成视觉行后每行内按 minX 升序
     let ySorted = valid.sorted { lhs, rhs in
       if abs(lhs.boundingBox.midY - rhs.boundingBox.midY) > 0.0001 {
         return lhs.boundingBox.midY > rhs.boundingBox.midY
@@ -38,23 +65,140 @@ enum ScreenshotOCRPolicy {
       return lhs.boundingBox.minX < rhs.boundingBox.minX
     }
 
-    var lines: [[ScreenshotOCRObservation]] = []
-    for item in ySorted {
-      if var lastLine = lines.last, let anchor = lastLine.first,
-         areSameVisualLine(anchor.boundingBox, item.boundingBox) {
-        lastLine.append(item)
-        lines[lines.count - 1] = lastLine
+    var groups: [[ScreenshotOCRLine]] = []
+    for line in ySorted {
+      if var last = groups.last, let anchor = last.first,
+         areSameVisualLine(anchor.boundingBox, line.boundingBox) {
+        last.append(line)
+        groups[groups.count - 1] = last
       } else {
-        lines.append([item])
+        groups.append([line])
       }
     }
 
-    return lines
-      .map { row in
-        row.sorted { $0.boundingBox.minX < $1.boundingBox.minX }
-          .map(\.text)
-          .joined(separator: " ")
+    return groups.flatMap { group in
+      group.sorted { $0.boundingBox.minX < $1.boundingBox.minX }
+    }
+  }
+
+  /// 将整组识别行拼接成完整文本（同行空格拼接、换行 \n 拼接）
+  static func joinAllText(from lines: [ScreenshotOCRLine]) -> String {
+    guard !lines.isEmpty else { return "" }
+    var groups: [[ScreenshotOCRLine]] = []
+    for line in lines {
+      if var last = groups.last, let anchor = last.first,
+         areSameVisualLine(anchor.boundingBox, line.boundingBox) {
+        last.append(line)
+        groups[groups.count - 1] = last
+      } else {
+        groups.append([line])
       }
-      .joined(separator: "\n")
+    }
+    return groups.map { row in
+      row.sorted { $0.boundingBox.minX < $1.boundingBox.minX }
+        .map(\.text)
+        .joined(separator: " ")
+    }.joined(separator: "\n")
+  }
+
+  /// 命中某一点（选区内归一化坐标，左下角原点）对应的行和字符索引
+  /// - Parameter maxSnapDistance: 当拖拽游标稍微偏离行矩形时的吸附容差
+  static func hitTest(
+    lines: [ScreenshotOCRLine],
+    pointNorm: CGPoint,
+    maxSnapDistance: CGFloat = 0.06
+  ) -> ScreenshotOCRTextPos? {
+    guard !lines.isEmpty else { return nil }
+
+    // 1. 优先命中所在行：距离该行竖直+水平边缘最近
+    var bestLineIndex: Int?
+    var bestLineDist = CGFloat.greatestFiniteMagnitude
+    for (idx, line) in lines.enumerated() {
+      let r = line.boundingBox
+      let dx = max(0, max(r.minX - pointNorm.x, pointNorm.x - r.maxX))
+      let dy = max(0, max(r.minY - pointNorm.y, pointNorm.y - r.maxY))
+      // 竖直偏离权重更高，确保跨行拖选不跳错行
+      let dist = hypot(dx, dy * 1.6)
+      if dist < bestLineDist {
+        bestLineDist = dist
+        bestLineIndex = idx
+      }
+    }
+    guard let lineIdx = bestLineIndex, bestLineDist <= maxSnapDistance else {
+      return nil
+    }
+
+    let chars = lines[lineIdx].chars
+    guard !chars.isEmpty else { return nil }
+
+    // 2. 在命中行内按 X 定位最近字符
+    var bestCharIdx = 0
+    var bestCharDist = CGFloat.greatestFiniteMagnitude
+    for (ci, c) in chars.enumerated() {
+      let d = abs(c.boundingBox.midX - pointNorm.x)
+      if d < bestCharDist {
+        bestCharDist = d
+        bestCharIdx = ci
+      }
+    }
+    return ScreenshotOCRTextPos(lineIndex: lineIdx, charIndex: bestCharIdx)
+  }
+
+  /// 计算选中范围内的纯文本（按阅读顺序拼接跨行换行符）
+  static func selectedText(in lines: [ScreenshotOCRLine], range: ScreenshotOCRTextRange) -> String {
+    let (start, end) = range.ordered
+    guard lines.indices.contains(start.lineIndex), lines.indices.contains(end.lineIndex) else {
+      return ""
+    }
+
+    var chunks: [(line: ScreenshotOCRLine, text: String)] = []
+    for li in start.lineIndex...end.lineIndex {
+      let line = lines[li]
+      guard !line.chars.isEmpty else { continue }
+      let lo = (li == start.lineIndex) ? max(0, min(start.charIndex, line.chars.count - 1)) : 0
+      let hi = (li == end.lineIndex) ? max(0, min(end.charIndex, line.chars.count - 1)) : (line.chars.count - 1)
+      guard lo <= hi else { continue }
+      let piece = line.chars[lo...hi].map(\.character).joined()
+      if !piece.isEmpty {
+        chunks.append((line, piece))
+      }
+    }
+    guard !chunks.isEmpty else { return "" }
+
+    // 同视觉行内片段以空格分隔，跨视觉行以换行分隔
+    var out = chunks[0].text
+    for i in 1..<chunks.count {
+      let prev = chunks[i - 1].line
+      let curr = chunks[i].line
+      if areSameVisualLine(prev.boundingBox, curr.boundingBox) {
+        out += " " + chunks[i].text
+      } else {
+        out += "\n" + chunks[i].text
+      }
+    }
+    return out
+  }
+
+  /// 计算选中范围在每一行上的合并高亮矩形（归一化坐标），绘制流畅连续选区背景
+  static func selectedHighlightBoxes(in lines: [ScreenshotOCRLine], range: ScreenshotOCRTextRange) -> [CGRect] {
+    let (start, end) = range.ordered
+    guard lines.indices.contains(start.lineIndex), lines.indices.contains(end.lineIndex) else {
+      return []
+    }
+
+    var boxes: [CGRect] = []
+    for li in start.lineIndex...end.lineIndex {
+      let line = lines[li]
+      guard !line.chars.isEmpty else { continue }
+      let lo = (li == start.lineIndex) ? max(0, min(start.charIndex, line.chars.count - 1)) : 0
+      let hi = (li == end.lineIndex) ? max(0, min(end.charIndex, line.chars.count - 1)) : (line.chars.count - 1)
+      guard lo <= hi else { continue }
+      var unionRect = line.chars[lo].boundingBox
+      for ci in (lo + 1)...hi {
+        unionRect = unionRect.union(line.chars[ci].boundingBox)
+      }
+      boxes.append(unionRect)
+    }
+    return boxes
   }
 }

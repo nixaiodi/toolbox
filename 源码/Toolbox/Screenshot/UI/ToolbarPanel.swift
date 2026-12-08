@@ -281,6 +281,7 @@ final class ToolbarView: NSView {
     private var topBandLayer: CAGradientLayer?
     private var undoButton: NSButton!
     private var redoButton: NSButton!
+    private var ocrButton: GradientPillButton!
 
     // —— 光谱主题资产 ——
     private enum HoverRole { case normal, cancel }
@@ -350,9 +351,10 @@ final class ToolbarView: NSView {
         mainStack.addArrangedSubview(divider())
 
         // —— 动作 ——
-        let ocrBtn = iconButton(symbol: "text.viewfinder", fallbackTitle: "文",
-                                tip: "OCR 识别文字（中/英，自动复制并预览）", size: 30)
+        let ocrBtn = pillButton(symbol: "text.viewfinder", fallbackTitle: "文",
+                                tip: "OCR 识别文字（中/英，原位对照划选复制）", size: 30)
         ocrBtn.action = #selector(ocrTapped)
+        ocrButton = ocrBtn
         mainStack.addArrangedSubview(ocrBtn)
 
         let pinBtn = iconButton(symbol: "pin", fallbackTitle: "📌",
@@ -562,7 +564,8 @@ final class ToolbarView: NSView {
                  canUndo: Bool, canRedo: Bool,
                  arrowLine: Bool = false, rectEllipse: Bool = false,
                  mosaicRect: Bool = false, mosaicStyle: MosaicStyle = .pixel,
-                 eraserRect: Bool = false) {
+                 eraserRect: Bool = false,
+                 isOCRMode: Bool = false) {
         // 无工具态（tool=nil）时所有药丸熄灭：拖动选区移动、点元素编辑
         let idx = tool.flatMap { ToolKind.allCases.firstIndex(of: $0) }
         let idxChanged = (idx != selectedToolIndex)
@@ -582,6 +585,8 @@ final class ToolbarView: NSView {
         redoButton.alphaValue = canRedo ? 1 : 0.5
         if !canUndo { applyHover(false, button: undoButton) }
         if !canRedo { applyHover(false, button: redoButton) }
+        ocrButton.alwaysPill = isOCRMode
+        if isOCRMode { ocrButton.layer?.backgroundColor = nil }
 
         // F4-12：二级选项面板开着 → 同步当前状态（滑条拖动中内部自行短路防打架）
         refreshState = ToolPanelState(colorIndex: colorIndex, width: strokeWidth,

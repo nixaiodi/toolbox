@@ -1,0 +1,441 @@
+// Copyright 2026 Toolbox. All rights reserved.
+//
+// SelectionView+OCR.swift
+// 截图选区原位实况文本（Live Text）交互扩展：
+// - 加载提示（识别期间保持截图画面不退出）
+// - 识别后直接在选区原图上方高亮可识别文字框
+// - 支持 I-Beam 光标、拖拽划选局部文字、双击选整行、⌘A 全选、⌘C 复制并继续对照
+// - 选区顶部内/外缘附带轻量级「复制 / 完成」迷你操作条，零常驻功耗
+
+import AppKit
+
+enum SelectionOCRMode: Equatable {
+  case inactive
+  case loading
+  case active
+}
+
+final class SelectionOCRController {
+  var mode: SelectionOCRMode = .inactive
+  var lines: [ScreenshotOCRLine] = []
+  var selectionRange: ScreenshotOCRTextRange?
+  var dragAnchor: ScreenshotOCRTextPos?
+  var statusToast: String?
+  var copyButtonRect: NSRect = .zero
+  var exitButtonRect: NSRect = .zero
+  var pillBarRect: NSRect = .zero
+  private var toastClearWork: DispatchWorkItem?
+
+  var isActiveOrLoading: Bool { mode != .inactive }
+
+  func reset() {
+    toastClearWork?.cancel()
+    toastClearWork = nil
+    mode = .inactive
+    lines = []
+    selectionRange = nil
+    dragAnchor = nil
+    statusToast = nil
+    copyButtonRect = .zero
+    exitButtonRect = .zero
+    pillBarRect = .zero
+  }
+
+  func showToast(_ message: String, on owner: NSView) {
+    toastClearWork?.cancel()
+    statusToast = message
+    owner.needsDisplay = true
+    let work = DispatchWorkItem { [weak self, weak owner] in
+      self?.statusToast = nil
+      owner?.needsDisplay = true
+    }
+    toastClearWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6, execute: work)
+  }
+}
+
+extension SelectionView {
+
+  // MARK: - 状态控制
+
+  func enterOCRLoading() {
+    // 若正在编辑文字/注释，先落库提交
+    finishTextEditor(committing: true, announceSelection: false)
+    finishCalloutEditor(committing: true, announceSelection: false)
+    if tool != nil {
+      tool = nil
+      onToolActivated?(nil)
+    }
+    ocr.reset()
+    ocr.mode = .loading
+    window?.invalidateCursorRects(for: self)
+    onStateChanged?()
+    needsDisplay = true
+  }
+
+  func applyOCRLines(_ lines: [ScreenshotOCRLine]) {
+    guard ocr.mode == .loading else { return }
+    if lines.isEmpty {
+      ocr.reset()
+      ocr.showToast("未在选区中识别到文字", on: self)
+      window?.invalidateCursorRects(for: self)
+      onStateChanged?()
+      needsDisplay = true
+      return
+    }
+    ocr.lines = lines
+    ocr.mode = .active
+    ocr.selectionRange = nil
+    ocr.dragAnchor = nil
+    window?.invalidateCursorRects(for: self)
+    onStateChanged?()
+    needsDisplay = true
+  }
+
+  func exitOCRMode() {
+    guard ocr.isActiveOrLoading else { return }
+    ocr.reset()
+    window?.invalidateCursorRects(for: self)
+    onStateChanged?()
+    needsDisplay = true
+  }
+
+  // MARK: - 坐标换算（AppKit 左下原点与 Vision 归一化左下原点一致）
+
+  private func ocrExactRect() -> NSRect? {
+    guard let sel = confirmedRect else { return nil }
+    if let cached = cachedCropPixel {
+      return pixelExactRect(for: cached)
+    }
+    return sel
+  }
+
+  private func ocrNormPoint(from viewPoint: NSPoint) -> CGPoint? {
+    guard let r = ocrExactRect(), r.width > 1, r.height > 1 else { return nil }
+    return CGPoint(
+      x: (viewPoint.x - r.minX) / r.width,
+      y: (viewPoint.y - r.minY) / r.height
+    )
+  }
+
+  private func ocrViewRect(fromNorm normRect: CGRect, in exactRect: NSRect) -> NSRect {
+    CGRect(
+      x: exactRect.minX + normRect.minX * exactRect.width,
+      y: exactRect.minY + normRect.minY * exactRect.height,
+      width: normRect.width * exactRect.width,
+      height: normRect.height * exactRect.height
+    )
+  }
+
+  // MARK: - 复制逻辑（留在截图对照界面，不退出）
+
+  @discardableResult
+  func copyOCRText(allIfNoSelection: Bool = true) -> Bool {
+    guard ocr.mode == .active else { return false }
+    let text: String
+    if let range = ocr.selectionRange {
+      text = ScreenshotOCRPolicy.selectedText(in: ocr.lines, range: range)
+    } else if allIfNoSelection {
+      text = ScreenshotOCRPolicy.joinAllText(from: ocr.lines)
+    } else {
+      return false
+    }
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return false }
+    if Clipboard.writeText(text) {
+      let label = ocr.selectionRange != nil ? "已复制选中 \(trimmed.count) 字" : "已复制全部 \(trimmed.count) 字"
+      ocr.showToast(label, on: self)
+      return true
+    }
+    return false
+  }
+
+  func selectAllOCRText() {
+    guard ocr.mode == .active, !ocr.lines.isEmpty,
+          let lastLine = ocr.lines.last, !lastLine.chars.isEmpty else { return }
+    ocr.selectionRange = ScreenshotOCRTextRange(
+      anchor: ScreenshotOCRTextPos(lineIndex: 0, charIndex: 0),
+      focus: ScreenshotOCRTextPos(lineIndex: ocr.lines.count - 1, charIndex: lastLine.chars.count - 1)
+    )
+    needsDisplay = true
+  }
+
+  // MARK: - 事件分发（仅 ocr.isActiveOrLoading 时接管）
+
+  func ocrHandleMouseDown(with event: NSEvent, at p: NSPoint) -> Bool {
+    guard ocr.isActiveOrLoading else { return false }
+    if let win = window, win.firstResponder !== self {
+      win.makeFirstResponder(self)
+    }
+
+    if ocr.mode == .loading {
+      return true // 识别中吞掉画布误触，不退截图
+    }
+
+    // 1. 迷你操作胶囊按钮命中
+    if ocr.copyButtonRect.contains(p) {
+      _ = copyOCRText(allIfNoSelection: true)
+      return true
+    }
+    if ocr.exitButtonRect.contains(p) {
+      exitOCRMode()
+      return true
+    }
+    if ocr.pillBarRect.contains(p) {
+      return true
+    }
+
+    guard let norm = ocrNormPoint(from: p) else { return true }
+    guard let hit = ScreenshotOCRPolicy.hitTest(lines: ocr.lines, pointNorm: norm) else {
+      // 点击空白处清除局部划选，留在 OCR 模式继续对照
+      ocr.selectionRange = nil
+      ocr.dragAnchor = nil
+      needsDisplay = true
+      return true
+    }
+
+    // 双击快速选中整行
+    if event.clickCount >= 2 {
+      let line = ocr.lines[hit.lineIndex]
+      if !line.chars.isEmpty {
+        ocr.selectionRange = ScreenshotOCRTextRange(
+          anchor: ScreenshotOCRTextPos(lineIndex: hit.lineIndex, charIndex: 0),
+          focus: ScreenshotOCRTextPos(lineIndex: hit.lineIndex, charIndex: line.chars.count - 1)
+        )
+        ocr.dragAnchor = nil
+        needsDisplay = true
+        return true
+      }
+    }
+
+    ocr.dragAnchor = hit
+    ocr.selectionRange = ScreenshotOCRTextRange(anchor: hit, focus: hit)
+    needsDisplay = true
+    return true
+  }
+
+  func ocrHandleMouseDragged(at p: NSPoint) -> Bool {
+    guard ocr.isActiveOrLoading else { return false }
+    guard ocr.mode == .active, let anchor = ocr.dragAnchor,
+          let norm = ocrNormPoint(from: p),
+          let focus = ScreenshotOCRPolicy.hitTest(lines: ocr.lines, pointNorm: norm, maxSnapDistance: 0.25) else {
+      return true
+    }
+    ocr.selectionRange = ScreenshotOCRTextRange(anchor: anchor, focus: focus)
+    needsDisplay = true
+    return true
+  }
+
+  func ocrHandleMouseUp() -> Bool {
+    guard ocr.isActiveOrLoading else { return false }
+    ocr.dragAnchor = nil
+    return true
+  }
+
+  func ocrHandleMouseMoved(at p: NSPoint) -> Bool {
+    guard ocr.mode == .active else { return false }
+    if ocr.pillBarRect.contains(p) {
+      NSCursor.arrow.set()
+    } else if let sel = confirmedRect, sel.contains(p) {
+      NSCursor.iBeam.set()
+    } else {
+      NSCursor.arrow.set()
+    }
+    return true
+  }
+
+  func ocrHandleKeyDown(with event: NSEvent) -> Bool {
+    guard ocr.isActiveOrLoading else { return false }
+    let chars = event.charactersIgnoringModifiers ?? ""
+    let hasCmd = event.modifierFlags.contains(.command)
+
+    if hasCmd, chars == "c" || chars == "C" {
+      _ = copyOCRText(allIfNoSelection: true)
+      return true
+    }
+    if hasCmd, chars == "a" || chars == "A" {
+      selectAllOCRText()
+      return true
+    }
+    if event.keyCode == 53 { // Esc
+      if ocr.selectionRange != nil {
+        ocr.selectionRange = nil
+        needsDisplay = true
+      } else {
+        exitOCRMode()
+      }
+      return true
+    }
+    if event.keyCode == 36 || event.keyCode == 76 { // Return
+      _ = copyOCRText(allIfNoSelection: true)
+      return true
+    }
+    return true
+  }
+
+  func ocrContextMenu(at p: NSPoint) -> NSMenu? {
+    guard ocr.mode == .active, let sel = confirmedRect, sel.contains(p) else { return nil }
+    let menu = NSMenu()
+    if ocr.selectionRange != nil {
+      menu.addItem(OCRClosureMenuItem(title: "复制选中文字") { [weak self] in
+        _ = self?.copyOCRText(allIfNoSelection: false)
+      })
+    }
+    menu.addItem(OCRClosureMenuItem(title: "复制全部文字") { [weak self] in
+      self?.selectAllOCRText()
+      _ = self?.copyOCRText(allIfNoSelection: true)
+    })
+    menu.addItem(.separator())
+    menu.addItem(OCRClosureMenuItem(title: "退出文字识别") { [weak self] in
+      self?.exitOCRMode()
+    })
+    return menu
+  }
+
+  // MARK: - 原位视觉绘制
+
+  func drawOCROverlay(in sel: NSRect) {
+    if let toast = ocr.statusToast, ocr.mode == .inactive {
+      drawOCRCenterPill(text: toast, accent: false, around: sel)
+      return
+    }
+    guard ocr.isActiveOrLoading else { return }
+
+    if ocr.mode == .loading {
+      drawOCRCenterPill(text: "正在识别选区文字…", accent: true, around: sel)
+      return
+    }
+
+    guard let exactRect = ocrExactRect() else { return }
+
+    // 1. 识别文本行浅青底提示框（直观对照原图已识别出的文字位置）
+    for line in ocr.lines {
+      let r = ocrViewRect(fromNorm: line.boundingBox, in: exactRect).insetBy(dx: -2, dy: -1.5)
+      let path = NSBezierPath(roundedRect: r, xRadius: 3.5, yRadius: 3.5)
+      NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: 0.12).setFill()
+      path.fill()
+      NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: 0.32).setStroke()
+      path.lineWidth = 0.75
+      path.stroke()
+    }
+
+    // 2. 已划选文字的系统高亮蓝覆盖层
+    if let range = ocr.selectionRange {
+      let boxes = ScreenshotOCRPolicy.selectedHighlightBoxes(in: ocr.lines, range: range)
+      for box in boxes {
+        let r = ocrViewRect(fromNorm: box, in: exactRect).insetBy(dx: -1.5, dy: -1.5)
+        let path = NSBezierPath(roundedRect: r, xRadius: 3.5, yRadius: 3.5)
+        NSColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 0.36).setFill()
+        path.fill()
+        NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: 0.78).setStroke()
+        path.lineWidth = 1.0
+        path.stroke()
+      }
+    }
+
+    // 3. 迷你实况文本操作胶囊（不退出截图即可复制或反馈）
+    drawOCRMiniActionBar(in: sel)
+  }
+
+  private func drawOCRCenterPill(text: String, accent: Bool, around sel: NSRect) {
+    let font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+    let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
+    let str = NSAttributedString(string: text, attributes: attrs)
+    let textSize = str.size()
+    let pillW = textSize.width + 32
+    let pillH: CGFloat = 34
+    let x = max(bounds.minX + 12, min(sel.midX - pillW / 2, bounds.maxX - pillW - 12))
+    let y = max(bounds.minY + 12, min(sel.midY - pillH / 2, bounds.maxY - pillH - 12))
+    let rect = NSRect(x: x, y: y, width: pillW, height: pillH)
+
+    let path = NSBezierPath(roundedRect: rect, xRadius: pillH / 2, yRadius: pillH / 2)
+    NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114, alpha: 0.90).setFill()
+    path.fill()
+    (accent
+      ? NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: 0.65)
+      : NSColor.white.withAlphaComponent(0.28)).setStroke()
+    path.lineWidth = 1.0
+    path.stroke()
+
+    str.draw(at: NSPoint(x: rect.minX + 16, y: rect.midY - textSize.height / 2))
+  }
+
+  private func drawOCRMiniActionBar(in sel: NSRect) {
+    let statusText: String
+    if let toast = ocr.statusToast {
+      statusText = toast
+    } else if let range = ocr.selectionRange {
+      let count = ScreenshotOCRPolicy.selectedText(in: ocr.lines, range: range)
+        .trimmingCharacters(in: .whitespacesAndNewlines).count
+      statusText = "已选 \(count) 字 · ⌘C 复制"
+    } else {
+      statusText = "识别 \(ocr.lines.count) 处文字 · 拖选或复制"
+    }
+
+    let copyTitle = ocr.selectionRange != nil ? "复制选中" : "复制全部"
+    let exitTitle = "退出识别"
+
+    let labelFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+    let btnFont = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+    let statusStr = NSAttributedString(string: statusText, attributes: [.font: labelFont, .foregroundColor: NSColor.white.withAlphaComponent(0.88)])
+    let copyStr = NSAttributedString(string: copyTitle, attributes: [.font: btnFont, .foregroundColor: NSColor.white])
+    let exitStr = NSAttributedString(string: exitTitle, attributes: [.font: labelFont, .foregroundColor: NSColor.white.withAlphaComponent(0.82)])
+
+    let statusW = statusStr.size().width
+    let copyW = copyStr.size().width + 20
+    let exitW = exitStr.size().width + 18
+    let totalW = 14 + statusW + 10 + copyW + 6 + exitW + 8
+    let barH: CGFloat = 32
+
+    // 优先贴选区上方外缘，上方空间不足则贴选区内侧顶部
+    var barY = sel.maxY + 10
+    if barY + barH > bounds.maxY - 8 {
+      barY = max(bounds.minY + 8, sel.maxY - barH - 10)
+    }
+    let barX = max(bounds.minX + 8, min(sel.midX - totalW / 2, bounds.maxX - totalW - 8))
+    let barRect = NSRect(x: barX.rounded(), y: barY.rounded(), width: totalW.rounded(), height: barH)
+    ocr.pillBarRect = barRect
+
+    let barPath = NSBezierPath(roundedRect: barRect, xRadius: barH / 2, yRadius: barH / 2)
+    NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114, alpha: 0.90).setFill()
+    barPath.fill()
+    NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: 0.42).setStroke()
+    barPath.lineWidth = 0.9
+    barPath.stroke()
+
+    statusStr.draw(at: NSPoint(x: barRect.minX + 14, y: barRect.midY - statusStr.size().height / 2))
+
+    let copyRect = NSRect(x: barRect.minX + 14 + statusW + 10, y: barRect.minY + 4, width: copyW, height: barH - 8)
+    ocr.copyButtonRect = copyRect
+    let copyPath = NSBezierPath(roundedRect: copyRect, xRadius: (barH - 8) / 2, yRadius: (barH - 8) / 2)
+    NSColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 0.85).setFill()
+    copyPath.fill()
+    copyStr.draw(at: NSPoint(x: copyRect.midX - copyStr.size().width / 2, y: copyRect.midY - copyStr.size().height / 2))
+
+    let exitRect = NSRect(x: copyRect.maxX + 6, y: barRect.minY + 4, width: exitW, height: barH - 8)
+    ocr.exitButtonRect = exitRect
+    let exitPath = NSBezierPath(roundedRect: exitRect, xRadius: (barH - 8) / 2, yRadius: (barH - 8) / 2)
+    NSColor.white.withAlphaComponent(0.14).setFill()
+    exitPath.fill()
+    exitStr.draw(at: NSPoint(x: exitRect.midX - exitStr.size().width / 2, y: exitRect.midY - exitStr.size().height / 2))
+  }
+}
+
+private final class OCRClosureMenuItem: NSMenuItem {
+  private let handler: () -> Void
+
+  init(title: String, handler: @escaping () -> Void) {
+    self.handler = handler
+    super.init(title: title, action: #selector(trigger), keyEquivalent: "")
+    self.target = self
+  }
+
+  @available(*, unavailable)
+  required init(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  @objc private func trigger() {
+    handler()
+  }
+}
