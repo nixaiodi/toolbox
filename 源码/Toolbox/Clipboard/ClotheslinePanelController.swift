@@ -67,6 +67,7 @@ final class ClotheslinePanelController {
     isShown = true
     p.allowsKeyForSearch = false
     p.orderFrontRegardless()
+    Logger.info("晾衣绳面板展开（条目数=\(store.items.count)）", module: "Clipboard")
 
     // 下一帧开启展开动画与轻风微晃
     DispatchQueue.main.async { [weak self] in
@@ -278,6 +279,23 @@ final class ClotheslinePanelController {
           self.focusSearchField()
         }
         return nil
+      }
+
+      if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "c", !self.vm.isSearching {
+        let targets: [ClipboardItem] = if !self.vm.selectedIDs.isEmpty {
+          self.store.items.filter { self.vm.selectedIDs.contains($0.id) }
+        } else if let latest = self.store.items.last {
+          [latest]
+        } else {
+          []
+        }
+        if let first = targets.first, self.store.writeToPasteboard(targets.map(\.id)) {
+          self.vm.copiedID = first.id
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) { [weak self] in
+            self?.hide()
+          }
+          return nil
+        }
       }
 
       if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "z", !self.vm.isSearching {
