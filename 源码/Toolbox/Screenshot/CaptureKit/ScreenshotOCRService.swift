@@ -31,22 +31,22 @@ enum ScreenshotOCRService {
       let text = cand.string
       guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
 
-      var chars: [ScreenshotOCRCharBox] = []
-      chars.reserveCapacity(text.count)
+      var chStrings: [String] = []
+      var rawBoxes: [CGRect?] = []
+      chStrings.reserveCapacity(text.count)
+      rawBoxes.reserveCapacity(text.count)
       var idx = text.startIndex
       while idx < text.endIndex {
         let next = text.index(after: idx)
-        let ch = String(text[idx..<next])
-        let box: CGRect
-        if let rectObs = try? cand.boundingBox(for: idx..<next) {
-          box = rectObs.boundingBox
-        } else {
-          box = obs.boundingBox
-        }
-        chars.append(ScreenshotOCRCharBox(character: ch, boundingBox: box))
+        chStrings.append(String(text[idx..<next]))
+        rawBoxes.append((try? cand.boundingBox(for: idx..<next))?.boundingBox)
         idx = next
       }
 
+      let repairedBoxes = ScreenshotOCRPolicy.repairCharBoxes(rawBoxes, lineBoundingBox: obs.boundingBox)
+      let chars = zip(chStrings, repairedBoxes).map {
+        ScreenshotOCRCharBox(character: $0, boundingBox: $1)
+      }
       if !chars.isEmpty {
         rawLines.append(ScreenshotOCRLine(text: text, boundingBox: obs.boundingBox, chars: chars))
       }

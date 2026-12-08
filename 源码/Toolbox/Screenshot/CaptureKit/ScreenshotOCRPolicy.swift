@@ -47,6 +47,119 @@ enum ScreenshotOCRPolicy {
   /// 严格锁定的识别语言列表（避免全语种自动探测首次冷启动 40s 延迟）
   static let recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
 
+  /// 校验字符框是否为有效的有限归一化矩形（过滤 Apple Vision 对空格返回的 (0, 1, 0, 0) 等哨兵框）
+  static func isValidCharBox(_ box: CGRect, within lineBox: CGRect? = nil) -> Bool {
+    guard !box.isNull, !box.isInfinite,
+          !box.minX.isNaN, !box.minY.isNaN,
+          !box.width.isNaN, !box.height.isNaN,
+          box.width > 0.0001, box.height > 0.0001 else {
+      return false
+    }
+    if let lineBox, !lineBox.isNull, !lineBox.isInfinite {
+      let tolerant = lineBox.insetBy(dx: -0.05, dy: -0.05)
+      if !tolerant.intersects(box) {
+        return false
+      }
+    }
+    return true
+  }
+
+  /// 对整行原始字符框做异常值清理与几何插值（让空格/空白字符落在相邻有效字符之间）
+  static func repairCharBoxes(_ rawBoxes: [CGRect?], lineBoundingBox lineBox: CGRect) -> [CGRect] {
+    guard !rawBoxes.isEmpty else { return [] }
+    var result: [CGRect?] = rawBoxes.map { box in
+      guard let box, isValidCharBox(box, within: lineBox) else { return nil }
+      return box
+    }
+
+    let validIndices = result.indices.filter { result[$0] != nil }
+    guard !validIndices.isEmpty else {
+      // 极端兜底：整行没有单字框，按字符数等分 lineBoundingBox
+      let count = CGFloat(rawBoxes.count)
+      let stepW = max(0.001, lineBox.width / count)
+      let safeH = max(0.001, lineBox.height)
+      return (0..<rawBoxes.count).map { idx in
+        CGRect(
+          x: lineBox.minX + CGFloat(idx) * stepW,
+          y: lineBox.minY,
+          width: stepW,
+          height: safeH
+        )
+      }
+    }
+
+    var i = 0
+    while i < result.count {
+      if result[i] != nil {
+        i += 1
+        continue
+      }
+      let runStart = i
+      while i < result.count, result[i] == nil {
+        i += 1
+      }
+      let runEnd = i // 不含
+      let runCount = runEnd - runStart
+
+      let prevBox = runStart > 0 ? result[runStart - 1] : nil
+      let nextBox = runEnd < result.count ? result[runEnd] : nil
+
+      switch (prevBox, nextBox) {
+      case let (p?, n?):
+        let yMin = min(p.minY, n.minY)
+        let yMax = max(p.maxY, n.maxY)
+        let h = max(0.002, yMax - yMin)
+        let gap = n.minX - p.maxX
+        if gap > 0.0005 {
+          let step = gap / CGFloat(runCount)
+          for k in 0..<runCount {
+            result[runStart + k] = CGRect(
+              x: p.maxX + CGFloat(k) * step,
+              y: yMin,
+              width: step,
+              height: h
+            )
+          }
+        } else {
+          let w = min(0.004, max(0.001, min(p.width, n.width) * 0.25))
+          for k in 0..<runCount {
+            result[runStart + k] = CGRect(
+              x: p.maxX - w * 0.5,
+              y: yMin,
+              width: w,
+              height: h
+            )
+          }
+        }
+      case let (p?, nil):
+        let w = min(0.012, max(0.002, p.width * 0.45))
+        for k in 0..<runCount {
+          result[runStart + k] = CGRect(
+            x: p.maxX + CGFloat(k) * w,
+            y: p.minY,
+            width: w,
+            height: max(0.002, p.height)
+          )
+        }
+      case let (nil, n?):
+        let w = min(0.012, max(0.002, n.width * 0.45))
+        for k in 0..<runCount {
+          let offset = CGFloat(runCount - k) * w
+          result[runStart + k] = CGRect(
+            x: max(0, n.minX - offset),
+            y: n.minY,
+            width: w,
+            height: max(0.002, n.height)
+          )
+        }
+      case (nil, nil):
+        break
+      }
+    }
+
+    return result.map { $0 ?? lineBox }
+  }
+
   /// 判定两行观测是否处于同一视觉行（中心 y 差距不超过较小行高的 55%）
   static func areSameVisualLine(_ a: CGRect, _ b: CGRect) -> Bool {
     let minHeight = max(0.001, min(a.height, b.height))
@@ -193,17 +306,16 @@ enum ScreenshotOCRPolicy {
       let lo = (li == start.lineIndex) ? max(0, min(start.charIndex, line.chars.count - 1)) : 0
       let hi = (li == end.lineIndex) ? max(0, min(end.charIndex, line.chars.count - 1)) : (line.chars.count - 1)
       guard lo <= hi else { continue }
-      var unionRect = line.chars[lo].boundingBox
-      if lo < hi {
-        for ci in (lo + 1)...hi {
-          let nextBox = line.chars[ci].boundingBox
-          if !nextBox.isNull && !nextBox.isInfinite {
-            unionRect = unionRect.isNull ? nextBox : unionRect.union(nextBox)
-          }
-        }
+      var unionRect: CGRect?
+      for ci in lo...hi {
+        let box = line.chars[ci].boundingBox
+        guard isValidCharBox(box, within: line.boundingBox) else { continue }
+        unionRect = unionRect.map { $0.union(box) } ?? box
       }
-      if !unionRect.isNull && !unionRect.isInfinite {
-        boxes.append(unionRect)
+      if let validRect = unionRect {
+        boxes.append(validRect)
+      } else if isValidCharBox(line.boundingBox) {
+        boxes.append(line.boundingBox)
       }
     }
     return boxes

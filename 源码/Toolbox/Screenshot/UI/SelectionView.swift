@@ -1122,7 +1122,9 @@ final class SelectionView: NSView {
 
     /// 光标悬停反馈：调整热区 / 无工具态可移动暗示
     override public func cursorUpdate(with event: NSEvent) {
-        if updateSelectionCursor(at: convert(event.locationInWindow, from: nil)) { return }
+        let p = convert(event.locationInWindow, from: nil)
+        if ocrHandleMouseMoved(at: p) { return }
+        if updateSelectionCursor(at: p) { return }
         super.cursorUpdate(with: event)
     }
 

@@ -190,7 +190,7 @@ extension SelectionView {
     }
 
     guard let norm = ocrNormPoint(from: p) else { return true }
-    guard let hit = ScreenshotOCRPolicy.hitTest(lines: ocr.lines, pointNorm: norm) else {
+    guard let hit = ScreenshotOCRPolicy.hitTest(lines: ocr.lines, pointNorm: norm, maxSnapDistance: 0.025) else {
       // 点击空白处清除局部划选，留在 OCR 模式继续对照
       ocr.selectionRange = nil
       ocr.dragAnchor = nil
@@ -229,7 +229,7 @@ extension SelectionView {
     guard ocr.isActiveOrLoading else { return false }
     guard ocr.mode == .active, let anchor = ocr.dragAnchor,
           let norm = ocrNormPoint(from: p),
-          let focus = ScreenshotOCRPolicy.hitTest(lines: ocr.lines, pointNorm: norm, maxSnapDistance: 0.25) else {
+          let focus = ScreenshotOCRPolicy.hitTest(lines: ocr.lines, pointNorm: norm, maxSnapDistance: 2.0) else {
       return true
     }
     if !ocr.dragMovedEnough {

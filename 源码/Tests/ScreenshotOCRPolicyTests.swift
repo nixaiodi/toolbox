@@ -87,6 +87,58 @@ enum ScreenshotOCRPolicyTests {
     assertEqual(singleHighlights.count, 1, "单字符选区应安全生成 1 个高亮框且不越界")
     assertEqual(singleHighlights[0], sorted[0].chars[1].boundingBox, "单字符高亮框应精确等于该字符矩形")
 
+    // 5. 回归门禁：Apple Vision 对空格返回的 (0, 1, 0, 0) 哨兵框绝不能把蓝框拉到选区左上角
+    let lineText = "• ./build.sh run"
+    let originY: CGFloat = 0.37
+    let charH: CGFloat = 0.025
+    let charW: CGFloat = 0.015
+    var rawBoxes: [CGRect?] = []
+    var validChars: [ScreenshotOCRCharBox] = []
+    for (idx, ch) in lineText.enumerated() {
+      let x = 0.33 + CGFloat(idx) * charW
+      let box: CGRect
+      if ch == " " {
+        // 真实复现 Apple Vision 返回的哨兵点 (0, 1, 0, 0)
+        box = CGRect(x: 0.0, y: 1.0, width: 0.0, height: 0.0)
+      } else {
+        box = CGRect(x: x, y: originY, width: charW * 0.9, height: charH)
+      }
+      rawBoxes.append(box)
+      validChars.append(ScreenshotOCRCharBox(character: String(ch), boundingBox: box))
+    }
+    let cmdLineBox = CGRect(x: 0.33, y: originY, width: CGFloat(lineText.count) * charW, height: charH)
+    let repaired = ScreenshotOCRPolicy.repairCharBoxes(rawBoxes, lineBoundingBox: cmdLineBox)
+    assertEqual(repaired.count, lineText.count, "修复后字符框总数应与原文本等长")
+    assertTrue(repaired[1].minX > 0.33 && repaired[1].minY >= originY - 0.001 && repaired[1].maxY <= originY + charH + 0.001,
+               "第1处空格应插值在相邻两字符之间，绝不能位于 (0, 1)")
+    assertTrue(repaired[12].minX > 0.45 && repaired[12].maxY <= originY + charH + 0.001,
+               "第2处空格应插值在 '.sh' 与 'run' 之间，绝不能位于 (0, 1)")
+
+    let repairedLine = ScreenshotOCRLine(
+      text: lineText,
+      boundingBox: cmdLineBox,
+      chars: zip(lineText, repaired).map { ScreenshotOCRCharBox(character: String($0), boundingBox: $1) }
+    )
+    let cmdRange = ScreenshotOCRTextRange(
+      anchor: ScreenshotOCRTextPos(lineIndex: 0, charIndex: 0),
+      focus: ScreenshotOCRTextPos(lineIndex: 0, charIndex: lineText.count - 1)
+    )
+    let cmdBoxes = ScreenshotOCRPolicy.selectedHighlightBoxes(in: [repairedLine], range: cmdRange)
+    assertEqual(cmdBoxes.count, 1, "单行含空格整行选区应产生 1 个紧贴框")
+    assertTrue(cmdBoxes[0].minX >= 0.329 && cmdBoxes[0].maxY <= originY + charH + 0.001,
+               "含空格高亮框绝不可拉向左上角 (0, 1)")
+
+    // 即使在未经修复的哨兵字符框中调用 selectedHighlightBoxes，也必须具备第二层防御
+    let dirtyLine = ScreenshotOCRLine(text: lineText, boundingBox: cmdLineBox, chars: validChars)
+    let dirtyBoxes = ScreenshotOCRPolicy.selectedHighlightBoxes(in: [dirtyLine], range: cmdRange)
+    assertEqual(dirtyBoxes.count, 1, "未修复数据输入时高亮框兜底数量应为 1")
+    assertTrue(dirtyBoxes[0].minX >= 0.329 && dirtyBoxes[0].maxY <= originY + charH + 0.001,
+               "selectedHighlightBoxes 第二层防御必须过滤哨兵框")
+
+    // 鼠标停在空格区域上时应能正确命中空格（而不是跑到 x=0.0）
+    let spacePos = ScreenshotOCRPolicy.hitTest(lines: [repairedLine], pointNorm: CGPoint(x: repaired[12].midX, y: originY + charH * 0.5))
+    assertEqual(spacePos, ScreenshotOCRTextPos(lineIndex: 0, charIndex: 12), "空格区应精确命中该空格索引")
+
     print("SCREENSHOT_OCR_POLICY_OK")
   }
 }

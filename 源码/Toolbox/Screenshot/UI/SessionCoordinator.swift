@@ -47,6 +47,7 @@ final class SessionCoordinator {
                 // 文字/注释编辑中不拦截：删除键归输入框删字符。
                 guard let view = self.resolveEventTargetView(), view.phase == .annotating,
                       !view.isTextEditing else { return event }
+                if view.ocr.isActiveOrLoading { return nil }
                 view.deleteSelectedOrTop()
                 return nil                                  // 已消费
             case .keyDown where event.modifierFlags.contains(.command)
@@ -57,6 +58,7 @@ final class SessionCoordinator {
                 // 输入框自身的文本撤销；选区阶段无标注可撤，不拦截。
                 guard let view = self.resolveEventTargetView(), view.phase == .annotating,
                       !view.isTextEditing else { return event }
+                if view.ocr.isActiveOrLoading { return nil }
                 if event.modifierFlags.contains(.shift) { view.redo() } else { view.undo() }
                 return nil                                   // 已消费
             case .keyDown where event.modifierFlags.contains(.command)
@@ -430,8 +432,12 @@ final class SessionCoordinator {
         view.enterOCRLoading()
 
         Task.detached(priority: .userInitiated) {
-            let targetImage = Self.compositeSelectionImage(from: snap) ?? snap.base
-            let lines = ScreenshotOCRService.recognizeLines(in: targetImage)
+            let lines: [ScreenshotOCRLine]
+            if let targetImage = Self.compositeSelectionImage(from: snap) {
+                lines = ScreenshotOCRService.recognizeLines(in: targetImage)
+            } else {
+                lines = []
+            }
             await MainActor.run { [weak self, weak view] in
                 guard let self, self.active, let view, view.ocr.mode == .loading else { return }
                 view.applyOCRLines(lines)
