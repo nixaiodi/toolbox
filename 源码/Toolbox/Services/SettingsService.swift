@@ -65,6 +65,13 @@ class SettingsService: ObservableObject {
     }
   }
 
+  /// 窗口吸附展示形式（"lineStrip" 侧边细线 / "floatingOrb" 悬浮球）
+  @Published var edgeDockDisplayMode: String {
+    didSet {
+      UserDefaults.standard.set(edgeDockDisplayMode, forKey: AppSettings.edgeDockDisplayMode)
+    }
+  }
+
   /// 是否启用鼠标滚轮方向反转与平滑（默认 true，可通过面板底部开关实时切换）
   @Published var enableScrollWheelFlip: Bool {
     didSet {
@@ -128,6 +135,8 @@ class SettingsService: ObservableObject {
     UserDefaults.standard.set(actualAutoLaunch, forKey: AppSettings.autoLaunch)
     self.isPaused = UserDefaults.standard.object(forKey: AppSettings.isPaused) as? Bool ?? false
     self.enableEdgeDock = UserDefaults.standard.object(forKey: AppSettings.enableEdgeDock) as? Bool ?? true
+    let savedDockMode = UserDefaults.standard.string(forKey: AppSettings.edgeDockDisplayMode)
+    self.edgeDockDisplayMode = EdgeDockDisplayMode.from(savedDockMode).rawValue
     self.enableScrollWheelFlip = UserDefaults.standard.object(forKey: AppSettings.enableScrollWheelFlip) as? Bool ?? true
     self.toolboxStorageRoot = UserDefaults.standard.string(forKey: AppSettings.toolboxStorageRoot) ?? ""
     self.enableScreenshot = UserDefaults.standard.object(forKey: AppSettings.enableScreenshot) as? Bool ?? true

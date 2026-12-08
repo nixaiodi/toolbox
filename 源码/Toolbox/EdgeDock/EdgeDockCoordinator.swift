@@ -57,6 +57,11 @@ class EdgeDockCoordinator {
   // MARK: - Overlays (one per screen edge)
   private var leftOverlay: EdgeDockOverlayWindow?
   private var rightOverlay: EdgeDockOverlayWindow?
+  private let orbController = EdgeDockOrbController()
+
+  private var isOrbDisplayMode: Bool {
+    EdgeDockDisplayMode.from(settingsService.edgeDockDisplayMode) == .floatingOrb
+  }
 
   // MARK: - Dependencies
   private let settingsService: SettingsService
@@ -139,6 +144,7 @@ class EdgeDockCoordinator {
     leftOverlay = EdgeDockOverlayWindow(edge: "left")
     rightOverlay = EdgeDockOverlayWindow(edge: "right")
     bindOverlayCallbacks()
+    bindOrbCallbacks()
 
     recoverPersistedSessions()
 
@@ -185,6 +191,15 @@ class EdgeDockCoordinator {
           self.resetDragState()
         }
         self.rebuildEventMonitor()
+      }
+      .store(in: &cancellables)
+
+    settingsService.$edgeDockDisplayMode
+      .dropFirst()
+      .removeDuplicates()
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        self?.refreshPresentationForModeChange()
       }
       .store(in: &cancellables)
 
@@ -378,6 +393,7 @@ class EdgeDockCoordinator {
     leftOverlay?.hideOverlay()
     rightOverlay?.hideOverlay()
     leftOverlay = nil; rightOverlay = nil
+    orbController.teardown()
     if restoreFailed == 0 {
       UserDefaults.standard.removeObject(forKey: persistenceKey)
     } else {
@@ -390,7 +406,10 @@ class EdgeDockCoordinator {
 
   func setMCActive(_ active: Bool) {
     isMCActive = active
-    if active { resetDragState() }
+    if active {
+      resetDragState()
+      orbController.closeBubble()
+    }
     rebuildEventMonitor()
   }
 
@@ -400,6 +419,7 @@ class EdgeDockCoordinator {
   func suspend() {
     stopPolling()
     cancelPeekAnimation()
+    orbController.closeBubble()
     // 合盖瞬间若正在拖拽，isDragging/draggedWindow/preDockFrame 会残留到唤醒后
     // （2026-09-09 交互瑕疵）。这里一并复位，避免唤醒后按旧状态判定吸附。
     resetDragState(hideIndicator: false)
@@ -612,8 +632,13 @@ class EdgeDockCoordinator {
     return pid
   }
 
-  /// 悬停吸附窗口缩略图时脉冲对应边缘线条（供 AppDelegate 使用）
-  func pulseLine(for windowID: CGWindowID) {    assertOnMainThread()
+  /// 悬停吸附窗口缩略图时脉冲对应边缘线条或悬浮球（供 AppDelegate 使用）
+  func pulseLine(for windowID: CGWindowID) {
+    assertOnMainThread()
+    if isOrbDisplayMode {
+      orbController.pulse()
+      return
+    }
     if let left = leftOverlay, left.currentMode == .lineStrip {
       left.pulseLine(for: windowID)
     }
@@ -850,20 +875,26 @@ class EdgeDockCoordinator {
       if !sessions.isEmpty {
         pruneDeadSessions(reason: "fn-down")
       }
-      // fn 按下时若正停在未锁定线条上，立即 peek
+      if isOrbDisplayMode {
+        orbController.handleFnPressed()
+      }
+      // fn 按下时若正停在未锁定线条或气泡行上，立即 peek
       guard let entry = hoveredLineEntry(), !entry.isLocked else { return }
       let key = "\(entry.pid)_\(entry.windowID)"
       guard sessions[key]?.isLocked != true else { return }
       performPeekWindow(key: key)
       fnPeekedSessionIDs.insert(key)
       Logger.info("fn-down peek (hover already on line) \(entry.appName) key=\(key)", module: "EdgeDock")
-    } else if !fnPeekedSessionIDs.isEmpty {
-      // 松开 fn：所有 fn 预览中的窗口立即缩回（锁定呼出不在此列）
-      let keys = fnPeekedSessionIDs
-      fnPeekedSessionIDs.removeAll()
-      for key in keys {
-        if let session = sessions[key], session.isPeeking, !session.isLocked {
-          unpeekWindow(key: key)
+    } else {
+      orbController.handleFnReleased()
+      if !fnPeekedSessionIDs.isEmpty {
+        // 松开 fn：所有 fn 预览中的窗口立即缩回（锁定呼出不在此列）
+        let keys = fnPeekedSessionIDs
+        fnPeekedSessionIDs.removeAll()
+        for key in keys {
+          if let session = sessions[key], session.isPeeking, !session.isLocked {
+            unpeekWindow(key: key)
+          }
         }
       }
     }
@@ -896,6 +927,9 @@ class EdgeDockCoordinator {
 
     // Restore line strip color before hiding (rebuild from colored state)
     overlay(for: session.edge)?.setLineLocked(false, for: session.windowID)
+    if isOrbDisplayMode {
+      orbController.setLocked(false, for: session.windowID)
+    }
 
     // Use hideWindow() (same 3-step strategy as initial dock) instead of
     // animateSmoothX(). Special windows like phone-mirror can lag behind
@@ -1151,8 +1185,14 @@ class EdgeDockCoordinator {
     rightOverlay?.hideOverlay()
 
     // 重建有吸附窗口的边缘 overlay（静默：屏幕迁移不播放 dock 动画）
-    let edges = Set(sessions.values.filter { $0.isSnapped }.map { $0.edge })
-    for edge in edges { updateOverlayForEdge(edge, animated: false) }
+    if isOrbDisplayMode {
+      updateOverlayForEdge("left", animated: false)
+      let newestScreen = sessions.values.filter { $0.isSnapped }.max { $0.dockSequence < $1.dockSequence }.flatMap { screenForSession($0) }
+      orbController.reconcileScreens(preferredScreen: newestScreen)
+    } else {
+      let edges = Set(sessions.values.filter { $0.isSnapped }.map { $0.edge })
+      for edge in edges { updateOverlayForEdge(edge, animated: false) }
+    }
 
     savePersistence()
 
@@ -1824,6 +1864,9 @@ class EdgeDockCoordinator {
 
     // 恢复 line 颜色（若 lineStrip 仍显示锁定样式，先还原再移除）
     overlay(for: session.edge)?.setLineLocked(false, for: session.windowID)
+    if isOrbDisplayMode {
+      orbController.setLocked(false, for: session.windowID)
+    }
 
     session.unsnap()
     sessions.removeValue(forKey: key)
@@ -2209,12 +2252,40 @@ class EdgeDockCoordinator {
     return (edge == "left") ? leftOverlay : rightOverlay
   }
 
-  /// 更新指定边缘的 overlay。
+  /// 更新指定边缘的 overlay（或悬浮球模式下的全局悬浮球）。
   ///
   /// v2：线条条是唯一静止态。吸附/解锁/恢复等场景都直接刷新 lineStrip，
   /// 不再播放「彩线→磨砂条」变形，也不再 2s 收拢。
   func updateOverlayForEdge(_ edge: String, animated: Bool = true) {
     assertOnMainThread()
+
+    if isOrbDisplayMode {
+      leftOverlay?.hideOverlay()
+      rightOverlay?.hideOverlay()
+      let allSnapped = sessions.values
+        .filter { $0.isSnapped }
+        .sorted { $0.dockSequence < $1.dockSequence }
+      let newest = allSnapped.last
+      let preferredScreen = newest.flatMap { screenForSession($0) }
+      let entries = allSnapped.map { s in
+        DockedWindowEntry(pid: s.pid, windowID: s.windowID, axElement: s.axElement,
+                          bundleID: s.bundleID, appName: s.appName, windowTitle: s.windowTitle,
+                          savedFrame: s.savedFrame, preDockFrame: s.preDockFrame,
+                          edge: s.edge, screenID: s.screenID,
+                          colorIndex: s.colorIndex, isLocked: s.isLocked)
+      }
+      orbController.update(
+        entries: entries,
+        preferredScreen: preferredScreen,
+        preferredEdge: newest?.edge ?? edge
+      )
+      if animated && !entries.isEmpty {
+        orbController.pulse()
+      }
+      return
+    }
+
+    orbController.hideAll()
     guard let ov = overlay(for: edge) else { return }
     let edgeSessions = sessions.values.filter { $0.edge == edge && $0.isSnapped }
 
@@ -2265,6 +2336,21 @@ class EdgeDockCoordinator {
 
   // MARK: - Overlay Callbacks
 
+  private func refreshPresentationForModeChange() {
+    assertOnMainThread()
+    if isOrbDisplayMode {
+      updateOverlayForEdge("left", animated: false)
+    } else {
+      orbController.hideAll()
+      leftOverlay?.hideOverlay()
+      rightOverlay?.hideOverlay()
+      let edges = Set(sessions.values.filter { $0.isSnapped }.map { $0.edge })
+      for edge in edges {
+        updateOverlayForEdge(edge, animated: false)
+      }
+    }
+  }
+
   private func bindOverlayCallbacks() {
     leftOverlay?.onLineHover = { [weak self] e in self?.handleLineHover(entry: e) }
     rightOverlay?.onLineHover = { [weak self] e in self?.handleLineHover(entry: e) }
@@ -2272,6 +2358,36 @@ class EdgeDockCoordinator {
     rightOverlay?.onLineUnhover = { [weak self] e in self?.handleLineUnhover(entry: e) }
     leftOverlay?.onLineClicked = { [weak self] e in self?.handleLineClicked(entry: e) }
     rightOverlay?.onLineClicked = { [weak self] e in self?.handleLineClicked(entry: e) }
+  }
+
+  private func bindOrbCallbacks() {
+    orbController.onWillOpenBubble = { [weak self] in
+      _ = self?.pruneDeadSessions(refreshOverlay: true, reason: "orb-open")
+    }
+    orbController.onItemClicked = { [weak self] entry in
+      self?.handleLineClicked(entry: entry)
+    }
+    orbController.onItemUndock = { [weak self] entry in
+      guard let self else { return }
+      guard !self.settingsService.isPaused, self.settingsService.enableEdgeDock else { return }
+      let key = "\(entry.pid)_\(entry.windowID)"
+      guard !self.removeIfWindowDead(key: key, reason: "orb-undock") else { return }
+      self.pendingRedockWork[key]?.cancel()
+      self.pendingRedockWork[key] = nil
+      self.lastGrayClick[key] = nil
+      self.fnPeekedSessionIDs.remove(key)
+      self.peekedSessionIDs.remove(key)
+      if self.sessions[key]?.isLocked == true {
+        self.unlockSession(sessionID: key, hideBack: false)
+      }
+      self.performUndock(key: key)
+    }
+    orbController.onItemHover = { [weak self] entry in
+      self?.handleLineHover(entry: entry)
+    }
+    orbController.onItemUnhover = { [weak self] entry in
+      self?.handleLineUnhover(entry: entry)
+    }
   }
 
   private func handleLineHover(entry: DockedWindowEntry) {
@@ -2409,6 +2525,9 @@ class EdgeDockCoordinator {
     lockedSessionIDs.insert(key)
     if !lockOrder.contains(key) { lockOrder.append(key) }
     overlay(for: session.edge)?.setLineLocked(true, for: session.windowID)
+    if isOrbDisplayMode {
+      orbController.setLocked(true, for: session.windowID)
+    }
     if peekedSessionIDs.contains(key), session.isPeeking {
       Logger.debug("Line click: already peeking, converted to locked \(session.appName)", module: "EdgeDock")
     } else {

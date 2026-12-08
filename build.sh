@@ -110,6 +110,16 @@ swiftc \
 "$SESSION_LIVENESS_TEST_BINARY"
 rm -f "$SESSION_LIVENESS_TEST_BINARY"
 
+# Run the EdgeDock floating-orb policy check（EDGEDOCK-ORB-1）.
+# 保护悬浮球展示门禁、左右半贴边静息态、归一化跨屏还原及气泡窗口防出屏几何。
+ORB_POLICY_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-orbpolicy-tests"
+swiftc \
+  "$SRC_DIR/EdgeDock/EdgeDockOrbPolicy.swift" \
+  "$TEST_DIR/EdgeDockOrbPolicyTests.swift" \
+  -o "$ORB_POLICY_TEST_BINARY"
+"$ORB_POLICY_TEST_BINARY"
+rm -f "$ORB_POLICY_TEST_BINARY"
+
 # Run the EdgeDock window-level contract check（EDGE-MC-1，李工 2026-10-22 报修）。
 # MC 检测把 CGWindowLevel 2...19 一律当 MC 覆盖窗；EdgeDock 的 overlay/命中条若落进
 # 该区间，每次吸附/呼出都会产生假 MC 信号，最坏把 isMCActive 卡死数分钟 →
