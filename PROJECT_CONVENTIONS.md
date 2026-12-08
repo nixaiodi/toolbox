@@ -15,19 +15,21 @@
 ./build.sh run      # 构建后启动
 ```
 
-`./build.sh` 依次执行 **全部二十五道门禁**（22 项纯逻辑 + 截图 SelfTest + 截图 UI 探针 + 全量 `-O` 编译），任一失败即中断：
+`./build.sh` 依次执行 **全部二十七道门禁**（24 项纯逻辑 + 截图 SelfTest + 截图 UI 探针 + 全量 `-O` 编译），任一失败即中断：
 
 0. 共用服务引用计数租约（`SharedServiceLeaseRegistry`）
 0b. 剪贴板安全过滤与内容分类（`ClipboardFilterPolicy`）
 0c. 剪贴板低功耗阶梯退避策略（`ClipboardPollingPolicy`）
 0d. 晾衣绳 Pin 分区与容量淘汰几何（`ClotheslineLayoutPolicy`）
-0e. 截图本地 OCR 语言锁定与排版（`ScreenshotOCRPolicy`）
+0e. 剪贴板双击直贴动作策略（`ClipboardPastePolicy`）
+0f. 截图本地 OCR 语言锁定与排版（`ScreenshotOCRPolicy`）
 1. 小米互联兼容性（`EdgeDockWindowCompatibility` + 回归用例）
 2. AX 值安全提取（`AXValueHelpers`）
 3. 配色索引分配（`EdgeDockColorIndex`）
 4. EdgeDock 贴边命中几何（`EdgeDockStripGeometry`：1pt 命中条纵向映射）
 5. EdgeDock 激活召回门禁（`EdgeDockActivationGate`：自激活回声不召回同应用其它吸附窗）
 6. EdgeDock 单窗关闭存活校验（`EdgeDockSessionLivenessPolicy`：不误杀跨 Space/屏外/最小化活窗）
+6b. EdgeDock 悬浮球与气泡几何契约（`EdgeDockOrbPolicy`：多屏拼接禁止半贴边、系统 Dock 防震荡、锚点落位、气泡锚定）
 7. EdgeDock 覆盖窗层级（`EdgeDockWindowLevels`：全部 >19，避开 MC 的 2–19 判据）
 8. 持久化 schema 兼容（旧记录必须可解码）
 9. 窗口策略（屏外救援落点 `WindowVisibilityPolicy`）
