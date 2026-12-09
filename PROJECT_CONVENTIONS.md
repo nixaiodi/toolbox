@@ -15,7 +15,7 @@
 ./build.sh run      # 构建后启动
 ```
 
-`./build.sh` 依次执行 **全部二十七道门禁**（24 项纯逻辑 + 截图 SelfTest + 截图 UI 探针 + 全量 `-O` 编译），任一失败即中断：
+`./build.sh` 依次执行 **全部二十八道门禁**（25 项纯逻辑 + 截图 SelfTest + 截图 UI 探针 + 全量 `-O` 编译），任一失败即中断：
 
 0. 共用服务引用计数租约（`SharedServiceLeaseRegistry`）
 0b. 剪贴板安全过滤与内容分类（`ClipboardFilterPolicy`）
@@ -23,6 +23,7 @@
 0d. 晾衣绳 Pin 分区与容量淘汰几何（`ClotheslineLayoutPolicy`）
 0e. 剪贴板双击直贴动作策略（`ClipboardPastePolicy`）
 0f. 截图本地 OCR 语言锁定与排版（`ScreenshotOCRPolicy`）
+0g. 截图本地英译中英文过滤与段落聚合（`ScreenshotTranslatePolicy`）
 1. 小米互联兼容性（`EdgeDockWindowCompatibility` + 回归用例）
 2. AX 值安全提取（`AXValueHelpers`）
 3. 配色索引分配（`EdgeDockColorIndex`）
