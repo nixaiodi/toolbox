@@ -1,12 +1,13 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
 // SelectionView+Translate.swift
-// 截图选区方案 A 原位英译中（中文直接覆盖于原英文段落位置）：
-// - 加载提示（保持截图覆盖层不退出）
-// - 自适应字号与在选区内防截断微扩排版，清晰覆盖原英文段落
-// - 支持点击单段复制译文、一键切换「显示原文 / 显示译文」对照、⌘C 复制全部译文、Esc 退出翻译态
+// 截图选区方案 A 升级版：原图底色融合、按行紧贴擦除、顺次贴回中文（无黑框、无割裂感）
+// - 背景主色自适应：浅底配深墨字、深底配柔白字、彩色按钮配按钮原底色；复杂纹理用局部模糊融合
+// - 整段语义翻译 + 按行紧贴原文位置顺次排布，保留行间空白与表格分隔线
+// - 默认隐藏边框，仅悬停整段高亮提示点击复制；Space 一键切换英文原图对照
 
 import AppKit
+import CoreImage
 
 enum SelectionTranslateMode: Equatable {
   case inactive
@@ -20,6 +21,8 @@ final class SelectionTranslateController {
   var showOriginal: Bool = false
   var hoveredBlockIndex: Int?
   var blockRects: [NSRect] = []
+  /// 复杂纹理背景的局部模糊贴图缓存（仅按需为复杂行生成几十 KB 小图，exit/reset 立即全清）
+  var blurredPatchCache: [String: NSImage] = [:]
   var statusToast: String?
   var toggleOriginalButtonRect: NSRect = .zero
   var copyButtonRect: NSRect = .zero
@@ -40,6 +43,7 @@ final class SelectionTranslateController {
     showOriginal = false
     hoveredBlockIndex = nil
     blockRects = []
+    blurredPatchCache.removeAll()
     statusToast = nil
     toggleOriginalButtonRect = .zero
     copyButtonRect = .zero
@@ -69,6 +73,8 @@ final class SelectionTranslateController {
 }
 
 extension SelectionView {
+
+  private static let translateBlurContext = CIContext(options: [.useSoftwareRenderer: false])
 
   // MARK: - 状态控制
 
@@ -108,6 +114,7 @@ extension SelectionView {
     translate.blocks = blocks
     translate.showOriginal = false
     translate.hoveredBlockIndex = nil
+    translate.blurredPatchCache.removeAll()
     translate.mode = .active
     if let sel = confirmedRect {
       syncTranslateRenderLayout(in: sel)
@@ -153,104 +160,239 @@ extension SelectionView {
     )
   }
 
-  // MARK: - 译文块自适应布局（确保中文完整展示、不溢出选区）
+  // MARK: - 原位融色与按行排版计算
 
-  private struct TranslatedBlockLayout {
-    let rect: NSRect
+  private struct LineRenderPiece {
+    let cacheKey: String
+    let normBox: CGRect
+    let eraseRect: NSRect
     let textRect: NSRect
-    let attributedText: NSAttributedString
+    let attributedText: NSAttributedString?
+    let style: ScreenshotTranslateStyle
   }
 
-  private func computeBlockLayouts(in sel: NSRect) -> [TranslatedBlockLayout] {
+  private struct BlockRenderLayout {
+    let hitRect: NSRect
+    let pieces: [LineRenderPiece]
+  }
+
+  private func defaultFallbackStyle() -> ScreenshotTranslateStyle {
+    ScreenshotTranslateStyle(
+      background: ScreenshotTranslateRGB(r: 0.10, g: 0.10, b: 0.12),
+      foreground: ScreenshotTranslateRGB(r: 0.96, g: 0.96, b: 0.98),
+      isComplexBackground: false
+    )
+  }
+
+  private func computeBlockRenderLayouts(in sel: NSRect) -> [BlockRenderLayout] {
     guard let exactRect = translateExactRect() else { return [] }
-    let padX: CGFloat = 6
-    let padY: CGFloat = 4
 
-    return translate.blocks.map { block in
-      let rawRect = translateViewRect(fromNorm: block.boundingBox, in: exactRect)
-      let baseRect = NSRect(
-        x: max(sel.minX + 2, rawRect.minX - 3),
-        y: max(sel.minY + 2, rawRect.minY - 2),
-        width: min(sel.width - 4, rawRect.width + 6),
-        height: min(sel.height - 4, rawRect.height + 4)
-      )
-
-      let idealFont = max(10.5, min(20.0, block.lineHeight * exactRect.height * 0.72))
-      let minFont: CGFloat = 9.5
-
-      let makeAttrs: (CGFloat) -> [NSAttributedString.Key: Any] = { size in
-        let para = NSMutableParagraphStyle()
-        para.lineBreakMode = .byWordWrapping
-        para.lineSpacing = size <= 11 ? 1.0 : 2.0
-        return [
-          .font: NSFont.systemFont(ofSize: size, weight: .medium),
-          .foregroundColor: NSColor.white,
-          .paragraphStyle: para,
+    return translate.blocks.enumerated().map { blockIdx, block in
+      let anchors: [ScreenshotTranslateLineAnchor]
+      if block.lineAnchors.isEmpty {
+        anchors = [
+          ScreenshotTranslateLineAnchor(
+            text: block.sourceText,
+            boundingBox: block.boundingBox,
+            style: block.blockStyle
+          )
         ]
+      } else {
+        anchors = block.lineAnchors
       }
 
-      var chosenSize = minFont
-      var chosenAttr = NSAttributedString(string: block.translatedText, attributes: makeAttrs(minFont))
-      var boxRect = baseRect
-      let targetInnerW = max(24, baseRect.width - padX * 2)
-      let targetInnerH = max(14, baseRect.height - padY * 2)
-
-      var candidate = idealFont
-      var fitted = false
-      while candidate >= minFont - 0.01 {
-        let attr = NSAttributedString(string: block.translatedText, attributes: makeAttrs(candidate))
-        let measured = attr.boundingRect(
-          with: NSSize(width: targetInnerW, height: .greatestFiniteMagnitude),
-          options: [.usesLineFragmentOrigin, .usesFontLeading]
+      // 每行紧贴原英文矩形微扩 2pt/1.5pt 以盖住边缘抗锯齿，保留行间原图留白与表格分割线
+      let rawEraseRects: [NSRect] = anchors.map { anchor in
+        let r = translateViewRect(fromNorm: anchor.boundingBox, in: exactRect)
+        let expanded = NSRect(
+          x: r.minX - 2.0,
+          y: r.minY - 1.5,
+          width: r.width + 4.0,
+          height: r.height + 3.0
         )
-        if ceil(measured.height) <= targetInnerH + 2 {
-          chosenSize = candidate
-          chosenAttr = attr
-          fitted = true
-          break
+        return expanded.intersection(sel)
+      }
+
+      let minLineH = anchors.map { $0.boundingBox.height * exactRect.height }.min() ?? 14
+      let idealFont = max(9.5, min(22.0, minLineH * 0.78))
+      let minFont: CGFloat = 9.0
+
+      var chosenFontSize = idealFont
+      var distributedTexts: [String] = []
+      var needsSingleLineExpand = false
+
+      if anchors.count > 1 {
+        let lineAvailWidths = rawEraseRects.map { max(16.0, $0.width - 4.0) }
+        var candidate = idealFont
+        var fitted = false
+        while candidate >= minFont - 0.01 {
+          let font = NSFont.systemFont(ofSize: candidate, weight: .regular)
+          let measure: (String) -> CGFloat = { s in
+            (s as NSString).size(withAttributes: [.font: font]).width
+          }
+          let parts = ScreenshotTranslatePolicy.distributeTextByLineWidths(
+            block.translatedText,
+            lineWidths: lineAvailWidths,
+            measureWidth: measure
+          )
+          if let lastText = parts.last,
+             lastText.isEmpty || measure(lastText) <= lineAvailWidths[lineAvailWidths.count - 1] + 2 {
+            chosenFontSize = candidate
+            distributedTexts = parts
+            fitted = true
+            break
+          }
+          candidate -= 0.5
         }
-        candidate -= 0.5
+        if !fitted {
+          chosenFontSize = minFont
+          let font = NSFont.systemFont(ofSize: minFont, weight: .regular)
+          distributedTexts = ScreenshotTranslatePolicy.distributeTextByLineWidths(
+            block.translatedText,
+            lineWidths: lineAvailWidths,
+            measureWidth: { ($0 as NSString).size(withAttributes: [.font: font]).width }
+          )
+          needsSingleLineExpand = true
+        }
+      } else {
+        // 单行锚点：优先缩小字号以适配原宽；若还是略宽，允许水平微扩或双行排布
+        let singleRect = rawEraseRects[0]
+        let availW = max(16.0, singleRect.width - 4.0)
+        var candidate = idealFont
+        var fitted = false
+        while candidate >= minFont - 0.01 {
+          let font = NSFont.systemFont(ofSize: candidate, weight: .regular)
+          let w = (block.translatedText as NSString).size(withAttributes: [.font: font]).width
+          if w <= availW + 2 {
+            chosenFontSize = candidate
+            fitted = true
+            break
+          }
+          candidate -= 0.5
+        }
+        if !fitted {
+          chosenFontSize = minFont
+          needsSingleLineExpand = true
+        }
+        distributedTexts = [block.translatedText]
       }
 
-      if !fitted {
-        // 窄框中文略长时，优先按最小字号在选区安全范围内适当放宽宽度、避免换行过多
-        let attr = NSAttributedString(string: block.translatedText, attributes: makeAttrs(minFont))
-        chosenSize = minFont
-        chosenAttr = attr
-        let singleLineW = ceil(attr.size().width)
-        let maxExpandW = max(baseRect.width, min(sel.width - 8, max(baseRect.width * 1.9, 260)))
-        let desiredW = min(maxExpandW, max(baseRect.width, singleLineW + padX * 2 + 4))
-        let clampedX = max(sel.minX + 4, min(baseRect.minX, sel.maxX - desiredW - 4))
-        let measured = attr.boundingRect(
-          with: NSSize(width: max(24, desiredW - padX * 2), height: .greatestFiniteMagnitude),
-          options: [.usesLineFragmentOrigin, .usesFontLeading]
+      var pieces: [LineRenderPiece] = []
+      var unionRect = NSRect.null
+
+      for idx in anchors.indices {
+        let anchor = anchors[idx]
+        let style = anchor.style ?? block.blockStyle ?? defaultFallbackStyle()
+        let pieceText = distributedTexts.indices.contains(idx) ? distributedTexts[idx] : ""
+        var eraseRect = rawEraseRects[idx]
+
+        let font = NSFont.systemFont(ofSize: chosenFontSize, weight: .regular)
+        let fgColor = NSColor(
+          srgbRed: style.foreground.r,
+          green: style.foreground.g,
+          blue: style.foreground.b,
+          alpha: 1.0
         )
-        let desiredH = min(sel.height - 8, max(baseRect.height, ceil(measured.height) + padY * 2 + 2))
-        // 顶边尽量贴近原英文顶边，高度向下延展并钳制在选区内
-        let desiredY = max(sel.minY + 4, min(baseRect.maxY - desiredH, sel.maxY - desiredH - 4))
-        boxRect = NSRect(x: clampedX, y: desiredY, width: desiredW, height: desiredH)
+
+        var attrText: NSAttributedString?
+        var textRect = NSRect.zero
+
+        if !pieceText.isEmpty {
+          let para = NSMutableParagraphStyle()
+          para.lineBreakMode = .byWordWrapping
+          para.lineSpacing = 1.0
+          let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: fgColor,
+            .paragraphStyle: para,
+          ]
+          let attr = NSAttributedString(string: pieceText, attributes: attrs)
+          let singleLineSize = attr.size()
+
+          // 若单行或最后一行确实比原宽度长且需要微扩，优先在选区内向右适度放宽（绝不截断文字）
+          let isLastPiece = (idx == anchors.count - 1)
+          if isLastPiece && needsSingleLineExpand && singleLineSize.width + 6 > eraseRect.width {
+            let maxExpandW = min(sel.width - 6, max(eraseRect.width * 1.85, singleLineSize.width + 8))
+            let newX = max(sel.minX + 2, min(eraseRect.minX, sel.maxX - maxExpandW - 2))
+            let measured = attr.boundingRect(
+              with: NSSize(width: max(20, maxExpandW - 4), height: .greatestFiniteMagnitude),
+              options: [.usesLineFragmentOrigin, .usesFontLeading]
+            )
+            let neededH = max(eraseRect.height, ceil(measured.height) + 4)
+            let clampedH = min(sel.height - 4, neededH)
+            let newY = max(sel.minY + 2, min(eraseRect.maxY - clampedH, sel.maxY - clampedH - 2))
+            eraseRect = NSRect(x: newX, y: newY, width: maxExpandW, height: clampedH)
+          }
+
+          let innerW = max(14, eraseRect.width - 4)
+          let measured = attr.boundingRect(
+            with: NSSize(width: innerW, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+          )
+          let textH = min(eraseRect.height - 2, ceil(measured.height) + 1)
+          let textY = eraseRect.midY - textH / 2
+          textRect = NSRect(
+            x: eraseRect.minX + 2,
+            y: max(eraseRect.minY + 1, textY),
+            width: innerW,
+            height: max(10, textH)
+          )
+          attrText = attr
+        }
+
+        if !eraseRect.isEmpty {
+          unionRect = unionRect.union(eraseRect)
+        }
+        pieces.append(LineRenderPiece(
+          cacheKey: "\(blockIdx)-\(idx)",
+          normBox: anchor.boundingBox,
+          eraseRect: eraseRect,
+          textRect: textRect,
+          attributedText: attrText,
+          style: style
+        ))
       }
 
-      let finalInnerW = max(20, boxRect.width - padX * 2)
-      let measuredFinal = chosenAttr.boundingRect(
-        with: NSSize(width: finalInnerW, height: .greatestFiniteMagnitude),
-        options: [.usesLineFragmentOrigin, .usesFontLeading]
-      )
-      let textH = min(boxRect.height - padY * 2, ceil(measuredFinal.height) + 2)
-      let textY = boxRect.midY - textH / 2
-      let textRect = NSRect(
-        x: boxRect.minX + padX,
-        y: max(boxRect.minY + padY, textY),
-        width: finalInnerW,
-        height: max(12, textH)
-      )
-      _ = chosenSize
-      return TranslatedBlockLayout(rect: boxRect, textRect: textRect, attributedText: chosenAttr)
+      if unionRect.isNull {
+        unionRect = translateViewRect(fromNorm: block.boundingBox, in: exactRect).intersection(sel)
+      }
+      return BlockRenderLayout(hitRect: unionRect, pieces: pieces)
     }
   }
 
   private func syncTranslateRenderLayout(in sel: NSRect) {
-    translate.blockRects = computeBlockLayouts(in: sel).map(\.rect)
+    translate.blockRects = computeBlockRenderLayouts(in: sel).map(\.hitRect)
+  }
+
+  /// 针对复杂纹理背景（如渐变/写真上文字），裁剪选区对应小矩形做轻量高斯模糊贴图并缓存
+  private func blurredPatchImage(for piece: LineRenderPiece, sel: NSRect) -> NSImage? {
+    if let cached = translate.blurredPatchCache[piece.cacheKey] {
+      return cached
+    }
+    guard let crop = cropImage(for: sel), piece.eraseRect.width >= 4, piece.eraseRect.height >= 4 else {
+      return nil
+    }
+    let W = CGFloat(crop.width)
+    let H = CGFloat(crop.height)
+    // 像素坐标系：左上角原点
+    let pxX = max(0, min(W - 2, (piece.normBox.minX * W).rounded(.down) - 4))
+    let pxY = max(0, min(H - 2, ((1.0 - piece.normBox.maxY) * H).rounded(.down) - 4))
+    let pxMaxX = max(pxX + 2, min(W, (piece.normBox.maxX * W).rounded(.up) + 4))
+    let pxMaxY = max(pxY + 2, min(H, ((1.0 - piece.normBox.minY) * H).rounded(.up) + 4))
+    let cropRect = CGRect(x: pxX, y: pxY, width: pxMaxX - pxX, height: pxMaxY - pxY)
+    guard let subCG = crop.cropping(to: cropRect) else { return nil }
+
+    let ciInput = CIImage(cgImage: subCG).clampedToExtent()
+    guard let blur = CIFilter(name: "CIGaussianBlur") else { return nil }
+    blur.setValue(ciInput, forKey: kCIInputImageKey)
+    blur.setValue(7.0, forKey: kCIInputRadiusKey)
+    guard let outCI = blur.outputImage?.cropped(to: CGRect(origin: .zero, size: cropRect.size)),
+          let blurredCG = Self.translateBlurContext.createCGImage(outCI, from: CGRect(origin: .zero, size: cropRect.size)) else {
+      return nil
+    }
+    let nsImg = NSImage(cgImage: blurredCG, size: piece.eraseRect.size)
+    translate.blurredPatchCache[piece.cacheKey] = nsImg
+    return nsImg
   }
 
   // MARK: - 复制逻辑（留在截图对照界面，不退出）
@@ -285,7 +427,6 @@ extension SelectionView {
   }
 
   private func hitTestTranslatedBlock(at p: NSPoint) -> Int? {
-    // 若存在悬停块且仍包含该点，优先命中它（与置顶视觉顺序一致）
     if let hovered = translate.hoveredBlockIndex,
        translate.blockRects.indices.contains(hovered),
        translate.blockRects[hovered].contains(p) {
@@ -429,7 +570,7 @@ extension SelectionView {
     return menu
   }
 
-  // MARK: - 原位视觉绘制（方案 A）
+  // MARK: - 原位视觉绘制（原图融色原地替换）
 
   func drawTranslateOverlay(in sel: NSRect) {
     if let toast = translate.statusToast, translate.mode == .inactive {
@@ -443,44 +584,72 @@ extension SelectionView {
       return
     }
 
-    let layouts = computeBlockLayouts(in: sel)
-    translate.blockRects = layouts.map(\.rect)
+    let layouts = computeBlockRenderLayouts(in: sel)
+    translate.blockRects = layouts.map(\.hitRect)
 
     if translate.showOriginal {
-      // 原图对照态：透出原英文，仅绘制极轻边框便于点选复制
+      // 原图对照态：完全透出原英文，仅绘制极轻边框便于点选复制
       for (idx, layout) in layouts.enumerated() {
         let hovered = (idx == translate.hoveredBlockIndex)
-        let path = NSBezierPath(roundedRect: layout.rect, xRadius: 4, yRadius: 4)
-        NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: hovered ? 0.22 : 0.08).setFill()
+        let path = NSBezierPath(roundedRect: layout.hitRect, xRadius: 4, yRadius: 4)
+        NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: hovered ? 0.22 : 0.07).setFill()
         path.fill()
-        NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: hovered ? 0.85 : 0.38).setStroke()
-        path.lineWidth = hovered ? 1.2 : 0.8
+        NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: hovered ? 0.85 : 0.34).setStroke()
+        path.lineWidth = hovered ? 1.2 : 0.75
         path.stroke()
       }
     } else {
-      // 中文覆盖态：先绘普通块，再把悬停块置顶高亮绘制，防止叠区遮字
+      // 无框融色原地替换态：先绘所有普通段，再绘悬停段（悬停才显示淡高亮轮廓提示点击复制）
       for (idx, layout) in layouts.enumerated() where idx != translate.hoveredBlockIndex {
-        drawTranslatedBlockCard(layout, hovered: false)
+        drawTranslatedBlockInPlace(layout, hovered: false, in: sel)
       }
       if let hovered = translate.hoveredBlockIndex, layouts.indices.contains(hovered) {
-        drawTranslatedBlockCard(layouts[hovered], hovered: true)
+        drawTranslatedBlockInPlace(layouts[hovered], hovered: true, in: sel)
       }
     }
 
     drawTranslateMiniActionBar(in: sel)
   }
 
-  private func drawTranslatedBlockCard(_ layout: TranslatedBlockLayout, hovered: Bool) {
-    let path = NSBezierPath(roundedRect: layout.rect, xRadius: 5.5, yRadius: 5.5)
-    NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114, alpha: hovered ? 0.96 : 0.90).setFill()
-    path.fill()
-    let strokeColor = hovered
-      ? NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: 0.92)
-      : NSColor.white.withAlphaComponent(0.20)
-    strokeColor.setStroke()
-    path.lineWidth = hovered ? 1.3 : 0.8
-    path.stroke()
-    layout.attributedText.draw(with: layout.textRect, options: [.usesLineFragmentOrigin, .usesFontLeading])
+  private func drawTranslatedBlockInPlace(_ layout: BlockRenderLayout, hovered: Bool, in sel: NSRect) {
+    for piece in layout.pieces {
+      guard !piece.eraseRect.isEmpty else { continue }
+      let patchPath = NSBezierPath(roundedRect: piece.eraseRect, xRadius: 2.5, yRadius: 2.5)
+      if piece.style.isComplexBackground, let blurred = blurredPatchImage(for: piece, sel: sel) {
+        NSGraphicsContext.saveGraphicsState()
+        patchPath.addClip()
+        blurred.draw(in: piece.eraseRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+        NSColor(
+          srgbRed: piece.style.background.r,
+          green: piece.style.background.g,
+          blue: piece.style.background.b,
+          alpha: 0.42
+        ).setFill()
+        patchPath.fill()
+        NSGraphicsContext.restoreGraphicsState()
+      } else {
+        NSColor(
+          srgbRed: piece.style.background.r,
+          green: piece.style.background.g,
+          blue: piece.style.background.b,
+          alpha: 0.99
+        ).setFill()
+        patchPath.fill()
+      }
+
+      if let attr = piece.attributedText {
+        attr.draw(with: piece.textRect, options: [.usesLineFragmentOrigin, .usesFontLeading])
+      }
+    }
+
+    // 平时完全无边框融入原图；仅鼠标悬停准备点击复制时才显现淡淡提示外框
+    if hovered {
+      let highlightRect = layout.hitRect.insetBy(dx: -1.5, dy: -1.5)
+      let border = NSBezierPath(roundedRect: highlightRect, xRadius: 4, yRadius: 4)
+      NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: 0.85).setStroke()
+      border.lineWidth = 1.2
+      border.stroke()
+    }
   }
 
   private func drawTranslateCenterPill(text: String, accent: Bool, around sel: NSRect) {
