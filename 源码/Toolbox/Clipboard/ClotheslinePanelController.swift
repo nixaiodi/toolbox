@@ -53,10 +53,10 @@ final class ClotheslinePanelController {
     }
   }
 
-  var isVisible: Bool { isShown }
+  var isVisible: Bool { isShown && panel?.isVisible == true }
 
   func toggle() {
-    if isShown {
+    if isShown && panel?.isVisible == true {
       hide()
     } else {
       show()

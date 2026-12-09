@@ -76,6 +76,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     sharedEdgeDock?.dockedWindowCount ?? 0
   }
 
+  /// 手动切换晾衣绳剪贴板面板（供菜单栏鼠标入口调用）
+  static func toggleClipboardPanel() {
+    sharedClipboard?.togglePanel()
+  }
+
   /// SIGTERM 的 DispatchSource（必须持有，否则会被立即取消）
   private var signalSource: DispatchSourceSignal?
 

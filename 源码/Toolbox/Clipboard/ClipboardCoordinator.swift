@@ -73,13 +73,8 @@ final class ClipboardCoordinator {
 
     // 注册呼出热键（录制热键期间抑制触发，按快捷键即时核对一次剪贴板后再展开）
     hotkeyManager.onTrigger = { [weak self] in
-      guard let self,
-            !HotkeyRecordingHelper.isRecording,
-            !self.settingsService.isPaused,
-            !self.settingsService.isCleaningModeActive else { return }
-      RetentionCleanupCoordinator.shared.triggerIfNeeded(domain: "clipboard")
-      self.monitor.checkNow()
-      self.panelController.toggle()
+      guard let self, !HotkeyRecordingHelper.isRecording else { return }
+      self.togglePanel()
     }
     registerConfiguredHotkey()
 
@@ -147,6 +142,15 @@ final class ClipboardCoordinator {
 
   func flushSync() {
     store.flushSync()
+  }
+
+  func togglePanel() {
+    guard started,
+          !settingsService.isPaused,
+          !settingsService.isCleaningModeActive else { return }
+    RetentionCleanupCoordinator.shared.triggerIfNeeded(domain: "clipboard")
+    monitor.checkNow()
+    panelController.toggle()
   }
 
   /// 试注册并原子更新热键（失败保留原热键并返回 false，绝不静默回退导致 UI 失真）

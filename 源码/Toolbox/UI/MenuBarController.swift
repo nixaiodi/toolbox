@@ -200,10 +200,23 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     cleaningItem.target = self
     menu.addItem(cleaningItem)
 
-    // 截图（F3，原独立应用「轻截图」并入）：功能开启时提供鼠标入口
-    if settingsService.enableScreenshot, let screenshot = ScreenshotModule.active {
+    // 截图 / 剪贴板：功能开启且未暂停时提供鼠标保底入口
+    let hasShotEntry = settingsService.enableScreenshot && ScreenshotModule.active != nil
+    let hasClipEntry = settingsService.enableClipboard && !settingsService.isPaused
+    if hasShotEntry || hasClipEntry {
       menu.addItem(NSMenuItem.separator())
-      menu.addItem(screenshotMenuItem("区域截图", action: #selector(ScreenshotModule.captureRegion), module: screenshot))
+      if hasShotEntry, let screenshot = ScreenshotModule.active {
+        menu.addItem(screenshotMenuItem("区域截图", action: #selector(ScreenshotModule.captureRegion), module: screenshot))
+      }
+      if hasClipEntry {
+        let clipItem = NSMenuItem(
+          title: "打开剪贴板",
+          action: #selector(toggleClipboardPanelAction),
+          keyEquivalent: ""
+        )
+        clipItem.target = self
+        menu.addItem(clipItem)
+      }
     }
 
     let autoLaunchTitle = AutoLaunchService.shared.isEnabled ? "取消开机自动启动" : "开机自动启动"
@@ -367,6 +380,11 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     } else {
       button.contentTintColor = settingsService.isPaused ? .secondaryLabelColor : nil
     }
+  }
+
+  @objc private func toggleClipboardPanelAction() {
+    AppDelegate.toggleClipboardPanel()
+    Logger.info("Clipboard panel toggled via menu", module: "MenuBar")
   }
 
   @objc private func toggleAutoLaunch() {
