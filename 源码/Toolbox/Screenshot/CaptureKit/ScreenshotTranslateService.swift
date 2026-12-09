@@ -1,7 +1,7 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
 // ScreenshotTranslateService.swift
-// 基于 macOS 原生 Translation.framework 的纯本地离线英译中服务（零网络、零常驻）
+// 基于 macOS 原生 Translation.framework 的纯本地离线英译中服务（含零拷贝原图背景取色）
 
 import AppKit
 import CoreGraphics
@@ -21,7 +21,7 @@ enum ScreenshotTranslateResult {
 
 enum ScreenshotTranslateService {
 
-  /// 执行图像英文识别 + 本地英译中（若传入现成 OCR 行，直接复用避免二次识别）
+  /// 执行图像英文识别 + 原图背景采样 + 本地英译中（若传入现成 OCR 行，直接复用避免二次识别）
   static func translate(
     image: CGImage?,
     existingOCRLines: [ScreenshotOCRLine]? = nil
@@ -35,12 +35,48 @@ enum ScreenshotTranslateService {
       return .empty
     }
 
-    let blocks = ScreenshotTranslatePolicy.buildBlocks(from: lines)
+    var blocks = ScreenshotTranslatePolicy.buildBlocks(from: lines)
     guard !blocks.isEmpty else {
       return .empty
     }
 
+    if let image {
+      blocks = enrichBlocksWithBackgroundStyles(blocks, image: image)
+    }
+
     return await translateBlocks(blocks)
+  }
+
+  /// 直接对选区 CGImage 边框采样背景色（零整图拷贝），为每个子行和整块填充视觉融合色
+  private static func enrichBlocksWithBackgroundStyles(
+    _ blocks: [ScreenshotTranslateBlock],
+    image: CGImage
+  ) -> [ScreenshotTranslateBlock] {
+    let sampler = FastCGImageSampler(image: image)
+    return blocks.map { block in
+      let enrichedAnchors = block.lineAnchors.map { anchor in
+        let coords = ScreenshotTranslatePolicy.borderSampleCoordinates(
+          normBox: anchor.boundingBox,
+          imageWidth: image.width,
+          imageHeight: image.height
+        )
+        let samples = coords.compactMap { sampler.sampleRGB(x: $0.x, y: $0.y) }
+        let style = ScreenshotTranslatePolicy.dominantBackgroundStyle(samples: samples)
+        return ScreenshotTranslateLineAnchor(
+          text: anchor.text,
+          boundingBox: anchor.boundingBox,
+          style: style
+        )
+      }
+      return ScreenshotTranslateBlock(
+        id: block.id,
+        sourceText: block.sourceText,
+        boundingBox: block.boundingBox,
+        lineCount: block.lineCount,
+        lineHeight: block.lineHeight,
+        lineAnchors: enrichedAnchors
+      )
+    }
   }
 
   /// 对已聚合好的英文段落块执行本地英译中
@@ -80,13 +116,16 @@ enum ScreenshotTranslateService {
         translatedMap[id] = text
       }
       let out = blocks.map { block in
-        ScreenshotTranslatedBlock(
+        let blockStyle = block.lineAnchors.first?.style
+        return ScreenshotTranslatedBlock(
           id: block.id,
           sourceText: block.sourceText,
           translatedText: translatedMap[block.id] ?? block.sourceText,
           boundingBox: block.boundingBox,
           lineCount: block.lineCount,
-          lineHeight: block.lineHeight
+          lineHeight: block.lineHeight,
+          lineAnchors: block.lineAnchors,
+          blockStyle: blockStyle
         )
       }
       return .success(out)
@@ -143,6 +182,60 @@ enum ScreenshotTranslateService {
     }
   }
   #endif
+}
+
+/// 零拷贝 CGImage 像素采样器（直接读取已有 CFData 字节指针，不分配整图内存）
+private struct FastCGImageSampler {
+  private let width: Int
+  private let height: Int
+  private let bytesPerRow: Int
+  private let bytesPerPixel: Int
+  private let isLittleEndianBGRA: Bool
+  private let data: CFData?
+  private let ptr: UnsafePointer<UInt8>?
+
+  init(image: CGImage) {
+    self.width = image.width
+    self.height = image.height
+    self.bytesPerRow = image.bytesPerRow
+    self.bytesPerPixel = image.bitsPerPixel / 8
+    let info = image.bitmapInfo
+    let alpha = image.alphaInfo
+    let is32Little = info.contains(.byteOrder32Little)
+    self.isLittleEndianBGRA = is32Little
+      && (alpha == .premultipliedFirst || alpha == .first || alpha == .noneSkipFirst)
+
+    if image.bitsPerComponent == 8, (bytesPerPixel == 4 || bytesPerPixel == 3),
+       let d = image.dataProvider?.data {
+      self.data = d
+      self.ptr = CFDataGetBytePtr(d)
+    } else {
+      self.data = nil
+      self.ptr = nil
+    }
+  }
+
+  func sampleRGB(x: Int, y: Int) -> ScreenshotTranslateRGB? {
+    guard let ptr, x >= 0, x < width, y >= 0, y < height else { return nil }
+    let offset = y * bytesPerRow + x * bytesPerPixel
+    let rByte: UInt8
+    let gByte: UInt8
+    let bByte: UInt8
+    if isLittleEndianBGRA && bytesPerPixel == 4 {
+      bByte = ptr[offset]
+      gByte = ptr[offset + 1]
+      rByte = ptr[offset + 2]
+    } else {
+      rByte = ptr[offset]
+      gByte = ptr[offset + 1]
+      bByte = ptr[offset + 2]
+    }
+    return ScreenshotTranslateRGB(
+      r: CGFloat(rByte) / 255.0,
+      g: CGFloat(gByte) / 255.0,
+      b: CGFloat(bByte) / 255.0
+    )
+  }
 }
 
 #if canImport(Translation)

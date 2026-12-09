@@ -500,10 +500,11 @@ final class SessionCoordinator {
 
         Task.detached(priority: .userInitiated) {
             let result: ScreenshotTranslateResult
+            let sampleImage = snap.annotations.isEmpty ? snap.base : Self.compositeSelectionImage(from: snap)
             if let cachedOCRLines {
-                result = await ScreenshotTranslateService.translate(image: nil, existingOCRLines: cachedOCRLines)
-            } else if let targetImage = Self.compositeSelectionImage(from: snap) {
-                result = await ScreenshotTranslateService.translate(image: targetImage)
+                result = await ScreenshotTranslateService.translate(image: sampleImage, existingOCRLines: cachedOCRLines)
+            } else if let sampleImage {
+                result = await ScreenshotTranslateService.translate(image: sampleImage)
             } else {
                 result = .empty
             }

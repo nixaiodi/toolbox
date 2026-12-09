@@ -591,7 +591,16 @@ MainActor.assumeIsolated {
             translatedText: "点击翻译以显示原位中文覆盖。",
             boundingBox: CGRect(x: 0.12, y: 0.55, width: 0.65, height: 0.14),
             lineCount: 2,
-            lineHeight: 0.06
+            lineHeight: 0.06,
+            lineAnchors: [
+                ScreenshotTranslateLineAnchor(text: "Click translate to show", boundingBox: CGRect(x: 0.12, y: 0.63, width: 0.65, height: 0.06), style: nil),
+                ScreenshotTranslateLineAnchor(text: "Chinese overlay.", boundingBox: CGRect(x: 0.12, y: 0.55, width: 0.45, height: 0.06), style: nil),
+            ],
+            blockStyle: ScreenshotTranslateStyle(
+                background: ScreenshotTranslateRGB(r: 0.98, g: 0.98, b: 0.98),
+                foreground: ScreenshotTranslateRGB(r: 0.11, g: 0.11, b: 0.13),
+                isComplexBackground: false
+            )
         )
     ])
     check(view.translate.mode == .active && view.translate.blockRects.count == 1,
@@ -617,7 +626,9 @@ MainActor.assumeIsolated {
             translatedText: "退出检查",
             boundingBox: CGRect(x: 0.2, y: 0.4, width: 0.3, height: 0.1),
             lineCount: 1,
-            lineHeight: 0.08
+            lineHeight: 0.08,
+            lineAnchors: [],
+            blockStyle: nil
         )
     ])
     view.escRequest()

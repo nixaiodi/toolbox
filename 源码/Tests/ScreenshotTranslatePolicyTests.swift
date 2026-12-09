@@ -1,7 +1,7 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
 // ScreenshotTranslatePolicyTests.swift
-// 截图英文过滤、段落聚类合并与译文拼接纯逻辑门禁
+// 截图英文过滤、段落聚类合并、像素取色坐标/主色聚类与按行分配门禁
 
 import CoreGraphics
 import Foundation
@@ -46,7 +46,7 @@ enum ScreenshotTranslatePolicyTests {
     assertTrue(!ScreenshotTranslatePolicy.isEnglishLine("2026-12-09 10:00"), "纯数字日期应跳过")
     assertTrue(!ScreenshotTranslatePolicy.isEnglishLine("A"), "单字母符号应跳过")
 
-    // 2. 连续英文自然段合并 + 行尾连字符断词拼接
+    // 2. 连续英文自然段合并 + 子行锚点保留
     let p1 = makeLine("Click the trans-", x: 0.10, y: 0.80, w: 0.40, h: 0.03)
     let p2 = makeLine("late button next to OCR", x: 0.10, y: 0.758, w: 0.42, h: 0.03)
     let p3 = makeLine("to view Chinese text.", x: 0.10, y: 0.716, w: 0.36, h: 0.03)
@@ -58,6 +58,7 @@ enum ScreenshotTranslatePolicyTests {
       "断词连字符应无空格拼合，其余行按空格合并"
     )
     assertEqual(blocks[0].lineCount, 3, "段落块应记录合并行数")
+    assertEqual(blocks[0].lineAnchors.count, 3, "段落块应保留每行原始坐标锚点供原地细粒度覆盖")
     assertTrue(abs(blocks[0].boundingBox.maxY - 0.83) < 0.001, "合并框顶边应覆盖首行")
     assertTrue(abs(blocks[0].boundingBox.minY - 0.716) < 0.001, "合并框底边应覆盖末行")
 
@@ -80,11 +81,46 @@ enum ScreenshotTranslatePolicyTests {
     let titleBodyBlocks = ScreenshotTranslatePolicy.buildBlocks(from: [title, body])
     assertEqual(titleBodyBlocks.count, 2, "大标题与小正文不应合并为同一翻译框")
 
-    // 6. 译文汇总复制格式
+    // 6. 边框采样像素坐标转换（Vision 左下原点 -> CGImage 左上原点）
+    let topHalfNorm = CGRect(x: 0.1, y: 0.8, width: 0.5, height: 0.1) // 位于图像顶部 10%..20%
+    let coords = ScreenshotTranslatePolicy.borderSampleCoordinates(normBox: topHalfNorm, imageWidth: 1000, imageHeight: 1000)
+    assertTrue(!coords.isEmpty, "应生成边框采样点")
+    assertTrue(coords.allSatisfy { $0.x >= 0 && $0.x < 1000 && $0.y >= 0 && $0.y < 1000 }, "采样坐标不得越界")
+    assertTrue(coords.allSatisfy { $0.y <= 210 }, "顶部文字框在左上原点 CGImage 中 y 坐标应位于上方 (<210)")
+
+    // 7. 背景主色聚类（少数线条干扰不污染纯白/深色底，并自动选择深浅文字）
+    let white = ScreenshotTranslateRGB(r: 1.0, g: 1.0, b: 1.0)
+    let borderNoise = ScreenshotTranslateRGB(r: 0.05, g: 0.35, b: 0.85)
+    let whiteSamples = Array(repeating: white, count: 24) + Array(repeating: borderNoise, count: 4)
+    let lightStyle = ScreenshotTranslatePolicy.dominantBackgroundStyle(samples: whiteSamples)
+    assertTrue(lightStyle.background.r > 0.95 && !lightStyle.isComplexBackground, "白底加少量边线干扰应识别为纯白简单背景")
+    assertTrue(lightStyle.foreground.relativeLuminance < 0.2, "浅背景应自动配深色文字")
+
+    let dark = ScreenshotTranslateRGB(r: 0.12, g: 0.12, b: 0.14)
+    let darkStyle = ScreenshotTranslatePolicy.dominantBackgroundStyle(samples: Array(repeating: dark, count: 20))
+    assertTrue(darkStyle.foreground.relativeLuminance > 0.85, "深背景应自动配浅白文字")
+
+    let rainbow = (0..<12).map { idx in
+      ScreenshotTranslateRGB(r: CGFloat(idx) / 11.0, g: CGFloat((idx * 5) % 11) / 11.0, b: 0.3)
+    }
+    let complexStyle = ScreenshotTranslatePolicy.dominantBackgroundStyle(samples: rainbow)
+    assertTrue(complexStyle.isComplexBackground, "多色杂乱背景应标记为复杂背景启用局部模糊兜底")
+
+    // 8. 按行宽度顺次分流填充（中文短时末行自然留白，长时完整流入下几行）
+    let distributed = ScreenshotTranslatePolicy.distributeTextByLineWidths(
+      "点击识别按钮旁的翻译图标。",
+      lineWidths: [72, 72, 72],
+      measureWidth: { CGFloat($0.count) * 12 } // 每行约装 6 字
+    )
+    assertEqual(distributed.count, 3, "输出行槽位数应与原行数一致")
+    assertEqual(distributed.joined(), "点击识别按钮旁的翻译图标。", "拆分后总文本应无损一致")
+    assertTrue(distributed[2].isEmpty, "两行已写完时第三行应留空，仅擦除原英文")
+
+    // 9. 译文汇总复制格式
     let translated = [
-      ScreenshotTranslatedBlock(id: "0", sourceText: "A", translatedText: "第一段译文", boundingBox: .zero, lineCount: 1, lineHeight: 0.03),
-      ScreenshotTranslatedBlock(id: "1", sourceText: "B", translatedText: "  ", boundingBox: .zero, lineCount: 1, lineHeight: 0.03),
-      ScreenshotTranslatedBlock(id: "2", sourceText: "C", translatedText: "第二段译文", boundingBox: .zero, lineCount: 1, lineHeight: 0.03),
+      ScreenshotTranslatedBlock(id: "0", sourceText: "A", translatedText: "第一段译文", boundingBox: .zero, lineCount: 1, lineHeight: 0.03, lineAnchors: [], blockStyle: nil),
+      ScreenshotTranslatedBlock(id: "1", sourceText: "B", translatedText: "  ", boundingBox: .zero, lineCount: 1, lineHeight: 0.03, lineAnchors: [], blockStyle: nil),
+      ScreenshotTranslatedBlock(id: "2", sourceText: "C", translatedText: "第二段译文", boundingBox: .zero, lineCount: 1, lineHeight: 0.03, lineAnchors: [], blockStyle: nil),
     ]
     assertEqual(
       ScreenshotTranslatePolicy.joinAllTranslations(from: translated),
