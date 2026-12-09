@@ -29,9 +29,11 @@ enum AppSettings {
   static let enableScrollSmooth = "enableScrollSmooth"
   /// 编码器回弹杂散过滤诊断逃生门（默认 true，无 UI，可通过 defaults write 关闭对比）
   static let enableScrollBounceFilter = "enableScrollBounceFilter"
-  /// 外接屏息屏「兼容模式」：只遮黑、不发 DDC 硬件指令。
-  /// 默认 false；显示器不认 DDC 或 DDC 指令引起闪屏时由用户手动打开。
+  /// 外接屏息屏「兼容模式（仅遮黑）」：只遮黑/DDC、不走软件断开。
+  /// 默认 false；希望保留双屏布局或遇兼容性问题时由用户手动打开。
   static let externalDisplaySoftwareOnly = "externalDisplaySoftwareOnly"
+  /// 主动软件断开的外接屏身份快照（JSON 编码）：用于进程异常退出后的下次启动自愈。
+  static let externalDisplayDisconnectedRecords = "externalDisplayDisconnectedRecords"
 
   /// 工具箱统一数据根目录（空字符串 = 默认 ~/Library/Application Support/Toolbox）。
   /// 派生：Screenshots（截图保存目录）。

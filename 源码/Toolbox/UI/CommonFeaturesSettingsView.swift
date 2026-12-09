@@ -39,22 +39,20 @@ struct CommonFeaturesSettingsView: View {
             .foregroundColor(.white)
 
           HelpTooltipButton(
-            title: "外接屏息屏说明",
+            title: "外接屏断开与息屏说明",
             tips: [
-              "「息屏」只影响外接屏，内建屏继续工作",
-              "支持 DDC 的显示器会硬件断电；不支持时自动用全黑窗口遮住",
-              "遮黑不省电（背光仍亮）；显示器不认指令时可勾选兼容模式",
-              "退出工具箱或 Mac 休眠前会自动点亮，不会留下黑屏",
+              "默认走软件断开：像拔掉 HDMI 一样断开信号，窗口自动回到内建屏、显示器自行待机",
+              "开启「仅遮黑」可保留双屏桌面布局，仅用全黑窗口遮住并尝试发 DDC 息屏",
+              "仅在内建屏为主显示器时允许操作，避免无屏幕可用",
+              "退出工具箱或 Mac 休眠前会自动恢复连接，不会留下断屏或黑屏",
             ]
           )
 
           Spacer()
 
-          Text(controller.hardwareAvailable ? "DDC 可用" : "仅遮黑")
+          Text(displayCapabilityText)
             .font(.system(size: 9, weight: .medium))
-            .foregroundColor(controller.hardwareAvailable
-              ? Color(red: 0.188, green: 0.82, blue: 0.345)
-              : Color.white.opacity(0.45))
+            .foregroundColor(displayCapabilityColor)
             .padding(.horizontal, 7)
             .padding(.vertical, 2.5)
             .background(Capsule().fill(Color.white.opacity(0.07)))
@@ -92,9 +90,9 @@ struct CommonFeaturesSettingsView: View {
         HStack(spacing: 8) {
           Button(action: { controller.toggle() }) {
             HStack(spacing: 6) {
-              Image(systemName: controller.isSleeping ? "sun.max.fill" : "moon.fill")
+              Image(systemName: actionIconName)
                 .font(.system(size: 12))
-              Text(controller.isSleeping ? "点亮外接屏" : "外接屏息屏")
+              Text(controller.menuTitle)
                 .font(.system(size: 12, weight: .semibold))
             }
             .foregroundColor(.white)
@@ -109,7 +107,7 @@ struct CommonFeaturesSettingsView: View {
           .disabled(!controller.canToggle)
 
           HStack(spacing: 5) {
-            Text("兼容")
+            Text("仅遮黑")
               .font(.system(size: 11))
               .foregroundColor(.white.opacity(0.75))
             GlassToggle(isOn: $controller.softwareOnly)
@@ -129,6 +127,26 @@ struct CommonFeaturesSettingsView: View {
       .padding(.horizontal, 14)
       .padding(.vertical, 11)
     }
+  }
+
+  private var displayCapabilityText: String {
+    if !controller.softwareOnly && controller.disconnectAvailable {
+      return "可真断开"
+    }
+    return controller.hardwareAvailable ? "DDC 可用" : "仅遮黑"
+  }
+
+  private var displayCapabilityColor: Color {
+    if (!controller.softwareOnly && controller.disconnectAvailable) || controller.hardwareAvailable {
+      return Color(red: 0.188, green: 0.82, blue: 0.345)
+    }
+    return Color.white.opacity(0.45)
+  }
+
+  private var actionIconName: String {
+    if controller.isDisconnected { return "cable.connector" }
+    if controller.isSleeping { return "sun.max.fill" }
+    return controller.willUseDisconnect ? "cable.connector.slash" : "moon.fill"
   }
 
   private var actionColor: Color {
