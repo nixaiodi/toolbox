@@ -117,6 +117,78 @@ final class ExternalDisplayConnector {
     return true
   }
 
+  // MARK: - 主屏分辨率保持（纯公开 CoreGraphics API）
+
+  /// 当前处于活动态且为主显示器的内建屏 ID
+  func activeBuiltInMainDisplayID() -> CGDirectDisplayID? {
+    var count: UInt32 = 0
+    guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else { return nil }
+    var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+    guard CGGetOnlineDisplayList(count, &ids, &count) == .success else { return nil }
+    return ids.prefix(Int(count)).first { id in
+      CGDisplayIsBuiltin(id) != 0 && CGDisplayIsActive(id) != 0 && CGDisplayIsMain(id) != 0
+    }
+  }
+
+  /// 读取显示器当前的分辨率模式快照
+  func captureDisplayMode(for displayID: CGDirectDisplayID) -> ExternalDisplayModeSnapshot? {
+    guard let mode = CGDisplayCopyDisplayMode(displayID) else { return nil }
+    return snapshot(from: mode)
+  }
+
+  /// 若当前分辨率已因拓扑变化被系统改写，将其还原到 target 模式（幂等，一致时不触发事务）
+  @discardableResult
+  func restoreDisplayModeIfNeeded(_ target: ExternalDisplayModeSnapshot, on displayID: CGDirectDisplayID) -> Bool {
+    let current = captureDisplayMode(for: displayID)
+    guard ExternalDisplayConnectionPolicy.needsModeRestore(current: current, target: target) else {
+      return false
+    }
+
+    let options = [kCGDisplayShowDuplicateLowResolutionModes as String: kCFBooleanTrue] as CFDictionary
+    guard let allModes = CGDisplayCopyAllDisplayModes(displayID, options) as? [CGDisplayMode] else {
+      return false
+    }
+    let snapshots = allModes.map { snapshot(from: $0) }
+    guard let index = ExternalDisplayConnectionPolicy.bestMatchingModeIndex(for: target, in: snapshots) else {
+      Logger.warning("ExternalDisplayConnector: 未找到匹配的主屏分辨率模式 \(target.width)×\(target.height)", module: "ExternalDisplay")
+      return false
+    }
+
+    let matchedMode = allModes[index]
+    var configRef: CGDisplayConfigRef?
+    guard CGBeginDisplayConfiguration(&configRef) == .success, let config = configRef else {
+      return false
+    }
+    let cfgErr = CGConfigureDisplayWithDisplayMode(config, displayID, matchedMode, nil)
+    guard cfgErr == .success else {
+      CGCancelDisplayConfiguration(config)
+      Logger.warning("ExternalDisplayConnector: CGConfigureDisplayWithDisplayMode 失败 err=\(cfgErr.rawValue)", module: "ExternalDisplay")
+      return false
+    }
+    let commitErr = CGCompleteDisplayConfiguration(config, .forSession)
+    guard commitErr == .success else {
+      Logger.warning("ExternalDisplayConnector: 主屏分辨率恢复提交失败 err=\(commitErr.rawValue)", module: "ExternalDisplay")
+      return false
+    }
+
+    Logger.info(
+      "ExternalDisplayConnector: 已保持主屏分辨率不变 \(target.width)×\(target.height)（原系统切为 \(current?.width ?? 0)×\(current?.height ?? 0)）",
+      module: "ExternalDisplay"
+    )
+    return true
+  }
+
+  private func snapshot(from mode: CGDisplayMode) -> ExternalDisplayModeSnapshot {
+    ExternalDisplayModeSnapshot(
+      ioDisplayModeID: mode.ioDisplayModeID,
+      width: mode.width,
+      height: mode.height,
+      pixelWidth: mode.pixelWidth,
+      pixelHeight: mode.pixelHeight,
+      refreshRate: mode.refreshRate
+    )
+  }
+
   // MARK: - 符号加载
 
   private func loadSymbols() -> Symbols? {
