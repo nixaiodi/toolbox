@@ -171,6 +171,19 @@ struct ScreenshotSettingsView: View {
         ) {
           ScreenshotModule.active?.openSaveFolder()
         }
+
+        Divider()
+          .background(Color.white.opacity(0.08))
+          .padding(.horizontal, 16)
+
+        RetentionPeriodPickerSection(
+          subtitle: settingsService.screenshotRetentionDays == .never
+            ? "默认不自动清理"
+            : "超过 \(settingsService.screenshotRetentionDays.displayName) 自动清理保存目录",
+          selection: $settingsService.screenshotRetentionDays
+        )
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
       }
       .padding(.bottom, 4)
     }

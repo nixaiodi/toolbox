@@ -54,6 +54,15 @@ swiftc \
 "$LEASE_TEST_BINARY"
 rm -f "$LEASE_TEST_BINARY"
 
+# Run the shared retention cleanup policy gate（剪贴板与截图共用定时清理策略门禁）.
+RETENTION_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-retention-tests"
+swiftc \
+  "$SRC_DIR/Core/RetentionCleanupPolicy.swift" \
+  "$TEST_DIR/RetentionCleanupPolicyTests.swift" \
+  -o "$RETENTION_TEST_BINARY"
+"$RETENTION_TEST_BINARY"
+rm -f "$RETENTION_TEST_BINARY"
+
 # Run the clipboard filter, polling, and clothesline layout gates（晾衣绳剪贴板核心纯逻辑门禁）.
 CLIP_FILTER_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-clipfilter-tests"
 swiftc \

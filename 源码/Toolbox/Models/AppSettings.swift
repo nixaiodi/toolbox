@@ -39,6 +39,8 @@ enum AppSettings {
 
   /// 截图功能开关（默认 true；关闭即注销全部截图热键并结束会话）
   static let enableScreenshot = "enableScreenshot"
+  /// 截图保存目录自动清理周期（天数：0=不清理 / 1 / 3 / 5 / 7 / 30，默认 0）
+  static let screenshotRetentionDays = "screenshotRetentionDays"
 
   // MARK: - 调度中心关窗特效（实验）
 
@@ -59,8 +61,10 @@ enum AppSettings {
   static let enableClipboardLinks = "enableClipboardLinks"
   /// 剪贴板收录：图片（默认 true）
   static let enableClipboardImages = "enableClipboardImages"
-  /// 剪贴板保留条目上限（25 / 50 / 100，默认 50）
+  /// 剪贴板保留条目上限（50 / 100 / 200，默认 200）
   static let clipboardMaxItems = "clipboardMaxItems"
+  /// 剪贴板自动清理周期（天数：0=不清理 / 1 / 3 / 5 / 7 / 30，默认 0）
+  static let clipboardRetentionDays = "clipboardRetentionDays"
   /// 剪贴板呼出热键：键码（默认 9 = V）
   static let clipboardHotkeyKeyCode = "clipboardHotkeyKeyCode"
   /// 剪贴板呼出热键：修饰键（默认 ⌥ Option = 0x0800）

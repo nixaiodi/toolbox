@@ -643,6 +643,9 @@ final class SessionCoordinator {
 
     // F-4：截图历史归档已整删（copyHistory/pinHistory 为无 UI 调用的死代码，一并移除）
 
+    /// 有截图写入默认保存目录（<root>/Screenshots）后触发的通知回调，供宿主按需节流清理过期文件
+    nonisolated(unsafe) static var onDidSaveToFolder: (() -> Void)?
+
     /// 自动保存到统一截图目录（F4-3：<数据根>/Screenshots），返回文件名（同秒冲突自动加后缀）
     static func saveToFile(_ png: Data) -> String? {
         let dir = SaveFolder.url
@@ -656,6 +659,7 @@ final class SessionCoordinator {
         }
         do {
             try png.write(to: dir.appendingPathComponent(name))
+            onDidSaveToFolder?()
             return name
         } catch {
             Logger.warning("保存截图文件失败: \(error.localizedDescription)", module: "Screenshot")

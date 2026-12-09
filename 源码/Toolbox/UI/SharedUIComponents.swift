@@ -85,3 +85,44 @@ enum HotkeyRecordingHelper {
     return nil
   }
 }
+
+/// 剪贴板与截图设置页共用的「定时清理周期」选择器
+struct RetentionPeriodPickerSection: View {
+  var title: String = "定时清理"
+  let subtitle: String
+  @Binding var selection: RetentionCleanupPeriod
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 7) {
+      HStack(spacing: 6) {
+        Text(title)
+          .font(.system(size: 11))
+          .foregroundColor(.white.opacity(0.82))
+        Spacer()
+        Text(subtitle)
+          .font(.system(size: 10))
+          .foregroundColor(selection == .never ? .white.opacity(0.45) : Color(red: 0.4, green: 0.8, blue: 1).opacity(0.85))
+          .lineLimit(1)
+          .truncationMode(.tail)
+      }
+
+      HStack(spacing: 4) {
+        ForEach(RetentionCleanupPeriod.allCases, id: \.self) { period in
+          let selected = selection == period
+          Button(period.shortLabel) {
+            selection = period
+          }
+          .buttonStyle(.plain)
+          .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
+          .foregroundColor(selected ? .white : .white.opacity(0.55))
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, 4.5)
+          .background(
+            RoundedRectangle(cornerRadius: 6)
+              .fill(selected ? Color.white.opacity(0.18) : Color.white.opacity(0.06))
+          )
+        }
+      }
+    }
+  }
+}
