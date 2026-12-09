@@ -5,6 +5,7 @@
 //
 // 所有冗长文字说明统一收敛至每个功能旁的「?」悬停提示气泡，保持单列紧凑视图。
 
+import FinderSync
 import SwiftUI
 
 struct CommonFeaturesSettingsView: View {
@@ -12,14 +13,19 @@ struct CommonFeaturesSettingsView: View {
   @ObservedObject var controller: ExternalDisplaySleepController
   @ObservedObject var accessibilityService: AccessibilityService
   @ObservedObject var settingsService: SettingsService
+  @State private var isFinderExtensionEnabled: Bool = FIFinderSyncController.isExtensionEnabled
 
   var body: some View {
     VStack(spacing: 10) {
       externalDisplayCard
       cleaningModeCard
       edgeDockCard
+      finderEnhancementCard
     }
-    .onAppear { controller.refreshNow() }
+    .onAppear {
+      controller.refreshNow()
+      refreshFinderExtensionStatus()
+    }
   }
 
   // MARK: - 1. 外接屏息屏（无需辅助功能权限）
@@ -301,6 +307,114 @@ struct CommonFeaturesSettingsView: View {
         .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+  }
+
+  // MARK: - 4. 访达增强
+
+  private var finderEnhancementCard: some View {
+    GlassCard {
+      VStack(spacing: 0) {
+        HStack(spacing: 10) {
+          Image(systemName: "doc.badge.plus")
+            .font(.system(size: 13))
+            .foregroundColor(.white.opacity(0.7))
+            .frame(width: 26, height: 26)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.08)))
+
+          VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+              Text("访达增强")
+                .font(.system(size: 13))
+                .foregroundColor(.white)
+              HelpTooltipButton(
+                title: "访达增强说明",
+                tips: [
+                  "空白处或文件夹右键可新建 txt、md、json、Word、Excel、PPT 文件",
+                  "选中文件右键「剪切」，或直接按 ⌘X 剪切文件（重命名/搜索框内保留文本剪切）",
+                  "在目标目录按 ⌘V 或右键「移动粘贴到此」即可直接移动文件",
+                  "首次使用右键菜单需在「系统设置 → 访达扩展」勾选启用「工具箱访达增强」",
+                ]
+              )
+            }
+            Text(finderEnhancementSubtitle)
+              .font(.system(size: 10))
+              .foregroundColor(finderEnhancementSubtitleColor)
+          }
+
+          Spacer()
+
+          GlassToggle(isOn: $settingsService.enableFinderEnhancement)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+
+        if settingsService.enableFinderEnhancement && (!isFinderExtensionEnabled || !accessibilityService.isAccessibilityTrusted) {
+          Divider()
+            .background(Color.white.opacity(0.08))
+            .padding(.horizontal, 14)
+
+          HStack(spacing: 8) {
+            Image(systemName: "puzzlepiece.extension")
+              .font(.system(size: 11))
+              .foregroundColor(Color.orange.opacity(0.9))
+
+            Text(!isFinderExtensionEnabled ? "右键扩展尚未开启" : "⌘X/⌘V 需辅助功能权限")
+              .font(.system(size: 10))
+              .foregroundColor(.white.opacity(0.7))
+
+            Spacer()
+
+            if !isFinderExtensionEnabled {
+              Button(action: {
+                if let coord = FinderEnhancementCoordinator.shared {
+                  coord.openExtensionSettings()
+                } else {
+                  FIFinderSyncController.showExtensionManagementInterface()
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                  refreshFinderExtensionStatus()
+                }
+              }) {
+                Text("去开启")
+                  .font(.system(size: 10.5, weight: .medium))
+                  .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1))
+                  .padding(.horizontal, 9)
+                  .padding(.vertical, 4)
+                  .background(Capsule().fill(Color.white.opacity(0.1)))
+              }
+              .buttonStyle(.plain)
+            } else if !accessibilityService.isAccessibilityTrusted {
+              permissionGrantChip
+            }
+          }
+          .padding(.horizontal, 14)
+          .padding(.vertical, 8)
+        }
+      }
+    }
+  }
+
+  private var finderEnhancementSubtitle: String {
+    if !settingsService.enableFinderEnhancement {
+      return "已关闭访达右键新建与 ⌘X/⌘V 移动"
+    }
+    return isFinderExtensionEnabled
+      ? "右键新建/剪切 · ⌘X/⌘V 移动已就绪"
+      : "右键扩展待启用 · ⌘X/⌘V 移动可用"
+  }
+
+  private var finderEnhancementSubtitleColor: Color {
+    if !settingsService.enableFinderEnhancement {
+      return Color.white.opacity(0.55)
+    }
+    return isFinderExtensionEnabled
+      ? Color(red: 0.188, green: 0.82, blue: 0.345).opacity(0.9)
+      : Color.orange.opacity(0.88)
+  }
+
+  private func refreshFinderExtensionStatus() {
+    isFinderExtensionEnabled = FIFinderSyncController.isExtensionEnabled
+    FinderEnhancementCoordinator.shared?.refreshExtensionStatus()
   }
 
   // MARK: - 权限小按钮

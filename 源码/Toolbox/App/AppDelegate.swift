@@ -38,6 +38,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   private var scrollWheelFlipper: ScrollWheelFlipper?
 
+  // MARK: - 访达增强（FINDER-ENHANCE-1）
+
+  private var finderEnhancementCoordinator: FinderEnhancementCoordinator?
+
   // MARK: - 截图（F3，原独立应用「轻截图」并入）
 
   private var screenshotModule: ScreenshotModule?
@@ -194,6 +198,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     ExternalDisplaySleepController.shared.handleSystemWillSleep()
     edgeDockCoordinator?.suspend()
     scrollWheelFlipper?.suspend()
+    finderEnhancementCoordinator?.suspend()
     missionControlDetector?.stopDetection()
     windowHoverTracker?.stopTracking()
     highlightManager?.endSession()   // BUG-2i：睡眠前收口 MC 会话（隐藏红点 + 注销会话期 tap），与正常失活路径对称
@@ -206,6 +211,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // 开盖时：恢复所有组件
     edgeDockCoordinator?.resume()
     scrollWheelFlipper?.resume()
+    finderEnhancementCoordinator?.resume()
     missionControlDetector?.startDetection()  // 重启MC检测（含Dock observer注册 + 状态重置）
     eventTapManager?.install()
     Logger.info("System woke up — all components resumed", module: "AppDelegate")
@@ -236,6 +242,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
   private func suspendEngineForPermissionLoss() {
     edgeDockCoordinator?.suspend()
     scrollWheelFlipper?.suspend()
+    finderEnhancementCoordinator?.suspend()
     missionControlDetector?.stopDetection()
     windowHoverTracker?.stopTracking()
     highlightManager?.endSession()   // BUG-2i：挂起即收口 MC 会话（隐藏红点 + 注销会话期 tap），与正常失活路径对称
@@ -249,6 +256,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     guard coreEngineInitialized else { return }
     edgeDockCoordinator?.resume()
     scrollWheelFlipper?.resume()
+    finderEnhancementCoordinator?.resume()
     missionControlDetector?.startDetection()
     eventTapManager?.install()
     Logger.info("Core engine resumed after permission restore", module: "AppDelegate")
@@ -287,6 +295,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       accessibility.setPollingDemand(owner: "screenshot", required: !paused && settings.enableScreenshot)
       accessibility.setPollingDemand(owner: "edgeDock", required: !paused && settings.enableEdgeDock)
       accessibility.setPollingDemand(owner: "missionControl", required: !paused && (settings.enableCmdQ || settings.enableCmdW || settings.enableMCCloseEffect))
+      accessibility.setPollingDemand(owner: "finderEnhancement", required: !paused && settings.enableFinderEnhancement)
     }
     sync()
     Publishers.CombineLatest4(
@@ -299,7 +308,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     .receive(on: DispatchQueue.main)
     .sink { _ in sync() }
     .store(in: &cancellables)
-    Publishers.CombineLatest(settings.$enableCmdW, settings.$enableMCCloseEffect)
+    Publishers.CombineLatest3(settings.$enableCmdW, settings.$enableMCCloseEffect, settings.$enableFinderEnhancement)
       .dropFirst()
       .receive(on: DispatchQueue.main)
       .sink { _ in sync() }
@@ -355,6 +364,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     let scrollFlipper = ScrollWheelFlipper(settingsService: settings)
     scrollFlipper.install()
     self.scrollWheelFlipper = scrollFlipper
+
+    // --- 访达增强（FINDER-ENHANCE-1：仅 Finder 前台挂载 ⌘X/⌘V，搭配原生 FinderSync 右键扩展）---
+    let finderEnhancement = FinderEnhancementCoordinator(settingsService: settings)
+    finderEnhancement.install(with: tapManager)
+    self.finderEnhancementCoordinator = finderEnhancement
 
     // --- MC 会话期 Esc/左键探测（空闲不挂；F3/⌃↑ 走 Carbon 门铃）---
     let mcSessionWatcher = MCOpenKeyWatcher()
@@ -486,6 +500,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     cleaningModeController = nil
     scrollWheelFlipper?.uninstall()
     scrollWheelFlipper = nil
+    finderEnhancementCoordinator?.uninstall()
+    finderEnhancementCoordinator = nil
     keyboardInterceptor?.uninstall()
     edgeDockCoordinator?.uninstall()
     highlightManager?.endSession()   // P-7：会话期 tap 一并注销（eventTapManager.uninstall 也会整体拆，双保险）

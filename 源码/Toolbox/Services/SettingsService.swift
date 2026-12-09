@@ -79,6 +79,13 @@ class SettingsService: ObservableObject {
     }
   }
 
+  /// 是否启用访达增强（右键新建文件 / 右键及 ⌘X 剪切 / ⌘V 移动，默认 true）
+  @Published var enableFinderEnhancement: Bool {
+    didSet {
+      UserDefaults.standard.set(enableFinderEnhancement, forKey: AppSettings.enableFinderEnhancement)
+    }
+  }
+
   // MARK: - 清理模式（F2）
 
   /// 清理模式：键盘锁定运行时状态。
@@ -197,6 +204,10 @@ class SettingsService: ObservableObject {
     let savedDockMode = UserDefaults.standard.string(forKey: AppSettings.edgeDockDisplayMode)
     self.edgeDockDisplayMode = EdgeDockDisplayMode.from(savedDockMode).rawValue
     self.enableScrollWheelFlip = UserDefaults.standard.object(forKey: AppSettings.enableScrollWheelFlip) as? Bool ?? true
+    self.enableFinderEnhancement = UserDefaults.standard.object(forKey: AppSettings.enableFinderEnhancement) as? Bool ?? true
+    if UserDefaults.standard.object(forKey: AppSettings.enableFinderEnhancement) == nil {
+      UserDefaults.standard.set(true, forKey: AppSettings.enableFinderEnhancement)
+    }
     self.toolboxStorageRoot = UserDefaults.standard.string(forKey: AppSettings.toolboxStorageRoot) ?? ""
     self.enableScreenshot = UserDefaults.standard.object(forKey: AppSettings.enableScreenshot) as? Bool ?? true
     let savedShotRetention = UserDefaults.standard.object(forKey: AppSettings.screenshotRetentionDays) as? Int
