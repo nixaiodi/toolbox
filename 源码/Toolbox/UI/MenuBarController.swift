@@ -388,7 +388,12 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     Logger.info("Popover shown", module: "MenuBar")
   }
 
+  func popoverWillClose(_ notification: Notification) {
+    HelpTooltipPanel.shared.hideAll()
+  }
+
   func popoverDidClose(_ notification: Notification) {
+    HelpTooltipPanel.shared.hideAll()
     Logger.info("Popover closed", module: "MenuBar")
   }
 }

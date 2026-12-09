@@ -47,7 +47,7 @@ struct HelpTooltipButton: View {
             tips: tips,
             warning: warning,
             anchorScreenRect: screenRect,
-            hostWindowFrame: win.frame
+            hostWindow: win
           )
         } else {
           HelpTooltipPanel.shared.hide(owner: id)
@@ -56,6 +56,9 @@ struct HelpTooltipButton: View {
       .onDisappear {
         hovering = false
         HelpTooltipPanel.shared.hide(owner: id)
+      }
+      .onReceive(NotificationCenter.default.publisher(for: HelpTooltipPanel.didHideAllNotification)) { _ in
+        hovering = false
       }
   }
 }
@@ -83,11 +86,13 @@ private struct HelpAnchorProbe: NSViewRepresentable {
 // MARK: - 独立悬停浮层
 
 @MainActor
-private final class HelpTooltipPanel {
+final class HelpTooltipPanel {
   static let shared = HelpTooltipPanel()
+  static let didHideAllNotification = Notification.Name("com.toolbox.helpTooltip.didHideAll")
 
   private var panel: NSPanel?
   private var currentOwner: UUID?
+  private var windowObservers: [NSObjectProtocol] = []
 
   private init() {}
 
@@ -97,9 +102,10 @@ private final class HelpTooltipPanel {
     tips: [String],
     warning: String?,
     anchorScreenRect: NSRect,
-    hostWindowFrame: NSRect?
+    hostWindow: NSWindow?
   ) {
     currentOwner = owner
+    installDismissObservers(for: hostWindow)
 
     let content = HelpTooltipContentView(title: title, tips: tips, warning: warning)
     let hosting = NSHostingView(rootView: content)
@@ -115,7 +121,7 @@ private final class HelpTooltipPanel {
     let (frame, screen) = placedFrame(
       size: NSSize(width: width, height: height),
       anchor: anchorScreenRect,
-      hostWindowFrame: hostWindowFrame
+      hostWindowFrame: hostWindow?.frame
     )
     p.setFrame(frame, display: false)
     if let screen {
@@ -127,9 +133,56 @@ private final class HelpTooltipPanel {
 
   func hide(owner: UUID) {
     guard currentOwner == owner else { return }
+    hideAll()
+  }
+
+  func hideAll() {
+    let hadOwner = currentOwner != nil || panel?.isVisible == true
     currentOwner = nil
+    removeDismissObservers()
     panel?.orderOut(nil)
     panel?.contentView = nil
+    if hadOwner {
+      NotificationCenter.default.post(name: Self.didHideAllNotification, object: nil)
+    }
+  }
+
+  private func installDismissObservers(for hostWindow: NSWindow?) {
+    removeDismissObservers()
+    let nc = NotificationCenter.default
+    if let hostWindow {
+      let closeObs = nc.addObserver(
+        forName: NSWindow.willCloseNotification,
+        object: hostWindow,
+        queue: .main
+      ) { [weak self] _ in
+        Task { @MainActor in self?.hideAll() }
+      }
+      let resignKeyObs = nc.addObserver(
+        forName: NSWindow.didResignKeyNotification,
+        object: hostWindow,
+        queue: .main
+      ) { [weak self] _ in
+        Task { @MainActor in self?.hideAll() }
+      }
+      windowObservers.append(contentsOf: [closeObs, resignKeyObs])
+    }
+    let appResignObs = nc.addObserver(
+      forName: NSApplication.didResignActiveNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor in self?.hideAll() }
+    }
+    windowObservers.append(appResignObs)
+  }
+
+  private func removeDismissObservers() {
+    let nc = NotificationCenter.default
+    for obs in windowObservers {
+      nc.removeObserver(obs)
+    }
+    windowObservers.removeAll()
   }
 
   private func ensurePanel() -> NSPanel {
