@@ -75,6 +75,11 @@ extension SelectionView {
 
   @discardableResult
   func enterOCRLoading() -> UInt64 {
+    if translate.isActiveOrLoading {
+      translate.reset()
+    } else {
+      translate.clearToastOnly(on: self)
+    }
     // 若正在编辑文字/注释，先落库提交并清除历史标注选中态
     finishTextEditor(committing: true, announceSelection: false)
     finishCalloutEditor(committing: true, announceSelection: false)

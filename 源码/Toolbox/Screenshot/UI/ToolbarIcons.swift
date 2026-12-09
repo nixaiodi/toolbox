@@ -268,6 +268,47 @@ enum ToolbarIcons {
 
     /// 方框形态图标（面板形状段复用主图标）
     static func rectIcon() -> NSImage { icon(for: .rectangle) }
+
+    /// 翻译图标（文 / A + 对角拐角）：作为 SF Symbol "translate" 缺失时的矢量模板兜底
+    static func translateIcon() -> NSImage {
+        let img = draw { r in
+            // 左上「文」字（点、横、撇、捺）
+            let wen = NSBezierPath()
+            wen.move(to: pt(5.9, 3.2, r))
+            wen.line(to: pt(6.1, 4.1, r))
+            wen.move(to: pt(3.2, 4.7, r))
+            wen.line(to: pt(8.8, 4.7, r))
+            wen.move(to: pt(7.6, 4.8, r))
+            wen.curve(to: pt(3.6, 8.9, r), controlPoint1: pt(6.9, 6.7, r), controlPoint2: pt(5.3, 8.1, r))
+            wen.move(to: pt(4.6, 5.6, r))
+            wen.curve(to: pt(8.5, 8.8, r), controlPoint1: pt(5.5, 6.9, r), controlPoint2: pt(6.8, 8.1, r))
+            stroke(wen, width: 1.15)
+
+            // 右下「A」字
+            let letterA = NSBezierPath()
+            letterA.move(to: pt(9.5, 14.3, r))
+            letterA.line(to: pt(11.8, 8.5, r))
+            letterA.line(to: pt(14.1, 14.3, r))
+            letterA.move(to: pt(10.2, 12.6, r))
+            letterA.line(to: pt(13.4, 12.6, r))
+            stroke(letterA, width: 1.2)
+
+            // 右上折角 ┐ 与 左下折角 └
+            let corners = NSBezierPath()
+            corners.move(to: pt(10.6, 3.6, r))
+            corners.line(to: pt(13.2, 3.6, r))
+            corners.curve(to: pt(14.2, 4.6, r), controlPoint1: pt(13.8, 3.6, r), controlPoint2: pt(14.2, 4.0, r))
+            corners.line(to: pt(14.2, 6.4, r))
+
+            corners.move(to: pt(3.8, 10.8, r))
+            corners.line(to: pt(3.8, 13.0, r))
+            corners.curve(to: pt(4.8, 14.0, r), controlPoint1: pt(3.8, 13.6, r), controlPoint2: pt(4.2, 14.0, r))
+            corners.line(to: pt(7.2, 14.0, r))
+            stroke(corners, width: 1.2)
+        }
+        img.isTemplate = true
+        return img
+    }
 }
 
 /// 四态图标（工具激活时的子模式态）：统一自绘面性语言（2026-09-02 重构，弃 SF Symbols 混搭）
