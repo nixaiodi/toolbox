@@ -21,6 +21,8 @@ enum AppSettings {
   static let edgeDockDisplayMode = "edgeDockDisplayMode"
   /// 悬浮球位置持久化键
   static let edgeDockOrbPosition = "edgeDockOrbPosition"
+  /// 访达增强开关（右键新建文件 / 右键及 ⌘X 剪切 / ⌘V 移动）
+  static let enableFinderEnhancement = "enableFinderEnhancement"
   /// 鼠标滚轮方向反转与两段惯性平滑开关（SCROLL-PURE-1）
   static let enableScrollWheelFlip = "enableScrollWheelFlip"
   /// 滚轮平滑与惯性补帧诊断逃生门（默认 true，可通过 defaults write 关闭对比纯离散反转）

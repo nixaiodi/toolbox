@@ -16,6 +16,7 @@ APP_NAME="工具箱"
 BUNDLE_ID="com.toolbox.app"
 BUILD_DIR="$(dirname "$0")"
 SRC_DIR="$BUILD_DIR/源码/Toolbox"
+EXT_DIR="$BUILD_DIR/源码/FinderSyncExtension"
 TEST_DIR="$BUILD_DIR/源码/Tests"
 APP_BUNDLE="$BUILD_DIR/安装包/当前版本/$APP_NAME.app"
 BINARY="$APP_BUNDLE/Contents/MacOS/Toolbox"
@@ -308,6 +309,15 @@ swiftc \
 "$SCROLL_SMOOTH_TEST_BINARY"
 rm -f "$SCROLL_SMOOTH_TEST_BINARY"
 
+# Run the Finder enhancement policy gate（FINDER-ENHANCE-1：新建文件、重名防覆盖、剪切态、移动路径安全及 ⌘X/⌘V 保护）.
+FINDER_POLICY_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-finderpolicy-tests"
+swiftc \
+  "$SRC_DIR/FinderEnhancement/FinderEnhancementPolicy.swift" \
+  "$TEST_DIR/FinderEnhancementPolicyTests.swift" \
+  -o "$FINDER_POLICY_TEST_BINARY"
+"$FINDER_POLICY_TEST_BINARY"
+rm -f "$FINDER_POLICY_TEST_BINARY"
+
 # ============================================================
 # 截图模块回归门禁（F3，原轻截图 SelfTest 并入）：
 # 82 个像素级/坐标语义用例（外接屏基准、渲染方向、橡皮擦时序、序号回收等
@@ -369,6 +379,7 @@ rm -f "$SCREENSHOT_UI_PROBE_BIN"
 # Kill running app (match the executable path precisely, not any command line
 # that merely contains the app name — avoids killing unrelated processes).
 pkill -f "$APP_NAME.app/Contents/MacOS/Toolbox" 2>/dev/null || true
+pkill -f "ToolboxFinderSync.appex/Contents/MacOS/ToolboxFinderSync" 2>/dev/null || true
 sleep 0.5
 
 # Clean and create app bundle
@@ -426,6 +437,7 @@ swiftc \
   -target "$TARGET" \
   -sdk "$(xcrun --show-sdk-path)" \
   -framework Cocoa \
+  -framework FinderSync \
   -framework Metal \
   -framework MetalKit \
   "${SWIFT_OPTS[@]}" \
@@ -434,8 +446,37 @@ swiftc \
 
 echo "Build succeeded: $BINARY"
 
-# Code sign (fixed certificate; errors must be visible, never swallowed)
+# Build and sign embedded FinderSync extension (.appex) before signing outer app bundle
+APPEX_BUNDLE="$APP_BUNDLE/Contents/PlugIns/ToolboxFinderSync.appex"
+APPEX_BINARY="$APPEX_BUNDLE/Contents/MacOS/ToolboxFinderSync"
+mkdir -p "$APPEX_BUNDLE/Contents/MacOS"
+mkdir -p "$APPEX_BUNDLE/Contents/Resources/Templates"
+cp "$EXT_DIR/Info.plist" "$APPEX_BUNDLE/Contents/Info.plist"
+plutil -replace CFBundleVersion -string "$BUILD_STAMP" "$APPEX_BUNDLE/Contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string "$VERSION_LABEL" "$APPEX_BUNDLE/Contents/Info.plist"
+if [[ -d "$EXT_DIR/Resources/Templates" ]]; then
+  cp "$EXT_DIR/Resources/Templates"/* "$APPEX_BUNDLE/Contents/Resources/Templates/"
+fi
+
+swiftc \
+  -target "$TARGET" \
+  -sdk "$(xcrun --show-sdk-path)" \
+  -parse-as-library \
+  -Xlinker -e -Xlinker _NSExtensionMain \
+  -framework Cocoa \
+  -framework FinderSync \
+  -module-name ToolboxFinderSync \
+  "${SWIFT_OPTS[@]}" \
+  -o "$APPEX_BINARY" \
+  "$SRC_DIR/FinderEnhancement/FinderEnhancementPolicy.swift" \
+  "$SRC_DIR/FinderEnhancement/FinderCutStateStore.swift" \
+  "$EXT_DIR/ToolboxFinderSync.swift"
+
+echo "Extension build succeeded: $APPEX_BINARY"
+
+# Code sign (nested .appex first, then outer .app; errors must be visible, never swallowed)
 SIGNING_IDENTITY="${TOOLBOX_SIGNING_IDENTITY:-Toolbox Developer}"
+codesign --force --sign "$SIGNING_IDENTITY" "$APPEX_BUNDLE"
 codesign --force --sign "$SIGNING_IDENTITY" "$APP_BUNDLE"
 echo "Code signed ($SIGNING_IDENTITY)"
 

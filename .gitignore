@@ -28,6 +28,7 @@ temp/
 # Misc
 Applications/
 *.docx
+!源码/FinderSyncExtension/Resources/Templates/*.docx
 
 # 只保留在本地或网盘外、不入 Git 仓库的产物与过程文件
 # （2026-11-26 调整：项目迁至东京私有 Git 仓库并自动镜像到网盘，
