@@ -90,6 +90,7 @@ final class FinderEnhancementCoordinator: ObservableObject {
 
     cancelPendingCutProbes()
     unregisterKeyHandler()
+    FinderCutStateStore.publishEnhancementActive(false)
     WorkspaceLifecycleHub.shared.releaseAll(ownerPrefix: "finderEnhancement")
     removeDistributedObservers()
     cancellables.removeAll()
@@ -178,6 +179,7 @@ final class FinderEnhancementCoordinator: ObservableObject {
 
   private func syncLifecycleLease() {
     let active = settingsService.enableFinderEnhancement && !settingsService.isPaused
+    FinderCutStateStore.publishEnhancementActive(active)
     if active {
       WorkspaceLifecycleHub.shared.acquireAppActivation(owner: Self.lifecycleOwner) { [weak self] app in
         self?.handleFrontmostAppChanged(app)

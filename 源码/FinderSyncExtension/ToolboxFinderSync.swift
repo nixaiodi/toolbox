@@ -190,10 +190,16 @@ final class ToolboxFinderSync: FIFinderSync {
 
   @objc private func handleCreateFile(_ sender: NSMenuItem) {
     guard let payload = sender.representedObject as? CreateFilePayload else { return }
-    let fm = FileManager.default
     let targetDir = payload.targetDirectory
     let template = payload.template
 
+    // 主应用运行中时优先交由非沙盒主应用执行（免受 TCC/Sandbox 目录写限制且自带重名顺延）
+    if isHostAppRunning() {
+      requestHostCreateFile(template: template, targetDirectory: targetDir)
+      return
+    }
+
+    let fm = FileManager.default
     let existingNames = Set((try? fm.contentsOfDirectory(atPath: targetDir.path)) ?? [])
     let filename = FinderEnhancementPolicy.uniqueFilename(
       baseName: template.defaultBaseName,
@@ -216,7 +222,6 @@ final class ToolboxFinderSync: FIFinderSync {
 
       NSWorkspace.shared.activateFileViewerSelecting([destURL])
     } catch {
-      // 若扩展目录写受限，转发给非沙盒主应用代为创建
       requestHostCreateFile(template: template, targetDirectory: targetDir)
     }
   }
@@ -233,7 +238,18 @@ final class ToolboxFinderSync: FIFinderSync {
     }
     guard let cutState = FinderCutStateStore.loadValidState() else { return }
 
-    let (movedURLs, failedCount) = FinderCutStateStore.moveItems(
+    // 主应用运行中时交由非沙盒主应用执行移动（支持跨目录与受保护目录）
+    if isHostAppRunning() {
+      DistributedNotificationCenter.default().postNotificationName(
+        Notification.Name(FinderEnhancementPolicy.requestExecuteCutMoveNotification),
+        object: targetDir.path,
+        userInfo: nil,
+        deliverImmediately: true
+      )
+      return
+    }
+
+    let (movedURLs, _) = FinderCutStateStore.moveItems(
       cutState.filePaths,
       toDirectory: targetDir
     )
@@ -241,15 +257,11 @@ final class ToolboxFinderSync: FIFinderSync {
       FinderCutStateStore.clear()
       NSPasteboard.general.clearContents()
       NSWorkspace.shared.activateFileViewerSelecting(movedURLs)
-    } else if failedCount > 0 {
-      // 本地移动若因权限失败，交由非沙盒主应用执行
-      DistributedNotificationCenter.default().postNotificationName(
-        Notification.Name(FinderEnhancementPolicy.requestExecuteCutMoveNotification),
-        object: targetDir.path,
-        userInfo: nil,
-        deliverImmediately: true
-      )
     }
+  }
+
+  private func isHostAppRunning() -> Bool {
+    !NSRunningApplication.runningApplications(withBundleIdentifier: FinderCutStateStore.sharedSuiteName).isEmpty
   }
 
   // MARK: - Helpers

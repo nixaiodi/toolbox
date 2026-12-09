@@ -1,73 +1,49 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
 // FinderCutStateStore.swift
-// 访达剪切状态持久化与跨进程同步桥（主应用 <-> ToolboxFinderSync 扩展共用）
+// 访达剪切状态与配置跨进程协同桥（主应用 <-> 沙盒化 ToolboxFinderSync 扩展共用）
 //
-// 职责：
-// 1. 读写共享剪切状态文件（~/Library/Application Support/Toolbox/finder_cut_state.json）
-// 2. 与 NSPasteboard.general.changeCount 校验一致性，剪贴板被覆写时自动失效
-// 3. 安全执行文件/文件夹移动（重名自动递增防覆盖、跳过自身子目录）
+// 采用 WindowServer 托管的命名剪贴板（NSPasteboard(name:)）作为主通道：
+// - 无需 App Group entitlement，完全穿透 App Sandbox 与非沙盒主应用边界
+// - 同步 O(1) 读取，扩展被 Finder 唤醒时也能立即读到最新状态与开关
+// - 同时与 NSPasteboard.general.changeCount 校验一致性，外部复制自动失效
 
 import AppKit
 import Foundation
 
 enum FinderCutStateStore {
 
-  /// 工具箱主应用 UserDefaults suite（扩展与主应用共用总开关与暂停状态）
   static let sharedSuiteName = "com.toolbox.app"
+  private static let cutStatePasteboardName = NSPasteboard.Name("com.toolbox.finder.cut-state")
+  private static let prefsPasteboardName = NSPasteboard.Name("com.toolbox.finder.prefs")
+  private static let jsonPasteboardType = NSPasteboard.PasteboardType("com.toolbox.finder.json")
+  private static let prefsPasteboardType = NSPasteboard.PasteboardType("com.toolbox.finder.active")
 
-  /// 获取当前真实用户主目录（兼容普通进程与本地签名扩展）
-  static var realHomeDirectoryURL: URL {
-    if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir {
-      return URL(fileURLWithPath: String(cString: dir), isDirectory: true)
-    }
-    return FileManager.default.homeDirectoryForCurrentUser
+  /// 主应用同步更新「访达增强是否活跃」到命名剪贴板（供沙盒扩展瞬时读取）
+  static func publishEnhancementActive(_ active: Bool) {
+    let pb = NSPasteboard(name: prefsPasteboardName)
+    pb.clearContents()
+    pb.setString(active ? "1" : "0", forType: prefsPasteboardType)
   }
 
-  /// 状态文件路径（固定在 ~/Library/Application Support/Toolbox/finder_cut_state.json）
-  static var stateFileURL: URL {
-    realHomeDirectoryURL
-      .appendingPathComponent("Library", isDirectory: true)
-      .appendingPathComponent("Application Support", isDirectory: true)
-      .appendingPathComponent("Toolbox", isDirectory: true)
-      .appendingPathComponent(FinderEnhancementPolicy.cutStateFileName)
-  }
-
-  /// 判断访达增强是否处于活跃状态（总开关开启且未暂停）
+  /// 判断访达增强是否处于活跃状态（优先读命名剪贴板，回退 UserDefaults）
   static func isEnhancementActiveInSharedDefaults() -> Bool {
+    let pb = NSPasteboard(name: prefsPasteboardName)
+    if let flag = pb.string(forType: prefsPasteboardType) {
+      return flag == "1"
+    }
     guard let defaults = UserDefaults(suiteName: sharedSuiteName) else { return true }
     let enabled = defaults.object(forKey: "enableFinderEnhancement") as? Bool ?? true
     let paused = defaults.object(forKey: "isPaused") as? Bool ?? false
     return enabled && !paused
   }
 
-  /// 保存当前剪切状态并广播分布式通知
+  /// 保存当前剪切状态到命名剪贴板，并广播分布式通知
   static func save(_ state: FinderCutState) {
-    let url = stateFileURL
-    do {
-      try FileManager.default.createDirectory(
-        at: url.deletingLastPathComponent(),
-        withIntermediateDirectories: true
-      )
-      let data = try JSONEncoder().encode(state)
-      try data.write(to: url, options: .atomic)
-      DistributedNotificationCenter.default().postNotificationName(
-        Notification.Name(FinderEnhancementPolicy.cutStateDidChangeNotification),
-        object: nil,
-        userInfo: nil,
-        deliverImmediately: true
-      )
-    } catch {
-      NSLog("FinderCutStateStore save failed: \(error.localizedDescription)")
-    }
-  }
-
-  /// 清空剪切状态（移动完成或失效时调用）
-  static func clear() {
-    let url = stateFileURL
-    if FileManager.default.fileExists(atPath: url.path) {
-      try? FileManager.default.removeItem(at: url)
-    }
+    guard let data = try? JSONEncoder().encode(state) else { return }
+    let pb = NSPasteboard(name: cutStatePasteboardName)
+    pb.clearContents()
+    pb.setData(data, forType: jsonPasteboardType)
     DistributedNotificationCenter.default().postNotificationName(
       Notification.Name(FinderEnhancementPolicy.cutStateDidChangeNotification),
       object: nil,
@@ -76,31 +52,29 @@ enum FinderCutStateStore {
     )
   }
 
-  /// 读取当前有效的剪切状态；若剪贴板已变更、文件全部不存在或已超时，返回 nil 并自动清理
+  /// 清空剪切状态（移动完成或失效时调用）
+  static func clear() {
+    let pb = NSPasteboard(name: cutStatePasteboardName)
+    pb.clearContents()
+    DistributedNotificationCenter.default().postNotificationName(
+      Notification.Name(FinderEnhancementPolicy.cutStateDidChangeNotification),
+      object: nil,
+      userInfo: nil,
+      deliverImmediately: true
+    )
+  }
+
+  /// 读取当前有效的剪切状态；若剪贴板已变更、或已超时，返回 nil 并自动清理
   static func loadValidState(currentChangeCount: Int = NSPasteboard.general.changeCount) -> FinderCutState? {
-    let url = stateFileURL
-    guard let data = try? Data(contentsOf: url),
+    let pb = NSPasteboard(name: cutStatePasteboardName)
+    guard let data = pb.data(forType: jsonPasteboardType),
           let state = try? JSONDecoder().decode(FinderCutState.self, from: data) else {
       return nil
     }
     let now = Date().timeIntervalSince1970
     guard state.isValid(currentChangeCount: currentChangeCount, now: now) else {
-      try? FileManager.default.removeItem(at: url)
+      pb.clearContents()
       return nil
-    }
-    let fm = FileManager.default
-    let existing = state.filePaths.filter { fm.fileExists(atPath: $0) }
-    guard !existing.isEmpty else {
-      try? fm.removeItem(at: url)
-      return nil
-    }
-    if existing.count != state.filePaths.count {
-      return FinderCutState(
-        changeCount: state.changeCount,
-        filePaths: existing,
-        createdAt: state.createdAt,
-        sourceKind: state.sourceKind
-      )
     }
     return state
   }

@@ -474,9 +474,9 @@ swiftc \
 
 echo "Extension build succeeded: $APPEX_BINARY"
 
-# Code sign (nested .appex first, then outer .app; errors must be visible, never swallowed)
+# Code sign (nested .appex first with Sandbox entitlements, then outer .app; errors must be visible, never swallowed)
 SIGNING_IDENTITY="${TOOLBOX_SIGNING_IDENTITY:-Toolbox Developer}"
-codesign --force --sign "$SIGNING_IDENTITY" "$APPEX_BUNDLE"
+codesign --force --entitlements "$EXT_DIR/Entitlements.plist" --sign "$SIGNING_IDENTITY" "$APPEX_BUNDLE"
 codesign --force --sign "$SIGNING_IDENTITY" "$APP_BUNDLE"
 echo "Code signed ($SIGNING_IDENTITY)"
 
