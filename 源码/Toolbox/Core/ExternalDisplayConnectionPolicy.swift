@@ -57,8 +57,60 @@ struct ExternalDisplayReconcileOutcome: Equatable {
   let physicallyUnplugged: [ExternalDisplayIdentity]
 }
 
+/// 主显示器分辨率模式快照（用于断开外接屏后保持内建屏原分辨率不变）
+struct ExternalDisplayModeSnapshot: Equatable {
+  let ioDisplayModeID: Int32
+  let width: Int
+  let height: Int
+  let pixelWidth: Int
+  let pixelHeight: Int
+  let refreshRate: Double
+
+  var hasSameResolution: Bool { width > 0 && height > 0 && pixelWidth > 0 && pixelHeight > 0 }
+}
+
 /// 外接屏软件断开纯逻辑策略（无 I/O、无 AppKit 依赖）
 enum ExternalDisplayConnectionPolicy {
+
+  static func needsModeRestore(
+    current: ExternalDisplayModeSnapshot?,
+    target: ExternalDisplayModeSnapshot
+  ) -> Bool {
+    guard target.hasSameResolution, let current else { return false }
+    return current.width != target.width
+      || current.height != target.height
+      || current.pixelWidth != target.pixelWidth
+      || current.pixelHeight != target.pixelHeight
+  }
+
+  static func bestMatchingModeIndex(
+    for target: ExternalDisplayModeSnapshot,
+    in candidates: [ExternalDisplayModeSnapshot]
+  ) -> Int? {
+    if let exact = candidates.firstIndex(where: {
+      $0.ioDisplayModeID == target.ioDisplayModeID
+        && $0.width == target.width
+        && $0.height == target.height
+        && $0.pixelWidth == target.pixelWidth
+        && $0.pixelHeight == target.pixelHeight
+    }) {
+      return exact
+    }
+
+    let sameResIndices = candidates.indices.filter {
+      let c = candidates[$0]
+      return c.width == target.width
+        && c.height == target.height
+        && c.pixelWidth == target.pixelWidth
+        && c.pixelHeight == target.pixelHeight
+    }
+    guard !sameResIndices.isEmpty else { return nil }
+
+    return sameResIndices.min { lhs, rhs in
+      abs(candidates[lhs].refreshRate - target.refreshRate)
+        < abs(candidates[rhs].refreshRate - target.refreshRate)
+    }
+  }
 
   static func preferredAction(
     softwareOnly: Bool,

@@ -17,6 +17,7 @@ struct ExternalDisplayConnectionPolicyTests {
     testReconcileTracksShiftedDisplayIDByHardwareFingerprint()
     testStartupRecoveryIgnoresEmptyOrAlreadyOnline()
     testIdentityPersistenceRoundTrip()
+    testModeRestoreDetectionAndMatching()
     print("ExternalDisplayConnectionPolicyTests: 全部通过")
   }
 
@@ -167,5 +168,43 @@ struct ExternalDisplayConnectionPolicyTests {
     } catch {
       preconditionFailure("序列化往返不得失败: \(error)")
     }
+  }
+
+  private static func testModeRestoreDetectionAndMatching() {
+    let target1710 = ExternalDisplayModeSnapshot(
+      ioDisplayModeID: 8, width: 1710, height: 1112, pixelWidth: 3420, pixelHeight: 2224, refreshRate: 60.0
+    )
+    let fallback1470 = ExternalDisplayModeSnapshot(
+      ioDisplayModeID: 6, width: 1470, height: 956, pixelWidth: 2940, pixelHeight: 1912, refreshRate: 60.0
+    )
+    let loDPI1710 = ExternalDisplayModeSnapshot(
+      ioDisplayModeID: 12, width: 1710, height: 1112, pixelWidth: 1710, pixelHeight: 1112, refreshRate: 60.0
+    )
+    let shiftedID1710 = ExternalDisplayModeSnapshot(
+      ioDisplayModeID: 99, width: 1710, height: 1112, pixelWidth: 3420, pixelHeight: 2224, refreshRate: 60.0
+    )
+
+    precondition(
+      ExternalDisplayConnectionPolicy.needsModeRestore(current: fallback1470, target: target1710),
+      "系统跳回 1470×956 时必须判定需要还原到 1710×1112"
+    )
+    precondition(
+      !ExternalDisplayConnectionPolicy.needsModeRestore(current: target1710, target: target1710),
+      "分辨率未变化时不得多余重设"
+    )
+    precondition(
+      ExternalDisplayConnectionPolicy.needsModeRestore(current: loDPI1710, target: target1710),
+      "像素倍率变化（HiDPI→LoDPI）也必须识别并还原"
+    )
+
+    let candidates = [fallback1470, loDPI1710, shiftedID1710, target1710]
+    precondition(
+      ExternalDisplayConnectionPolicy.bestMatchingModeIndex(for: target1710, in: candidates) == 3,
+      "优先精确匹配 ioDisplayModeID + 分辨率"
+    )
+    precondition(
+      ExternalDisplayConnectionPolicy.bestMatchingModeIndex(for: target1710, in: [fallback1470, loDPI1710, shiftedID1710]) == 2,
+      "ioID 变化时应回退到同逻辑+物理像素分辨率的 HiDPI 模式，不能误选 LoDPI"
+    )
   }
 }

@@ -71,6 +71,8 @@ final class ExternalDisplaySleepController: ObservableObject {
 
   private var overlays: [CGDirectDisplayID: ExternalDisplayBlackoutWindow] = [:]
   private var disconnectedRecords: [ExternalDisplayIdentity] = []
+  private var preservedBuiltInDisplayID: CGDirectDisplayID?
+  private var preservedBuiltInMode: ExternalDisplayModeSnapshot?
   private var builtInDisplayIsMain = false
   private var hardwareCommandSent = false
   private var started = false
@@ -249,6 +251,7 @@ final class ExternalDisplaySleepController: ObservableObject {
   // MARK: - 软断开 / 重连 / 遮黑实现
 
   private func performSoftwareDisconnect(generation: Int) {
+    let connector = ExternalDisplayConnector.shared
     let targets = collectCurrentExternalIdentities()
     let targetIDs = targets.map { CGDirectDisplayID($0.displayID) }
     guard !targets.isEmpty else {
@@ -257,14 +260,20 @@ final class ExternalDisplaySleepController: ObservableObject {
       return
     }
 
+    // 断开前锁存当前内建主屏的分辨率模式，防止拓扑切回单屏后被 macOS 改回默认缩放
+    let builtInID = connector.activeBuiltInMainDisplayID()
+    let savedBuiltInMode = builtInID.flatMap { connector.captureDisplayMode(for: $0) }
+    preservedBuiltInDisplayID = builtInID
+    preservedBuiltInMode = savedBuiltInMode
+
     // 先写入断开台账与持久化标记，避免同步触发 didChangeScreenParametersNotification 时状态未就位
     disconnectedRecords = targets
     saveDisconnectedRecords(targets)
     sleepingMode = .disconnected
     refreshDisplays()
 
-    let committed = ExternalDisplayConnector.shared.setDisplays(targetIDs, enabled: false)
-    let onlineAfter = ExternalDisplayConnector.shared.onlineDisplayIDs()
+    let committed = connector.setDisplays(targetIDs, enabled: false)
+    let onlineAfter = connector.onlineDisplayIDs()
     let anyStillOnline = targetIDs.contains { onlineAfter.contains($0) }
 
     guard committed, !anyStillOnline else {
@@ -273,6 +282,8 @@ final class ExternalDisplaySleepController: ObservableObject {
         module: "ExternalDisplay"
       )
       disconnectedRecords = []
+      preservedBuiltInDisplayID = nil
+      preservedBuiltInMode = nil
       clearDisconnectedRecords()
       sleepingMode = nil
       refreshDisplays()
@@ -280,12 +291,28 @@ final class ExternalDisplaySleepController: ObservableObject {
       return
     }
 
+    // 立即把被系统单屏预设改写的主屏分辨率拉回断开前模式
+    if let builtInID, let savedBuiltInMode {
+      _ = connector.restoreDisplayModeIfNeeded(savedBuiltInMode, on: builtInID)
+    }
+
     lastMessage = "已断开外接屏（窗口已回到内建屏）"
     Logger.info("ExternalDisplaySleepController: 已软件断开 \(targets.count) 块外接屏 ids=\(targetIDs)", module: "ExternalDisplay")
 
-    // 给 WindowServer 和前台应用短暂拓扑稳定缓冲，防止连击造成渲染失步
+    // 给 WindowServer 短暂拓扑稳定缓冲，同时复查一次主屏分辨率防止系统异步延迟覆盖
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+      guard let self, generation == self.operationGeneration, self.sleepingMode == .disconnected else { return }
+      if let builtInID = self.preservedBuiltInDisplayID, let saved = self.preservedBuiltInMode {
+        _ = ExternalDisplayConnector.shared.restoreDisplayModeIfNeeded(saved, on: builtInID)
+      }
+    }
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
       guard let self, generation == self.operationGeneration else { return }
+      if self.sleepingMode == .disconnected,
+         let builtInID = self.preservedBuiltInDisplayID,
+         let saved = self.preservedBuiltInMode {
+        _ = ExternalDisplayConnector.shared.restoreDisplayModeIfNeeded(saved, on: builtInID)
+      }
       self.isWorking = false
     }
   }
@@ -326,7 +353,12 @@ final class ExternalDisplaySleepController: ObservableObject {
       let anyRestored = targetIDs.contains { onlineNow.contains($0) }
       self.isWorking = false
       if anyRestored || !self.onlineExternalDisplayIDsFromNSScreen().isEmpty {
+        if let builtInID = self.preservedBuiltInDisplayID, let saved = self.preservedBuiltInMode {
+          _ = ExternalDisplayConnector.shared.restoreDisplayModeIfNeeded(saved, on: builtInID)
+        }
         self.disconnectedRecords = []
+        self.preservedBuiltInDisplayID = nil
+        self.preservedBuiltInMode = nil
         self.clearDisconnectedRecords()
         self.sleepingMode = nil
         self.lastMessage = nil
@@ -343,6 +375,8 @@ final class ExternalDisplaySleepController: ObservableObject {
           self.lastMessage = "显示器未响应唤醒，可再点一次「重连外接屏」或重插线材"
         } else {
           self.disconnectedRecords = []
+          self.preservedBuiltInDisplayID = nil
+          self.preservedBuiltInMode = nil
           self.clearDisconnectedRecords()
           self.sleepingMode = nil
           self.refreshDisplays()
@@ -410,6 +444,8 @@ final class ExternalDisplaySleepController: ObservableObject {
         _ = connector.setDisplays(targetIDs, enabled: true)
       }
       disconnectedRecords = []
+      preservedBuiltInDisplayID = nil
+      preservedBuiltInMode = nil
       clearDisconnectedRecords()
     }
 
@@ -462,6 +498,8 @@ final class ExternalDisplaySleepController: ObservableObject {
 
       disconnectedRecords = outcome.remainingDisconnected
       if disconnectedRecords.isEmpty {
+        preservedBuiltInDisplayID = nil
+        preservedBuiltInMode = nil
         clearDisconnectedRecords()
         sleepingMode = nil
         if !outcome.physicallyUnplugged.isEmpty && outcome.cameBackOnline.isEmpty {
