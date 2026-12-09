@@ -47,7 +47,7 @@ final class SessionCoordinator {
                 // 文字/注释编辑中不拦截：删除键归输入框删字符。
                 guard let view = self.resolveEventTargetView(), view.phase == .annotating,
                       !view.isTextEditing else { return event }
-                if view.ocr.isActiveOrLoading { return nil }
+                if view.ocr.isActiveOrLoading || view.translate.isActiveOrLoading { return nil }
                 view.deleteSelectedOrTop()
                 return nil                                  // 已消费
             case .keyDown where event.modifierFlags.contains(.command)
@@ -58,7 +58,7 @@ final class SessionCoordinator {
                 // 输入框自身的文本撤销；选区阶段无标注可撤，不拦截。
                 guard let view = self.resolveEventTargetView(), view.phase == .annotating,
                       !view.isTextEditing else { return event }
-                if view.ocr.isActiveOrLoading { return nil }
+                if view.ocr.isActiveOrLoading || view.translate.isActiveOrLoading { return nil }
                 if event.modifierFlags.contains(.shift) { view.redo() } else { view.undo() }
                 return nil                                   // 已消费
             case .keyDown where event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command
@@ -66,6 +66,10 @@ final class SessionCoordinator {
                     || event.charactersIgnoringModifiers == "C"):
                 if let view = self.resolveEventTargetView(), view.phase == .annotating, view.ocr.mode == .active {
                     _ = view.copyOCRText(allIfNoSelection: true)
+                    return nil
+                }
+                if let view = self.resolveEventTargetView(), view.phase == .annotating, view.translate.mode == .active {
+                    _ = view.copyAllTranslatedText()
                     return nil
                 }
                 return event
@@ -81,6 +85,17 @@ final class SessionCoordinator {
                 && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty:
                 if let view = self.resolveEventTargetView(), view.phase == .annotating, view.ocr.mode == .active {
                     _ = view.copyOCRText(allIfNoSelection: true)
+                    return nil
+                }
+                if let view = self.resolveEventTargetView(), view.phase == .annotating, view.translate.mode == .active {
+                    _ = view.copyAllTranslatedText()
+                    return nil
+                }
+                return event
+            case .keyDown where event.keyCode == 49
+                && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty:
+                if let view = self.resolveEventTargetView(), view.phase == .annotating, view.translate.mode == .active {
+                    _ = view.translateHandleKeyDown(with: event)
                     return nil
                 }
                 return event
@@ -272,6 +287,7 @@ final class SessionCoordinator {
             bar.snapTo(selectionGlobalRect: Self.globalRect(fromViewRect: rect, in: window),
                        screenFrame: screenFrame)
             view.ocr.avoidToolbarGlobalRect = bar.frame
+            view.translate.avoidToolbarGlobalRect = bar.frame
             (bar.contentView as? ToolbarView)?.repositionOptionsIfNeeded()
         }
         // 双击空白=复制到剪贴板（2026-08-24 用户裁定：高频去向是粘贴而非存档）
@@ -309,6 +325,7 @@ final class SessionCoordinator {
             undo: { [weak view] in view?.undo() },
             redo: { [weak view] in view?.redo() },
             ocr: { [weak self, weak view] in self?.ocrActive(from: view) },
+            translate: { [weak self, weak view] in self?.translateActive(from: view) },
             // F4-14：工具栏按钮绑定它自己那块屏的视图——此前走全局 activeView，
             // 跨屏框选后点「复制」会去读另一块屏的空选区 → 导出失败、粘贴仍是上一张。
             pin: { [weak self, weak view] in self?.exportActive(.pin, from: view) },
@@ -347,6 +364,7 @@ final class SessionCoordinator {
         panel.orderFrontRegardless()
         auxPanels.append(panel)
         view.ocr.avoidToolbarGlobalRect = panel.frame
+        view.translate.avoidToolbarGlobalRect = panel.frame
         refreshToolbarState()
     }
 
@@ -377,7 +395,8 @@ final class SessionCoordinator {
                         mosaicRect: view.mosaicMode == .rect,
                         mosaicStyle: view.mosaicStyle,
                         eraserRect: view.eraserMode == .rect,
-                        isOCRMode: view.ocr.isActiveOrLoading)
+                        isOCRMode: view.ocr.isActiveOrLoading,
+                        isTranslateMode: view.translate.isActiveOrLoading)
     }
 
     // MARK: - 导出（Enter=复制 · 💾=保存 · 📌=贴图）+ 历史入库
@@ -460,6 +479,58 @@ final class SessionCoordinator {
                       view.ocr.mode == .loading,
                       view.ocr.requestGeneration == gen else { return }
                 view.applyOCRLines(lines)
+            }
+        }
+    }
+
+    private func translateActive(from source: SelectionView? = nil) {
+        HUD.dismiss()
+        guard let view = resolveExportView(preferred: source) else { return }
+        if view.translate.isActiveOrLoading {
+            view.exitTranslateMode()
+            return
+        }
+        guard let snap = view.exportSnapshot() else {
+            view.translate.showToast("请先框选需要翻译的区域", on: view)
+            return
+        }
+        // 若当前已在 OCR 识别态，直接复用已识别行省去二次 OCR
+        let cachedOCRLines: [ScreenshotOCRLine]? = (view.ocr.mode == .active && !view.ocr.lines.isEmpty) ? view.ocr.lines : nil
+        let gen = view.enterTranslateLoading()
+
+        Task.detached(priority: .userInitiated) {
+            let result: ScreenshotTranslateResult
+            if let cachedOCRLines {
+                result = await ScreenshotTranslateService.translate(image: nil, existingOCRLines: cachedOCRLines)
+            } else if let targetImage = Self.compositeSelectionImage(from: snap) {
+                result = await ScreenshotTranslateService.translate(image: targetImage)
+            } else {
+                result = .empty
+            }
+
+            await MainActor.run { [weak self, weak view] in
+                guard let self, self.active, let view,
+                      view.translate.mode == .loading,
+                      view.translate.requestGeneration == gen else { return }
+                switch result {
+                case .success(let blocks):
+                    view.applyTranslatedBlocks(blocks)
+                case .empty:
+                    view.failTranslate(message: "未在选区中检测到英文内容")
+                case .unsupportedOS:
+                    view.failTranslate(message: "离线翻译需 macOS 15.0 及以上系统")
+                case .failed(let msg):
+                    view.failTranslate(message: msg)
+                case .needsLanguageDownload:
+                    // 先收起全屏遮罩，以免遮挡系统级离线语言包下载授权弹窗
+                    let feedback = self.onFeedback
+                    self.teardown()
+                    ScreenshotTranslateService.presentSystemLanguageDownload { ok in
+                        feedback?(ok
+                            ? "英译中语言包已就绪，请重新截图翻译"
+                            : "请在「系统设置 → 通用 → 语言与地区 → 翻译语言」下载英语与简体中文")
+                    }
+                }
             }
         }
     }
@@ -608,6 +679,7 @@ final class SessionCoordinator {
         auxPanels.removeAll()
         for panel in panels {
             (panel.contentView as? SelectionView)?.ocr.reset()
+            (panel.contentView as? SelectionView)?.translate.reset()
             panel.orderOut(nil)
             panel.close()
         }

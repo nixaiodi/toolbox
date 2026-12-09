@@ -28,6 +28,11 @@ extension SelectionView {
             } else {
                 ocr.clearToastOnly(on: self)
             }
+            if translate.isActiveOrLoading {
+                exitTranslateMode()
+            } else {
+                translate.clearToastOnly(on: self)
+            }
         }
         // 切工具前落库进行中的滚轮/滑条调整与打开中的行内编辑器
         commitWidthEdit()

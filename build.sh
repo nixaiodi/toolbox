@@ -96,6 +96,16 @@ swiftc \
 "$SCREENSHOT_OCR_TEST_BINARY"
 rm -f "$SCREENSHOT_OCR_TEST_BINARY"
 
+# Run the screenshot Translate policy gate（截图本地英译中英文过滤与段落聚合门禁）.
+SCREENSHOT_TRANSLATE_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-screenshot-translate-tests"
+swiftc \
+  "$SRC_DIR/Screenshot/CaptureKit/ScreenshotOCRPolicy.swift" \
+  "$SRC_DIR/Screenshot/CaptureKit/ScreenshotTranslatePolicy.swift" \
+  "$TEST_DIR/ScreenshotTranslatePolicyTests.swift" \
+  -o "$SCREENSHOT_TRANSLATE_TEST_BINARY"
+"$SCREENSHOT_TRANSLATE_TEST_BINARY"
+rm -f "$SCREENSHOT_TRANSLATE_TEST_BINARY"
+
 # Run the pure compatibility regression check before touching the running app.
 # This protects the Xiaomi jump-peek rule from being silently removed during
 # later EdgeDock refactors.

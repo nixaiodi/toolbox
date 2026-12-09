@@ -23,6 +23,7 @@ final class SelectionView: NSView {
     var confirmedRect: NSRect?                         // 视图坐标（y 向下）；几何扩展写入选区
     let engine = UndoEngine()
     let ocr = SelectionOCRController()
+    let translate = SelectionTranslateController()
 
     /// 当前激活的标注工具。nil = 无工具态（默认）：拖空白移动选区、点元素选中编辑。
     /// （2026-08-24 用户裁定：默认不选任何工具；再次点击同一工具即取消）
@@ -235,6 +236,7 @@ final class SelectionView: NSView {
             anchorPoint = p; dragPoint = p
         case .annotating:
             if ocrHandleMouseDown(with: event, at: p) { return }
+            if translateHandleMouseDown(with: event, at: p) { return }
             // F4-9 注释编辑期点击分流：框内点击由编辑器自身 mouseDown 处理（空文本=翻转），
             // 这里兜住锚点色点点击（空文本=翻转）与其余点击（先提交，与文字工具同语义）。
             // ⚠ 必须先于下方「焦点回收」执行：回收会把 firstResponder 从编辑器夺走，
@@ -319,6 +321,7 @@ final class SelectionView: NSView {
     override public func mouseMoved(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         if ocrHandleMouseMoved(at: p) { return }
+        if translateHandleMouseMoved(at: p) { return }
         guard phase == .selecting, !windows.isEmpty else { return }
         guard let winFrame = window?.frame else { return }
         let global = CGPoint(x: winFrame.origin.x + p.x, y: winFrame.origin.y + p.y)
@@ -337,6 +340,7 @@ final class SelectionView: NSView {
             dragPoint = p
         case .annotating:
             if ocrHandleMouseDragged(at: p) { return }
+            if translateHandleMouseDragged(at: p) { return }
             // 选区几何手势（调整大小 / 整体移动）：每帧绝对重映射，无累积漂移
             if selectionDragged(to: p) { needsDisplay = true; return }
             if activeTextEditor != nil { return }
@@ -401,6 +405,7 @@ final class SelectionView: NSView {
             needsDisplay = true
         case .annotating:
             if ocrHandleMouseUp() { return }
+            if translateHandleMouseUp() { return }
             let p = convert(event.locationInWindow, from: nil)
             // 选区几何手势收笔（无位移时静默清理，不污染撤销栈）
             if selectionMouseUp() { needsDisplay = true; return }
@@ -461,6 +466,7 @@ final class SelectionView: NSView {
 
         case .annotating:
             if ocrHandleKeyDown(with: event) { return }
+            if translateHandleKeyDown(with: event) { return }
             // ⌘Z/⇧⌘Z 必须抢先判定：Z 键 keyCode=6，若先进入下方备用位静默分支，
             // 撤销快捷键会被整体吞掉（2026-08-25 用户报告 ⌘Z 无法撤销的根因）。
             // ⚠ 按住 ⇧ 时 charactersIgnoringModifiers 为大写 "Z"，须同时接纳，
@@ -558,6 +564,7 @@ final class SelectionView: NSView {
                     exitOCRMode()
                 }
             }
+            else if translate.isActiveOrLoading { exitTranslateMode() }
             else if activeCalloutEditor != nil { finishCalloutEditor(committing: false) }
             else if activeTextEditor != nil { finishTextEditor(committing: false) }
             else { onCancel?() }
@@ -708,12 +715,16 @@ final class SelectionView: NSView {
             if let idx = selectedIndex { drawSelectionUI(forItemAt: idx) }
             if tool == .eraser { drawEraserFeedback() }
             drawOCROverlay(in: sel)
+            drawTranslateOverlay(in: sel)
         }
     }
 
     override public func menu(for event: NSEvent) -> NSMenu? {
         let p = convert(event.locationInWindow, from: nil)
         if let menu = ocrContextMenu(at: p) {
+            return menu
+        }
+        if let menu = translateContextMenu(at: p) {
             return menu
         }
         return super.menu(for: event)
@@ -991,7 +1002,7 @@ final class SelectionView: NSView {
 
     /// 按住绘制时滚动滚轮（触控板双指）实时调粗细/字号——事件驱动，无定时器
     override public func scrollWheel(with event: NSEvent) {
-        guard phase == .annotating, !ocr.isActiveOrLoading else { super.scrollWheel(with: event); return }
+        guard phase == .annotating, !ocr.isActiveOrLoading, !translate.isActiveOrLoading else { super.scrollWheel(with: event); return }
         // 选中已有标注 → 滚轮直接调整它（用户主路径）
         if let idx = selectedIndex, engine.items.indices.contains(idx) {
             // 框选马赛克的 width 无视觉意义：滚轮跳过（防无感改动全局粗细）
@@ -1126,6 +1137,7 @@ final class SelectionView: NSView {
     override public func cursorUpdate(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         if ocrHandleMouseMoved(at: p) { return }
+        if translateHandleMouseMoved(at: p) { return }
         if updateSelectionCursor(at: p) { return }
         super.cursorUpdate(with: event)
     }

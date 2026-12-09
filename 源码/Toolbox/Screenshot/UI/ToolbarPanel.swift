@@ -248,6 +248,7 @@ final class ToolbarView: NSView {
         var undo: () -> Void = {}
         var redo: () -> Void = {}
         var ocr: () -> Void = {}
+        var translate: () -> Void = {}
         var pin: () -> Void = {}
         var download: () -> Void = {}                      // F4-12：原「存固定目录」升级为 NSSavePanel 自选位置
         var copy: () -> Void = {}
@@ -276,6 +277,7 @@ final class ToolbarView: NSView {
     private var undoButton: NSButton!
     private var redoButton: NSButton!
     private var ocrButton: GradientPillButton!
+    private var translateButton: GradientPillButton!
 
     // —— 光谱主题资产 ——
     private enum HoverRole { case normal, cancel }
@@ -350,6 +352,15 @@ final class ToolbarView: NSView {
         ocrBtn.action = #selector(ocrTapped)
         ocrButton = ocrBtn
         mainStack.addArrangedSubview(ocrBtn)
+
+        let translateBtn = pillButton(symbol: "translate",
+                                      fallbackImage: ToolbarIcons.translateIcon(),
+                                      fallbackTitle: "译",
+                                      tip: "英译中翻译（离线原位中文覆盖）", size: 30)
+        translateBtn.action = #selector(translateTapped)
+        registerHover(translateBtn, role: .normal)
+        translateButton = translateBtn
+        mainStack.addArrangedSubview(translateBtn)
 
         let pinBtn = iconButton(symbol: "pin", fallbackTitle: "📌",
                                 tip: "贴图：钉在屏幕原位置（双击 / ⌘W 关闭）", size: 30)
@@ -452,9 +463,9 @@ final class ToolbarView: NSView {
         return b
     }
 
-    private func pillButton(symbol: String, fallbackTitle: String, tip: String, size: CGFloat) -> GradientPillButton {
+    private func pillButton(symbol: String, fallbackImage: NSImage? = nil, fallbackTitle: String, tip: String, size: CGFloat) -> GradientPillButton {
         let b = GradientPillButton(title: "", target: self, action: nil)
-        if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: tip) {
+        if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: tip) ?? fallbackImage {
             b.image = img
             b.contentTintColor = .white
         } else {
@@ -559,7 +570,8 @@ final class ToolbarView: NSView {
                  arrowLine: Bool = false, rectEllipse: Bool = false,
                  mosaicRect: Bool = false, mosaicStyle: MosaicStyle = .pixel,
                  eraserRect: Bool = false,
-                 isOCRMode: Bool = false) {
+                 isOCRMode: Bool = false,
+                 isTranslateMode: Bool = false) {
         // 无工具态（tool=nil）时所有药丸熄灭：拖动选区移动、点元素编辑
         let idx = tool.flatMap { ToolKind.allCases.firstIndex(of: $0) }
         let idxChanged = (idx != selectedToolIndex)
@@ -581,6 +593,8 @@ final class ToolbarView: NSView {
         if !canRedo { applyHover(false, button: redoButton) }
         ocrButton.alwaysPill = isOCRMode
         if isOCRMode { ocrButton.layer?.backgroundColor = nil }
+        translateButton.alwaysPill = isTranslateMode
+        if isTranslateMode { translateButton.layer?.backgroundColor = nil }
 
         // F4-12：二级选项面板开着 → 同步当前状态（滑条拖动中内部自行短路防打架）
         refreshState = ToolPanelState(colorIndex: colorIndex, width: strokeWidth,
@@ -788,6 +802,7 @@ final class ToolbarView: NSView {
     @objc private func undoTapped()      { handlers.undo() }
     @objc private func redoTapped()      { handlers.redo() }
     @objc private func ocrTapped()       { handlers.ocr() }
+    @objc private func translateTapped() { handlers.translate() }
     @objc private func pinTapped()       { handlers.pin() }
     @objc private func downloadTapped()  { handlers.download() }
     @objc private func copyTapped()      { handlers.copy() }

@@ -580,6 +580,49 @@ MainActor.assumeIsolated {
     check(view.activeCalloutEditor == nil && view.pendingCalloutAnchor == nil && view.needsDisplay,
           "未输入 Esc 退出时清除编辑器并触发重绘")
 
+    print("== 截图原位翻译（方案 A）交互探针 ==")
+    _ = view.applyToolSelection(.arrow)
+    _ = view.enterTranslateLoading()
+    check(view.translate.mode == .loading && view.tool == nil, "进入翻译加载态时自动释放当前标注工具")
+    view.applyTranslatedBlocks([
+        ScreenshotTranslatedBlock(
+            id: "tr-0",
+            sourceText: "Click translate to show Chinese overlay.",
+            translatedText: "点击翻译以显示原位中文覆盖。",
+            boundingBox: CGRect(x: 0.12, y: 0.55, width: 0.65, height: 0.14),
+            lineCount: 2,
+            lineHeight: 0.06
+        )
+    ])
+    check(view.translate.mode == .active && view.translate.blockRects.count == 1,
+          "应用译文块后进入激活态并计算原位覆盖矩形")
+    if let cr = view.confirmedRect, let blockRect = view.translate.blockRects.first {
+        check(cr.contains(blockRect), "译文覆盖矩形钳制在选区范围内不越界")
+    }
+    let spaceKey = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                    timestamp: 0, windowNumber: win.windowNumber, context: nil,
+                                    characters: " ", charactersIgnoringModifiers: " ",
+                                    isARepeat: false, keyCode: 49)!
+    _ = view.translateHandleKeyDown(with: spaceKey)
+    check(view.translate.showOriginal, "按 Space 可切换为显示英文原图对照")
+    _ = view.translateHandleKeyDown(with: spaceKey)
+    check(!view.translate.showOriginal, "再次按 Space 可切回中文覆盖")
+    _ = view.applyToolSelection(.rectangle)
+    check(!view.translate.isActiveOrLoading && view.tool == .rectangle, "切换标注工具自动退出翻译模式")
+    _ = view.enterTranslateLoading()
+    view.applyTranslatedBlocks([
+        ScreenshotTranslatedBlock(
+            id: "tr-0",
+            sourceText: "Exit check",
+            translatedText: "退出检查",
+            boundingBox: CGRect(x: 0.2, y: 0.4, width: 0.3, height: 0.1),
+            lineCount: 1,
+            lineHeight: 0.08
+        )
+    ])
+    view.escRequest()
+    check(!view.translate.isActiveOrLoading && view.phase == .annotating, "翻译态下按 Esc 退出翻译但保留截图会话")
+
     print(failures == 0 ? "\n✅ UIProbe 全部通过" : "\n❌ UIProbe 失败 \(failures) 项")
     exit(failures == 0 ? 0 : 1)
 }
