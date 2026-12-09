@@ -196,6 +196,15 @@ struct ClipboardSettingsView: View {
             }
           }
         }
+
+        Divider().background(Color.white.opacity(0.08))
+
+        RetentionPeriodPickerSection(
+          subtitle: settingsService.clipboardRetentionDays == .never
+            ? "默认不自动清理"
+            : "超过 \(settingsService.clipboardRetentionDays.displayName) 自动清理（含 Pin）",
+          selection: $settingsService.clipboardRetentionDays
+        )
       }
       .padding(.horizontal, 14)
       .padding(.vertical, 10)

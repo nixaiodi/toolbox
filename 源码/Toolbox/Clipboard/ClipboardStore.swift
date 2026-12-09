@@ -278,6 +278,18 @@ final class ClipboardStore: ObservableObject {
     remove(targets.map(\.id), recordUndo: keepPinned && targets.count <= 20)
   }
 
+  /// 按定时清理周期移除过期记录（按规则连同已 Pin 卡片一起清理）
+  @discardableResult
+  func pruneExpired(period: RetentionCleanupPeriod, now: Date = Date()) -> Int {
+    guard period != .never else { return 0 }
+    let entries = items.map { RetentionCleanupEntry(id: $0.id, timestamp: $0.createdAt) }
+    let expiredIDs = RetentionCleanupPolicy.expiredIDs(entries: entries, period: period, now: now)
+    guard !expiredIDs.isEmpty else { return 0 }
+    remove(expiredIDs, recordUndo: false)
+    Logger.info("剪贴板定时清理：已移除 \(expiredIDs.count) 条过期记录（策略：\(period.displayName)）", module: "Clipboard")
+    return expiredIDs.count
+  }
+
   // MARK: - 写回系统剪贴板
 
   func writeToPasteboard(_ itemIDs: [UUID], pasteboard: NSPasteboard = .general) -> Bool {

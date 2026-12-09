@@ -102,6 +102,13 @@ class SettingsService: ObservableObject {
     }
   }
 
+  /// 截图保存目录自动清理周期（默认不清理）
+  @Published var screenshotRetentionDays: RetentionCleanupPeriod {
+    didSet {
+      UserDefaults.standard.set(screenshotRetentionDays.rawValue, forKey: AppSettings.screenshotRetentionDays)
+    }
+  }
+
   // MARK: - 剪贴板（晾衣绳版）
 
   /// 剪贴板总开关（默认 true；关闭即完全销毁监听、热键与面板，零驻留）
@@ -136,6 +143,13 @@ class SettingsService: ObservableObject {
   @Published var clipboardMaxItems: Int {
     didSet {
       UserDefaults.standard.set(clipboardMaxItems, forKey: AppSettings.clipboardMaxItems)
+    }
+  }
+
+  /// 剪贴板自动清理周期（默认不清理；到期后连同已 Pin 卡片一起清理）
+  @Published var clipboardRetentionDays: RetentionCleanupPeriod {
+    didSet {
+      UserDefaults.standard.set(clipboardRetentionDays.rawValue, forKey: AppSettings.clipboardRetentionDays)
     }
   }
 
@@ -185,12 +199,16 @@ class SettingsService: ObservableObject {
     self.enableScrollWheelFlip = UserDefaults.standard.object(forKey: AppSettings.enableScrollWheelFlip) as? Bool ?? true
     self.toolboxStorageRoot = UserDefaults.standard.string(forKey: AppSettings.toolboxStorageRoot) ?? ""
     self.enableScreenshot = UserDefaults.standard.object(forKey: AppSettings.enableScreenshot) as? Bool ?? true
+    let savedShotRetention = UserDefaults.standard.object(forKey: AppSettings.screenshotRetentionDays) as? Int
+    self.screenshotRetentionDays = RetentionCleanupPeriod.from(rawDays: savedShotRetention)
     self.enableClipboard = UserDefaults.standard.object(forKey: AppSettings.enableClipboard) as? Bool ?? true
     self.enableClipboardText = UserDefaults.standard.object(forKey: AppSettings.enableClipboardText) as? Bool ?? true
     self.enableClipboardLinks = UserDefaults.standard.object(forKey: AppSettings.enableClipboardLinks) as? Bool ?? true
     self.enableClipboardImages = UserDefaults.standard.object(forKey: AppSettings.enableClipboardImages) as? Bool ?? true
     let savedMax = UserDefaults.standard.object(forKey: AppSettings.clipboardMaxItems) as? Int
     self.clipboardMaxItems = [50, 100, 200].contains(savedMax ?? 0) ? (savedMax ?? 200) : 200
+    let savedClipRetention = UserDefaults.standard.object(forKey: AppSettings.clipboardRetentionDays) as? Int
+    self.clipboardRetentionDays = RetentionCleanupPeriod.from(rawDays: savedClipRetention)
     let savedHotKey = UserDefaults.standard.object(forKey: AppSettings.clipboardHotkeyKeyCode) as? Int ?? 9
     let savedMods = UserDefaults.standard.object(forKey: AppSettings.clipboardHotkeyModifiers) as? Int ?? Int(HotkeyCombo.option)
     self.clipboardHotkey = HotkeyCombo(keyCode: UInt32(savedHotKey), modifiers: UInt32(savedMods))

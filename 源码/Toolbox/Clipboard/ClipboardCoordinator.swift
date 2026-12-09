@@ -61,8 +61,15 @@ final class ClipboardCoordinator {
       self?.applyHotkey(combo) ?? false
     }
 
-    // 启动低功耗监测
+    // 启动低功耗监测与按需定时清理
     monitor.start()
+    RetentionCleanupCoordinator.shared.register(
+      domain: "clipboard",
+      period: settingsService.clipboardRetentionDays,
+      runImmediatelyIfActive: true
+    ) { [weak self] period in
+      self?.store.pruneExpired(period: period)
+    }
 
     // 注册呼出热键（录制热键期间抑制触发，按快捷键即时核对一次剪贴板后再展开）
     hotkeyManager.onTrigger = { [weak self] in
@@ -70,6 +77,7 @@ final class ClipboardCoordinator {
             !HotkeyRecordingHelper.isRecording,
             !self.settingsService.isPaused,
             !self.settingsService.isCleaningModeActive else { return }
+      RetentionCleanupCoordinator.shared.triggerIfNeeded(domain: "clipboard")
       self.monitor.checkNow()
       self.panelController.toggle()
     }
@@ -97,6 +105,15 @@ final class ClipboardCoordinator {
       }
       .store(in: &cancellables)
 
+    settingsService.$clipboardRetentionDays
+      .dropFirst()
+      .removeDuplicates()
+      .receive(on: DispatchQueue.main)
+      .sink { period in
+        RetentionCleanupCoordinator.shared.updatePeriod(domain: "clipboard", period: period, forceRun: true)
+      }
+      .store(in: &cancellables)
+
     settingsService.$clipboardHotkey
       .dropFirst()
       .removeDuplicates()
@@ -113,6 +130,7 @@ final class ClipboardCoordinator {
     guard started else { return }
     started = false
     cancellables.removeAll()
+    RetentionCleanupCoordinator.shared.unregister(domain: "clipboard")
     hotkeyManager.unregister()
     monitor.onWillPauseForSleep = nil
     monitor.stop()

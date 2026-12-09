@@ -37,6 +37,8 @@ final class ScreenshotModule {
     /// 宿主设置服务（bind 时注入；「暂停功能」语义与其他模块一致）
     private weak var settings: SettingsService?
 
+    private static let retentionDomain = "screenshot"
+
     /// 热键注册结果（供设置页展示生效组合与回退提示）
     private(set) var fallbackHotkeys: [HotkeyManager.EffectiveHotkey] = []
 
@@ -65,6 +67,13 @@ final class ScreenshotModule {
         }
         pins.coordinator = coordinator
         // F-4：截图历史归档功能已整删（无查看入口、后台默默写盘，用户裁定不再保留）
+        SessionCoordinator.onDidSaveToFolder = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, self.started, self.settings?.isPaused != true else { return }
+                RetentionCleanupCoordinator.shared.triggerIfNeeded(domain: Self.retentionDomain)
+            }
+        }
+        syncRetentionCleanupRegistration(runImmediately: true)
 
         hotkeys.onAction = { [weak self] action in
             MainActor.assumeIsolated {
@@ -95,6 +104,8 @@ final class ScreenshotModule {
         guard started else { return }
         started = false
         Self.active = nil
+        SessionCoordinator.onDidSaveToFolder = nil
+        RetentionCleanupCoordinator.shared.unregister(domain: Self.retentionDomain)
         if let observer = sleepObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
             sleepObserver = nil
@@ -120,6 +131,55 @@ final class ScreenshotModule {
                 enabled ? self?.start() : self?.stop()
             }
             .store(in: &cancellables)
+
+        settings.$isPaused
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.syncRetentionCleanupRegistration(runImmediately: true)
+            }
+            .store(in: &cancellables)
+
+        settings.$screenshotRetentionDays
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] period in
+                guard let self, self.started, self.settings?.isPaused != true else { return }
+                RetentionCleanupCoordinator.shared.updatePeriod(
+                    domain: Self.retentionDomain,
+                    period: period,
+                    forceRun: true
+                )
+            }
+            .store(in: &cancellables)
+    }
+
+    private func syncRetentionCleanupRegistration(runImmediately: Bool) {
+        guard started, let settings, !settings.isPaused else {
+            RetentionCleanupCoordinator.shared.unregister(domain: Self.retentionDomain)
+            return
+        }
+        RetentionCleanupCoordinator.shared.register(
+            domain: Self.retentionDomain,
+            period: settings.screenshotRetentionDays,
+            runImmediatelyIfActive: runImmediately
+        ) { period in
+            Self.pruneExpiredScreenshots(period: period)
+        }
+    }
+
+    private static func pruneExpiredScreenshots(period: RetentionCleanupPeriod) {
+        RetentionCleanupCoordinator.pruneFiles(
+            in: SaveFolder.url,
+            allowedExtensions: ["png"],
+            period: period
+        ) { deletedCount in
+            if deletedCount > 0 {
+                Logger.info("截图定时清理：已移除 \(deletedCount) 张过期截图（策略：\(period.displayName)）", module: "Screenshot")
+            }
+        }
     }
 
     // MARK: - 动作入口（菜单栏 / Popover 调用）
