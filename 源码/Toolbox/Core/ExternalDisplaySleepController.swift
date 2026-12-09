@@ -1,28 +1,29 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
 // ExternalDisplaySleepController.swift
-// 外接屏息屏控制器（DISPLAY-1）
+// 外接屏息屏 / 软件断开控制器（DISPLAY-1 / DISPLAY-2）
 //
-// 目标：只让外接显示器息屏，内建屏继续工作（用户 2026-11-12 需求）。
+// 目标：只让外接显示器息屏或断开，内建屏继续工作（2026-11-12 / 2026-12-09 需求）。
 //
 // 双路径：
-//   ① 首选 DDC/CI 硬件息屏（VCP 0xD6=0x04，保留 DDC 链路可再点亮）；
-//   ② DDC 不可用 / 用户开兼容模式时，用公开 API 的全黑覆盖窗把外接屏遮住。
-//      遮黑不省电（背光仍亮），但零私有 API、零权限、100% 可回退。
-// 息屏时两条路径都先铺遮黑窗，再异步发 DDC：即使显示器不认 DDC，用户看到的一定
-// 是黑的；DDC 真断电时遮黑窗在已熄灭的面板后面，无感。
+//   ① 首选软件断开（DISPLAY-2，ExternalDisplayConnector）：通过私有 SPI
+//      CGSConfigureDisplayEnabled(false) 把外接屏从桌面拓扑断开——窗口自动迁回
+//      内建屏、鼠标不越界、系统停止输出视频信号使显示器自行待机，等价「拔掉 HDMI」；
+//   ② 兼容模式（仅遮黑）或私有连接器不可用/失败时：回退到全黑覆盖窗 + DDC/CI
+//      硬件软关（VCP 0xD6=0x04），保留双屏布局不变。
 //
 // 安全：
-//   - 没有「活动的内建屏」时拒绝息屏，避免把唯一屏幕关掉后无法操作；
-//   - 退出工具箱、系统睡眠前同步发「点亮」并撤掉遮黑窗；
-//   - 显示器热插拔时重建遮黑窗（事件驱动，无 Timer、无轮询）。
+//   - 没有「活动且为主显示器的内建屏」时拒绝操作，避免无屏幕可用；
+//   - 持久化已主动断开的硬件指纹：即使进程异常退出，下次启动也能自动重连自愈；
+//   - 退出工具箱、SIGTERM、系统睡眠前同步恢复连接/点亮并撤掉遮黑窗；
+//   - 显示器热插拔事件驱动对账，区分「软件断开中」「用户/系统手动恢复」「物理拔线」。
 //
-// 能耗：空闲零 Timer、零轮询；DDC 只在用户点击时走一次串行队列。
+// 能耗：空闲零 Timer、零轮询。
 
 import AppKit
 import Combine
 
-/// 外接屏息屏控制器（单例；菜单栏、Popover 共用同一状态）
+/// 外接屏息屏 / 软件断开控制器（单例；菜单栏、Popover 共用同一状态）
 final class ExternalDisplaySleepController: ObservableObject {
 
   static let shared = ExternalDisplaySleepController()
@@ -30,7 +31,9 @@ final class ExternalDisplaySleepController: ObservableObject {
   // MARK: - 对外状态
 
   enum SleepingMode: Equatable {
-    /// DDC 回读确认面板已断电
+    /// 软件断开连接（桌面拓扑已移除，窗口回到内建屏，显示器无信号待机）
+    case disconnected
+    /// DDC 回读确认面板已断电（兼容模式）
     case hardware
     /// 全黑窗口遮住（背光仍亮）
     case software
@@ -48,14 +51,17 @@ final class ExternalDisplaySleepController: ObservableObject {
   @Published private(set) var displays: [DisplayInfo] = []
   @Published private(set) var sleepingMode: SleepingMode?
   @Published private(set) var hardwareAvailable = false
+  @Published private(set) var disconnectAvailable = false
   @Published private(set) var isWorking = false
   @Published private(set) var lastMessage: String?
 
-  /// 兼容模式：只遮黑，不发送任何 DDC 指令（默认 false）
+  /// 兼容模式（仅遮黑）：只遮黑 / DDC，不走软件断开（默认 false）
   @Published var softwareOnly: Bool {
     didSet {
       UserDefaults.standard.set(softwareOnly, forKey: AppSettings.externalDisplaySoftwareOnly)
-      if softwareOnly, sleepingMode == .hardware {
+      if softwareOnly, sleepingMode == .disconnected {
+        lastMessage = "「仅遮黑」只影响下一次操作；当前外接屏仍是软件断开状态"
+      } else if softwareOnly, sleepingMode == .hardware {
         lastMessage = "兼容模式只影响下一次息屏；当前仍是硬件息屏"
       }
     }
@@ -64,10 +70,11 @@ final class ExternalDisplaySleepController: ObservableObject {
   // MARK: - 私有状态
 
   private var overlays: [CGDirectDisplayID: ExternalDisplayBlackoutWindow] = [:]
+  private var disconnectedRecords: [ExternalDisplayIdentity] = []
   private var builtInDisplayIsMain = false
   private var hardwareCommandSent = false
   private var started = false
-  /// 操作世代号：防止「睡眠前 restore」后迟到的 DDC 回调把状态写回 sleeping
+  /// 操作世代号：防止「睡眠前 restore」后迟到的 DDC/结算回调把状态写错
   private var operationGeneration = 0
 
   private init() {
@@ -82,10 +89,12 @@ final class ExternalDisplaySleepController: ObservableObject {
 
   // MARK: - 生命周期
 
-  /// App 启动时调用一次；只做屏幕枚举 + 一次后台 DDC 探测，无常驻开销。
+  /// App 启动时调用一次；含上次异常退出遗留断开屏的自愈恢复，无常驻开销。
   func start() {
     guard !started else { return }
     started = true
+    disconnectAvailable = ExternalDisplayConnector.shared.isAvailable
+    recoverPersistedDisconnectedDisplaysIfNeeded()
     refreshDisplays()
     NotificationCenter.default.addObserver(
       self,
@@ -94,12 +103,15 @@ final class ExternalDisplaySleepController: ObservableObject {
       object: nil
     )
     probeHardwareAsync()
-    Logger.info("ExternalDisplaySleepController: 已启动（外接屏 \(displays.count) 块）", module: "ExternalDisplay")
+    Logger.info(
+      "ExternalDisplaySleepController: 已启动（外接屏 \(displays.count) 块，软断开=\(disconnectAvailable)）",
+      module: "ExternalDisplay"
+    )
   }
 
   private func probeHardwareAsync() {
-    guard !displays.isEmpty else {
-      hardwareAvailable = false
+    guard !displays.isEmpty, sleepingMode != .disconnected else {
+      if displays.isEmpty { hardwareAvailable = false }
       return
     }
     DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -113,8 +125,11 @@ final class ExternalDisplaySleepController: ObservableObject {
 
   /// Popover 每次打开时刷新（显示器热插拔的兜底；正常由系统通知驱动）
   func refreshNow() {
+    if !disconnectAvailable {
+      disconnectAvailable = ExternalDisplayConnector.shared.isAvailable
+    }
     refreshDisplays()
-    if !displays.isEmpty && !hardwareAvailable {
+    if !displays.isEmpty && !hardwareAvailable && sleepingMode != .disconnected {
       probeHardwareAsync()
     }
   }
@@ -123,7 +138,16 @@ final class ExternalDisplaySleepController: ObservableObject {
 
   var isSleeping: Bool { sleepingMode != nil }
 
+  var isDisconnected: Bool { sleepingMode == .disconnected }
+
   var hasExternalDisplay: Bool { !displays.isEmpty }
+
+  var willUseDisconnect: Bool {
+    ExternalDisplayConnectionPolicy.preferredAction(
+      softwareOnly: softwareOnly,
+      connectorAvailable: disconnectAvailable
+    ) == .disconnect
+  }
 
   var canToggle: Bool {
     guard !isWorking else { return false }
@@ -133,6 +157,7 @@ final class ExternalDisplaySleepController: ObservableObject {
 
   var statusText: String {
     switch sleepingMode {
+    case .disconnected: return "已断开（可重连）"
     case .hardware: return "已硬件息屏"
     case .software: return "已遮黑（背光仍亮）"
     case nil: return "已点亮"
@@ -147,13 +172,19 @@ final class ExternalDisplaySleepController: ObservableObject {
     return nil
   }
 
-  var menuTitle: String { isSleeping ? "点亮外接屏" : "外接屏息屏" }
+  var menuTitle: String {
+    switch sleepingMode {
+    case .disconnected: return "重连外接屏"
+    case .hardware, .software: return "点亮外接屏"
+    case nil: return willUseDisconnect ? "断开外接屏" : "外接屏息屏"
+    }
+  }
 
   func toggle() {
     if isSleeping { wake() } else { sleep() }
   }
 
-  /// 用户点「息屏」：先铺黑，再尝试 DDC 硬关
+  /// 用户点「断开外接屏 / 外接屏息屏」
   func sleep() {
     guard !isSleeping, !isWorking else { return }
     guard !displays.isEmpty else {
@@ -161,61 +192,36 @@ final class ExternalDisplaySleepController: ObservableObject {
       return
     }
     guard builtInDisplayIsMain else {
-      lastMessage = "内建屏不是主显示器，已取消（避免息屏后菜单栏不可用）"
+      lastMessage = "内建屏不是主显示器，已取消（避免操作后无屏可用）"
       return
     }
 
-    isWorking = true
-    lastMessage = nil
-    hardwareCommandSent = false
     operationGeneration &+= 1
     let generation = operationGeneration
-    sleepingMode = .software
-    installOverlays()
-    Logger.info("ExternalDisplaySleepController: 遮黑已铺（\(overlays.count) 块）", module: "ExternalDisplay")
+    isWorking = true
+    lastMessage = nil
 
-    guard !softwareOnly else {
-      isWorking = false
-      lastMessage = "已遮黑（兼容模式）"
-      return
-    }
-    guard hardwareAvailable else {
-      isWorking = false
-      lastMessage = "已遮黑（未检测到 DDC 硬件通道）"
-      return
-    }
-
-    ExternalDisplayDDC.shared.setPower(on: false) { [weak self] sent in
-      guard let self, generation == self.operationGeneration else { return }
-      guard sent else {
-        self.isWorking = false
-        self.lastMessage = "DDC 指令发送失败，已用全黑窗口遮住外接屏"
-        return
-      }
-      self.hardwareCommandSent = true
-      // 回读一次电源态：读到 0x04/0x05 才算「真硬件息屏」，读不到就按遮黑标注
-      ExternalDisplayDDC.shared.readPower { [weak self] value in
-        guard let self, generation == self.operationGeneration else { return }
-        self.isWorking = false
-        if let value, value == ExternalDisplayDDCPacket.powerOffValue || value == 0x0005 {
-          self.sleepingMode = .hardware
-          self.lastMessage = "外接屏已硬件息屏"
-        } else {
-          self.lastMessage = "已遮黑（显示器未回报电源状态）"
-        }
-      }
+    if willUseDisconnect {
+      performSoftwareDisconnect(generation: generation)
+    } else {
+      performBlackoutAndDDC(generation: generation, fallbackReason: nil)
     }
   }
 
-  /// 用户点「点亮」：先撤黑，再补发 DDC 开
+  /// 用户点「重连外接屏 / 点亮外接屏」
   func wake() {
     guard isSleeping, !isWorking else { return }
-    isWorking = true
     operationGeneration &+= 1
     let generation = operationGeneration
-    removeOverlays()
+    isWorking = true
     lastMessage = nil
 
+    if sleepingMode == .disconnected {
+      performSoftwareReconnect(generation: generation)
+      return
+    }
+
+    removeOverlays()
     let needHardwareOn = hardwareCommandSent
     hardwareCommandSent = false
     sleepingMode = nil
@@ -240,16 +246,178 @@ final class ExternalDisplaySleepController: ObservableObject {
     }
   }
 
-  // MARK: - 系统生命周期
+  // MARK: - 软断开 / 重连 / 遮黑实现
 
-  /// 退出 / 系统睡眠前：同步点亮 + 撤黑，避免进程消失后留下黑屏
+  private func performSoftwareDisconnect(generation: Int) {
+    let targets = collectCurrentExternalIdentities()
+    let targetIDs = targets.map { CGDirectDisplayID($0.displayID) }
+    guard !targets.isEmpty else {
+      isWorking = false
+      lastMessage = "未检测到外接显示器"
+      return
+    }
+
+    // 先写入断开台账与持久化标记，避免同步触发 didChangeScreenParametersNotification 时状态未就位
+    disconnectedRecords = targets
+    saveDisconnectedRecords(targets)
+    sleepingMode = .disconnected
+    refreshDisplays()
+
+    let committed = ExternalDisplayConnector.shared.setDisplays(targetIDs, enabled: false)
+    let onlineAfter = ExternalDisplayConnector.shared.onlineDisplayIDs()
+    let anyStillOnline = targetIDs.contains { onlineAfter.contains($0) }
+
+    guard committed, !anyStillOnline else {
+      Logger.warning(
+        "ExternalDisplaySleepController: 软件断开未生效（committed=\(committed), stillOnline=\(anyStillOnline)），自动回退遮黑",
+        module: "ExternalDisplay"
+      )
+      disconnectedRecords = []
+      clearDisconnectedRecords()
+      sleepingMode = nil
+      refreshDisplays()
+      performBlackoutAndDDC(generation: generation, fallbackReason: "软件断开未生效，已自动切换遮黑模式")
+      return
+    }
+
+    lastMessage = "已断开外接屏（窗口已回到内建屏）"
+    Logger.info("ExternalDisplaySleepController: 已软件断开 \(targets.count) 块外接屏 ids=\(targetIDs)", module: "ExternalDisplay")
+
+    // 给 WindowServer 和前台应用短暂拓扑稳定缓冲，防止连击造成渲染失步
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+      guard let self, generation == self.operationGeneration else { return }
+      self.isWorking = false
+    }
+  }
+
+  private func performSoftwareReconnect(generation: Int) {
+    let records = disconnectedRecords
+    let connector = ExternalDisplayConnector.shared
+    let onlineBefore = connector.onlineDisplayIDs()
+    let snapshots = connector.externalDisplaySnapshots(knownNames: knownNameMap(from: records))
+    let targetIDs = ExternalDisplayConnectionPolicy.reconnectTargetIDs(
+      recorded: records,
+      onlineIDs: onlineBefore,
+      cgsSnapshots: snapshots
+    ).map { CGDirectDisplayID($0) }
+
+    guard !targetIDs.isEmpty else {
+      disconnectedRecords = []
+      clearDisconnectedRecords()
+      sleepingMode = nil
+      isWorking = false
+      refreshDisplays()
+      Logger.info("ExternalDisplaySleepController: 目标外接屏已在线或已物理拔出，收口断开状态", module: "ExternalDisplay")
+      return
+    }
+
+    let committed = connector.setDisplays(targetIDs, enabled: true)
+    if !committed {
+      isWorking = false
+      lastMessage = "重连指令失败，请尝试重新插拔线材或在「系统设置 → 显示器」按住 ⌥ 点检测显示器"
+      Logger.warning("ExternalDisplaySleepController: 软件重连事务提交失败 ids=\(targetIDs)", module: "ExternalDisplay")
+      return
+    }
+
+    // 验证重连结果（部分显示器唤醒握手耗时约 0.5–1.5s）
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+      guard let self, generation == self.operationGeneration else { return }
+      let onlineNow = ExternalDisplayConnector.shared.onlineDisplayIDs()
+      let anyRestored = targetIDs.contains { onlineNow.contains($0) }
+      self.isWorking = false
+      if anyRestored || !self.onlineExternalDisplayIDsFromNSScreen().isEmpty {
+        self.disconnectedRecords = []
+        self.clearDisconnectedRecords()
+        self.sleepingMode = nil
+        self.lastMessage = nil
+        self.refreshDisplays()
+        self.probeHardwareAsync()
+        Logger.info("ExternalDisplaySleepController: 外接屏重连成功 ids=\(targetIDs)", module: "ExternalDisplay")
+      } else {
+        // 检查是否物理还在但未上线
+        let postSnapshots = ExternalDisplayConnector.shared.externalDisplaySnapshots()
+        let stillAttached = targetIDs.contains { id in
+          postSnapshots.first(where: { $0.displayID == id })?.isPhysicalHardwarePresent == true
+        }
+        if stillAttached {
+          self.lastMessage = "显示器未响应唤醒，可再点一次「重连外接屏」或重插线材"
+        } else {
+          self.disconnectedRecords = []
+          self.clearDisconnectedRecords()
+          self.sleepingMode = nil
+          self.refreshDisplays()
+          self.lastMessage = "未检测到外接显示器（线材可能已拔出）"
+        }
+      }
+    }
+  }
+
+  private func performBlackoutAndDDC(generation: Int, fallbackReason: String?) {
+    hardwareCommandSent = false
+    sleepingMode = .software
+    installOverlays()
+    Logger.info("ExternalDisplaySleepController: 遮黑已铺（\(overlays.count) 块）", module: "ExternalDisplay")
+
+    guard !softwareOnly else {
+      isWorking = false
+      lastMessage = fallbackReason ?? "已遮黑（仅遮黑模式）"
+      return
+    }
+    guard hardwareAvailable else {
+      isWorking = false
+      lastMessage = fallbackReason ?? "已遮黑（未检测到 DDC 硬件通道）"
+      return
+    }
+
+    ExternalDisplayDDC.shared.setPower(on: false) { [weak self] sent in
+      guard let self, generation == self.operationGeneration else { return }
+      guard sent else {
+        self.isWorking = false
+        self.lastMessage = fallbackReason ?? "DDC 指令发送失败，已用全黑窗口遮住外接屏"
+        return
+      }
+      self.hardwareCommandSent = true
+      ExternalDisplayDDC.shared.readPower { [weak self] value in
+        guard let self, generation == self.operationGeneration else { return }
+        self.isWorking = false
+        if let value, value == ExternalDisplayDDCPacket.powerOffValue || value == 0x0005 {
+          self.sleepingMode = .hardware
+          self.lastMessage = fallbackReason ?? "外接屏已硬件息屏"
+        } else {
+          self.lastMessage = fallbackReason ?? "已遮黑（显示器未回报电源状态）"
+        }
+      }
+    }
+  }
+
+  // MARK: - 系统生命周期与自愈
+
+  /// 退出 / SIGTERM / 系统睡眠前：同步恢复软断开连接或点亮 DDC，避免进程消失后留下黑屏/断屏
   func restoreBeforeTermination() {
     operationGeneration &+= 1
     removeOverlays()
+
+    if sleepingMode == .disconnected || !disconnectedRecords.isEmpty {
+      let connector = ExternalDisplayConnector.shared
+      let online = connector.onlineDisplayIDs()
+      let snapshots = connector.externalDisplaySnapshots()
+      let targetIDs = ExternalDisplayConnectionPolicy.reconnectTargetIDs(
+        recorded: disconnectedRecords,
+        onlineIDs: online,
+        cgsSnapshots: snapshots
+      ).map { CGDirectDisplayID($0) }
+      if !targetIDs.isEmpty {
+        _ = connector.setDisplays(targetIDs, enabled: true)
+      }
+      disconnectedRecords = []
+      clearDisconnectedRecords()
+    }
+
     if hardwareCommandSent {
       _ = ExternalDisplayDDC.shared.setPowerSynchronously(on: true)
       hardwareCommandSent = false
     }
+
     sleepingMode = nil
     isWorking = false
     lastMessage = nil
@@ -259,20 +427,68 @@ final class ExternalDisplaySleepController: ObservableObject {
     restoreBeforeTermination()
   }
 
-  // MARK: - 屏幕枚举
+  private func recoverPersistedDisconnectedDisplaysIfNeeded() {
+    let persisted = loadDisconnectedRecords()
+    guard !persisted.isEmpty else { return }
+    clearDisconnectedRecords()
+    guard disconnectAvailable else { return }
+
+    let connector = ExternalDisplayConnector.shared
+    let online = connector.onlineDisplayIDs()
+    let snapshots = connector.externalDisplaySnapshots()
+    let recoveryIDs = ExternalDisplayConnectionPolicy.startupRecoveryIDs(
+      persisted: persisted,
+      onlineIDs: online,
+      cgsSnapshots: snapshots
+    ).map { CGDirectDisplayID($0) }
+
+    guard !recoveryIDs.isEmpty else { return }
+    let ok = connector.setDisplays(recoveryIDs, enabled: true)
+    Logger.info("ExternalDisplaySleepController: 启动自愈恢复上次未重连外接屏 ids=\(recoveryIDs) ok=\(ok)", module: "ExternalDisplay")
+  }
+
+  // MARK: - 屏幕枚举与对账
 
   @objc private func handleScreenChange() {
+    if sleepingMode == .disconnected {
+      let connector = ExternalDisplayConnector.shared
+      let online = connector.onlineDisplayIDs()
+      let snapshots = connector.externalDisplaySnapshots(knownNames: knownNameMap(from: disconnectedRecords))
+      let outcome = ExternalDisplayConnectionPolicy.reconcileDisconnected(
+        recorded: disconnectedRecords,
+        onlineIDs: online,
+        cgsSnapshots: snapshots
+      )
+
+      disconnectedRecords = outcome.remainingDisconnected
+      if disconnectedRecords.isEmpty {
+        clearDisconnectedRecords()
+        sleepingMode = nil
+        if !outcome.physicallyUnplugged.isEmpty && outcome.cameBackOnline.isEmpty {
+          lastMessage = "外接显示器已物理拔出"
+        } else {
+          lastMessage = nil
+        }
+      } else {
+        saveDisconnectedRecords(disconnectedRecords)
+      }
+
+      refreshDisplays()
+      if sleepingMode == nil {
+        probeHardwareAsync()
+      }
+      return
+    }
+
     refreshDisplays()
     probeHardwareAsync()
     if isSleeping {
       if displays.isEmpty {
         removeOverlays()
         if !hardwareCommandSent {
-          // 纯遮黑模式下外接屏已断开，直接收口息屏状态
           sleepingMode = nil
           lastMessage = nil
         } else {
-          // 硬件息屏下部分显示器会断链；保留点亮入口以便重发唤醒指令
           lastMessage = "外接显示器已休眠或断开；如仍黑屏可点击「点亮外接屏」"
         }
       } else {
@@ -282,7 +498,7 @@ final class ExternalDisplaySleepController: ObservableObject {
   }
 
   private func refreshDisplays() {
-    displays = NSScreen.screens.compactMap { screen in
+    let onlineInfos: [DisplayInfo] = NSScreen.screens.compactMap { screen in
       guard let id = displayID(for: screen), CGDisplayIsBuiltin(id) == 0 else { return nil }
       guard CGDisplayIsOnline(id) != 0 || CGDisplayIsActive(id) != 0 else { return nil }
       let name = screen.localizedName.isEmpty ? "外接显示器" : screen.localizedName
@@ -293,11 +509,51 @@ final class ExternalDisplaySleepController: ObservableObject {
         pixelHeight: Int(CGDisplayPixelsHigh(id))
       )
     }
+
+    if sleepingMode == .disconnected && onlineInfos.isEmpty && !disconnectedRecords.isEmpty {
+      displays = disconnectedRecords.map {
+        DisplayInfo(id: CGDirectDisplayID($0.displayID), name: $0.name, pixelWidth: $0.pixelWidth, pixelHeight: $0.pixelHeight)
+      }
+    } else {
+      displays = onlineInfos
+    }
     builtInDisplayIsMain = hasActiveBuiltInMainDisplay()
   }
 
+  private func collectCurrentExternalIdentities() -> [ExternalDisplayIdentity] {
+    NSScreen.screens.compactMap { screen in
+      guard let id = displayID(for: screen), CGDisplayIsBuiltin(id) == 0 else { return nil }
+      guard CGDisplayIsOnline(id) != 0 || CGDisplayIsActive(id) != 0 else { return nil }
+      let name = screen.localizedName.isEmpty ? "外接显示器" : screen.localizedName
+      return ExternalDisplayIdentity(
+        displayID: id,
+        vendorNumber: CGDisplayVendorNumber(id),
+        modelNumber: CGDisplayModelNumber(id),
+        serialNumber: CGDisplaySerialNumber(id),
+        unitNumber: CGDisplayUnitNumber(id),
+        name: name,
+        pixelWidth: Int(CGDisplayPixelsWide(id)),
+        pixelHeight: Int(CGDisplayPixelsHigh(id))
+      )
+    }
+  }
+
+  private func onlineExternalDisplayIDsFromNSScreen() -> [CGDirectDisplayID] {
+    NSScreen.screens.compactMap { screen in
+      guard let id = displayID(for: screen), CGDisplayIsBuiltin(id) == 0 else { return nil }
+      return (CGDisplayIsOnline(id) != 0 || CGDisplayIsActive(id) != 0) ? id : nil
+    }
+  }
+
+  private func knownNameMap(from records: [ExternalDisplayIdentity]) -> [CGDirectDisplayID: String] {
+    Dictionary(
+      records.map { (CGDirectDisplayID($0.displayID), $0.name) },
+      uniquingKeysWith: { first, _ in first }
+    )
+  }
+
   /// 内建屏必须在线、活动且是主显示器：这样菜单栏一定还在用户眼前，
-  /// 外接屏被遮黑后仍能点菜单栏「点亮外接屏」。
+  /// 外接屏被断开/遮黑后仍能点菜单栏恢复。
   private func hasActiveBuiltInMainDisplay() -> Bool {
     var count: UInt32 = 0
     CGGetOnlineDisplayList(0, nil, &count)
@@ -318,11 +574,29 @@ final class ExternalDisplaySleepController: ObservableObject {
     return CGDirectDisplayID(number.uint32Value)
   }
 
+  // MARK: - 持久化（异常退出自愈）
+
+  private func saveDisconnectedRecords(_ records: [ExternalDisplayIdentity]) {
+    guard let data = try? JSONEncoder().encode(records) else { return }
+    UserDefaults.standard.set(data, forKey: AppSettings.externalDisplayDisconnectedRecords)
+  }
+
+  private func loadDisconnectedRecords() -> [ExternalDisplayIdentity] {
+    guard let data = UserDefaults.standard.data(forKey: AppSettings.externalDisplayDisconnectedRecords) else {
+      return []
+    }
+    return (try? JSONDecoder().decode([ExternalDisplayIdentity].self, from: data)) ?? []
+  }
+
+  private func clearDisconnectedRecords() {
+    UserDefaults.standard.removeObject(forKey: AppSettings.externalDisplayDisconnectedRecords)
+  }
+
   // MARK: - 公开遮黑兜底
 
   private func installOverlays() {
     removeOverlays()
-    guard isSleeping else { return }
+    guard sleepingMode == .software || sleepingMode == .hardware else { return }
 
     for screen in NSScreen.screens {
       guard let id = displayID(for: screen), CGDisplayIsBuiltin(id) == 0 else { continue }

@@ -411,6 +411,13 @@ final class WindowServerEvents {
       w.backgroundColor = .clear
       w.hasShadow = false
       w.ignoresMouseEvents = true
+      w.isReleasedWhenClosed = false
+      w.isExcludedFromWindowsMenu = true
+      w.animationBehavior = .none
+      // 必须避开普通层(0)与 MC 覆盖层区间(2–19)，并标为 .transient/.ignoresCycle，
+      // 防止调度中心把 1×1 事件流锚点窗当成「工具箱」普通窗口显示图标
+      w.level = NSWindow.Level(rawValue: EdgeDockWindowLevels.overlay)
+      w.collectionBehavior = [.canJoinAllSpaces, .stationary, .transient, .ignoresCycle]
       w.alphaValue = 0.01
       w.orderFrontRegardless()
       anchorWindow = w

@@ -246,6 +246,15 @@ swiftc \
 "$EXTERNAL_DISPLAY_TEST_BINARY"
 rm -f "$EXTERNAL_DISPLAY_TEST_BINARY"
 
+# Run the external-display soft-disconnect policy gate（DISPLAY-2）.
+EXTERNAL_DISPLAY_CONN_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-externaldisplay-conn-tests"
+swiftc \
+  "$SRC_DIR/Core/ExternalDisplayConnectionPolicy.swift" \
+  "$TEST_DIR/ExternalDisplayConnectionPolicyTests.swift" \
+  -o "$EXTERNAL_DISPLAY_CONN_TEST_BINARY"
+"$EXTERNAL_DISPLAY_CONN_TEST_BINARY"
+rm -f "$EXTERNAL_DISPLAY_CONN_TEST_BINARY"
+
 # Run the MC overlay window description gate（MC-FIX-1）。
 # CGWindowListCreateDescriptionFromArray 要求传裸 CGWindowID 的 CFArray，
 # 误传 [NSNumber] 会静默返回空数组导致 MC 检测与看门狗全面失效。
