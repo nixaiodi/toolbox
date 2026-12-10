@@ -107,6 +107,32 @@ struct FinderCutState: Codable, Equatable {
   }
 }
 
+/// 访达右键扩展的真实启用状态（综合 pluginkit 注册表与当前应用内嵌扩展副本比对）
+enum FinderExtensionInstallState: Equatable {
+  /// 系统未开启或未注册
+  case disabled
+  /// 已开启，且当前运行应用内嵌扩展即为系统激活副本（或未指定副本路径比对）
+  case enabledActive
+  /// 已在系统设置开启，但系统当前选举加载的是另一路径工具箱内的扩展副本
+  case enabledOtherCopy(activeAppPath: String)
+
+  var isEnabled: Bool {
+    switch self {
+    case .disabled:
+      return false
+    case .enabledActive, .enabledOtherCopy:
+      return true
+    }
+  }
+
+  var shadowedAppPath: String? {
+    if case .enabledOtherCopy(let activeAppPath) = self {
+      return activeAppPath
+    }
+    return nil
+  }
+}
+
 /// 访达键盘事件拦截决策
 enum FinderKeyDecision: Equatable {
   case passthrough
@@ -123,6 +149,7 @@ enum FinderEnhancementPolicy {
   static let cutStateDidChangeNotification = "com.toolbox.finder.cutStateDidChange"
   static let requestExecuteCutMoveNotification = "com.toolbox.finder.requestExecuteCutMove"
   static let requestCreateNewFileNotification = "com.toolbox.finder.requestCreateNewFile"
+  static let didCopyPathsNotification = "com.toolbox.finder.didCopyPaths"
 
   /// 虚拟键码常量（Carbon kVK_ANSI_X / kVK_ANSI_V）
   static let keyCodeX: Int64 = 7
@@ -227,6 +254,89 @@ enum FinderEnhancementPolicy {
       result.append(normalizedSource)
     }
     return result
+  }
+
+  /// 格式化待复制的 POSIX 文件路径列表（去空、标准化、保持顺序去重，多选按换行拼接）
+  static func formatCopiedPaths(from paths: [String]) -> String? {
+    var result: [String] = []
+    var seen = Set<String>()
+    for raw in paths {
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else { continue }
+      let normalized = URL(fileURLWithPath: trimmed).standardizedFileURL.path
+      if seen.insert(normalized).inserted {
+        result.append(normalized)
+      }
+    }
+    guard !result.isEmpty else { return nil }
+    return result.joined(separator: "\n")
+  }
+
+  /// 解析 `pluginkit -m -v -A -i <bundleID>` 输出，判断扩展启用状态及是否被另一路径副本接管
+  static func parseFinderExtensionState(
+    pluginkitOutput: String,
+    expectedBundleID: String,
+    preferredExtensionPath: String?
+  ) -> FinderExtensionInstallState {
+    var enabledPaths: [String] = []
+
+    for rawLine in pluginkitOutput.split(whereSeparator: \.isNewline) {
+      let line = String(rawLine)
+      guard line.first == "+" else { continue }
+      guard line.contains("\(expectedBundleID)(") || line.contains("\(expectedBundleID)\t") else {
+        continue
+      }
+      if let pathPart = extractPluginkitPath(from: line) {
+        enabledPaths.append(URL(fileURLWithPath: pathPart).standardizedFileURL.path)
+      } else {
+        enabledPaths.append("")
+      }
+    }
+
+    guard !enabledPaths.isEmpty else {
+      return .disabled
+    }
+
+    guard let preferredExtensionPath, !preferredExtensionPath.isEmpty else {
+      return .enabledActive
+    }
+
+    let normalizedPreferred = URL(fileURLWithPath: preferredExtensionPath).standardizedFileURL.path
+    if enabledPaths.contains(normalizedPreferred) {
+      return .enabledActive
+    }
+
+    if let firstPath = enabledPaths.first(where: { !$0.isEmpty }) {
+      return .enabledOtherCopy(activeAppPath: enclosingAppPath(forExtensionPath: firstPath))
+    }
+    return .enabledActive
+  }
+
+  private static func extractPluginkitPath(from line: String) -> String? {
+    let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+    if let last = fields.last {
+      let candidate = last.trimmingCharacters(in: .whitespacesAndNewlines)
+      if candidate.hasPrefix("/") {
+        return candidate
+      }
+    }
+    if let slashRange = line.range(of: " /") {
+      return String(line[slashRange.lowerBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    return nil
+  }
+
+  private static func enclosingAppPath(forExtensionPath extensionPath: String) -> String {
+    let url = URL(fileURLWithPath: extensionPath).standardizedFileURL
+    let parentPlugIns = url.deletingLastPathComponent()
+    let parentContents = parentPlugIns.deletingLastPathComponent()
+    let appURL = parentContents.deletingLastPathComponent()
+    if parentPlugIns.lastPathComponent == "PlugIns",
+       parentContents.lastPathComponent == "Contents",
+       appURL.pathExtension == "app" {
+      return appURL.path
+    }
+    return url.path
   }
 
   private static func standardizedComponents(of path: String) -> [String] {

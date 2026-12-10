@@ -13,7 +13,8 @@ struct CommonFeaturesSettingsView: View {
   @ObservedObject var controller: ExternalDisplaySleepController
   @ObservedObject var accessibilityService: AccessibilityService
   @ObservedObject var settingsService: SettingsService
-  @State private var isFinderExtensionEnabled: Bool = FIFinderSyncController.isExtensionEnabled
+  @State private var isFinderExtensionEnabled: Bool = FinderEnhancementCoordinator.latestExtensionStatus.isEnabled
+  @State private var shadowedExtensionAppPath: String? = FinderEnhancementCoordinator.latestExtensionStatus.shadowedAppPath
 
   var body: some View {
     VStack(spacing: 10) {
@@ -25,6 +26,15 @@ struct CommonFeaturesSettingsView: View {
     .onAppear {
       controller.refreshNow()
       refreshFinderExtensionStatus()
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+      refreshFinderExtensionStatus()
+    }
+    .onReceive(NotificationCenter.default.publisher(for: NSPopover.willShowNotification)) { _ in
+      refreshFinderExtensionStatus()
+    }
+    .onReceive(NotificationCenter.default.publisher(for: FinderEnhancementCoordinator.extensionStatusDidChangeNotification)) { _ in
+      syncFinderExtensionStateSnapshot()
     }
   }
 
@@ -348,9 +358,10 @@ struct CommonFeaturesSettingsView: View {
                 title: "访达增强说明",
                 tips: [
                   "空白处或文件夹右键可新建 txt、md、json、Word、Excel、PPT 文件",
+                  "选中文件或文件夹右键可「复制路径」，多选按行自动拼接",
                   "选中文件右键「剪切」，或直接按 ⌘X 剪切文件（重命名/搜索框内保留文本剪切）",
                   "在目标目录按 ⌘V 或右键「移动粘贴到此」即可直接移动文件",
-                  "首次使用右键菜单需在「系统设置 → 访达扩展」勾选启用「工具箱访达增强」",
+                  "首次使用右键菜单需在「系统设置 → 登录项与扩展」中开启「工具箱」（部分系统归类在「文件提供程序」或「访达扩展」）",
                 ]
               )
             }
@@ -366,43 +377,57 @@ struct CommonFeaturesSettingsView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
 
-        if settingsService.enableFinderEnhancement && (!isFinderExtensionEnabled || !accessibilityService.isAccessibilityTrusted) {
+        if settingsService.enableFinderEnhancement && (!isFinderExtensionEnabled || !accessibilityService.isAccessibilityTrusted || shadowedExtensionAppPath != nil) {
           Divider()
             .background(Color.white.opacity(0.08))
             .padding(.horizontal, 14)
 
           HStack(spacing: 8) {
-            Image(systemName: "puzzlepiece.extension")
-              .font(.system(size: 11))
-              .foregroundColor(Color.orange.opacity(0.9))
+            if !isFinderExtensionEnabled || !accessibilityService.isAccessibilityTrusted {
+              Image(systemName: "puzzlepiece.extension")
+                .font(.system(size: 11))
+                .foregroundColor(Color.orange.opacity(0.9))
 
-            Text(!isFinderExtensionEnabled ? "右键扩展尚未开启" : "⌘X/⌘V 需辅助功能权限")
-              .font(.system(size: 10))
-              .foregroundColor(.white.opacity(0.7))
+              Text(!isFinderExtensionEnabled ? "右键扩展尚未开启" : "⌘X/⌘V 需辅助功能权限")
+                .font(.system(size: 10))
+                .foregroundColor(.white.opacity(0.7))
 
-            Spacer()
+              Spacer()
 
-            if !isFinderExtensionEnabled {
-              Button(action: {
-                if let coord = FinderEnhancementCoordinator.shared {
-                  coord.openExtensionSettings()
-                } else {
-                  FIFinderSyncController.showExtensionManagementInterface()
+              if !isFinderExtensionEnabled {
+                Button(action: {
+                  if let coord = FinderEnhancementCoordinator.shared {
+                    coord.openExtensionSettings()
+                  } else {
+                    FIFinderSyncController.showExtensionManagementInterface()
+                  }
+                  DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    refreshFinderExtensionStatus()
+                  }
+                }) {
+                  Text("去开启")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Color.white.opacity(0.1)))
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                  refreshFinderExtensionStatus()
-                }
-              }) {
-                Text("去开启")
-                  .font(.system(size: 10.5, weight: .medium))
-                  .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1))
-                  .padding(.horizontal, 9)
-                  .padding(.vertical, 4)
-                  .background(Capsule().fill(Color.white.opacity(0.1)))
+                .buttonStyle(.plain)
+              } else if !accessibilityService.isAccessibilityTrusted {
+                permissionGrantChip
               }
-              .buttonStyle(.plain)
-            } else if !accessibilityService.isAccessibilityTrusted {
-              permissionGrantChip
+            } else if let shadowedPath = shadowedExtensionAppPath {
+              Image(systemName: "info.circle")
+                .font(.system(size: 11))
+                .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1).opacity(0.85))
+
+              Text("当前右键由 \((shadowedPath as NSString).deletingLastPathComponent) 下的工具箱提供")
+                .font(.system(size: 10))
+                .foregroundColor(.white.opacity(0.68))
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+              Spacer()
             }
           }
           .padding(.horizontal, 14)
@@ -414,10 +439,10 @@ struct CommonFeaturesSettingsView: View {
 
   private var finderEnhancementSubtitle: String {
     if !settingsService.enableFinderEnhancement {
-      return "已关闭访达右键新建与 ⌘X/⌘V 移动"
+      return "已关闭访达右键增强与 ⌘X/⌘V 移动"
     }
     return isFinderExtensionEnabled
-      ? "右键新建/剪切 · ⌘X/⌘V 移动已就绪"
+      ? "右键新建/剪切/复制路径 · ⌘X/⌘V 移动已就绪"
       : "右键扩展待启用 · ⌘X/⌘V 移动可用"
   }
 
@@ -430,8 +455,14 @@ struct CommonFeaturesSettingsView: View {
       : Color.orange.opacity(0.88)
   }
 
+  private func syncFinderExtensionStateSnapshot() {
+    let status = FinderEnhancementCoordinator.latestExtensionStatus
+    isFinderExtensionEnabled = status.isEnabled
+    shadowedExtensionAppPath = status.shadowedAppPath
+  }
+
   private func refreshFinderExtensionStatus() {
-    isFinderExtensionEnabled = FIFinderSyncController.isExtensionEnabled
+    syncFinderExtensionStateSnapshot()
     FinderEnhancementCoordinator.shared?.refreshExtensionStatus()
   }
 

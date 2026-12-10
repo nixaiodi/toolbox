@@ -20,15 +20,20 @@ import Foundation
 final class FinderEnhancementCoordinator: ObservableObject {
 
   static weak var shared: FinderEnhancementCoordinator?
+  static let extensionStatusDidChangeNotification = Notification.Name("com.toolbox.finder.extensionStatusDidChange")
+  private(set) static var latestExtensionStatus: FinderExtensionInstallState =
+    FIFinderSyncController.isExtensionEnabled ? .enabledActive : .disabled
 
   private static let finderBundleID = "com.apple.finder"
+  private static let finderSyncExtensionBundleID = "com.toolbox.app.FinderSync"
   /// 自身合成 CGEvent 的标记，防止 ⌘C / ⌥⌘V 被 EventTap 再次捕获造成重入
   private static let syntheticEventMagic: Int64 = 0x5442_4645  // "TBFE"
   private static let lifecycleOwner = "finderEnhancement.frontmost"
 
   // MARK: - Published State
 
-  @Published private(set) var isExtensionEnabled: Bool = false
+  @Published private(set) var isExtensionEnabled: Bool = FIFinderSyncController.isExtensionEnabled
+  @Published private(set) var shadowedExtensionAppPath: String?
 
   // MARK: - Dependencies
 
@@ -43,10 +48,12 @@ final class FinderEnhancementCoordinator: ObservableObject {
   private var cutProbeWorkItems: [DispatchWorkItem] = []
 
   private let stateLock = NSLock()
+  private let extensionProbeQueue = DispatchQueue(label: "com.toolbox.finder.extensionProbe", qos: .utility)
   private var cachedCutState: FinderCutState?
   private var isInstalled = false
   private var isSuspended = false
   private var isFinderFrontmost = false
+  private var isProbingExtensionStatus = false
 
   // MARK: - Init
 
@@ -115,48 +122,116 @@ final class FinderEnhancementCoordinator: ObservableObject {
   // MARK: - Extension Status & Settings UI
 
   func refreshExtensionStatus() {
-    let enabled = FIFinderSyncController.isExtensionEnabled
-    if Thread.isMainThread {
-      isExtensionEnabled = enabled
-    } else {
-      DispatchQueue.main.async { [weak self] in
-        self?.isExtensionEnabled = enabled
-      }
+    if FIFinderSyncController.isExtensionEnabled {
+      applyExtensionInstallState(.enabledActive)
+      return
     }
+    probeExtensionStatusViaPluginkit(registerEmbeddedIfMissing: false)
   }
 
   func openExtensionSettings() {
-    registerEmbeddedExtensionIfNeeded()
+    probeExtensionStatusViaPluginkit(registerEmbeddedIfMissing: true)
     FIFinderSyncController.showExtensionManagementInterface()
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-      self?.refreshExtensionStatus()
+    for delay in [0.8, 2.0] {
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+        self?.refreshExtensionStatus()
+      }
     }
   }
 
   /// 确保本地自签包内的 .appex 已登记到当前用户 PlugInKit 注册表（幂等，未启用时不强改开关）
   private func registerEmbeddedExtensionIfNeeded() {
     guard !FIFinderSyncController.isExtensionEnabled else { return }
-    let appexURL = Bundle.main.bundleURL
+    probeExtensionStatusViaPluginkit(registerEmbeddedIfMissing: true)
+  }
+
+  private func embeddedExtensionURL() -> URL {
+    Bundle.main.bundleURL
       .appendingPathComponent("Contents", isDirectory: true)
       .appendingPathComponent("PlugIns", isDirectory: true)
       .appendingPathComponent("ToolboxFinderSync.appex", isDirectory: true)
-    guard FileManager.default.fileExists(atPath: appexURL.path) else { return }
+  }
 
-    DispatchQueue.global(qos: .utility).async { [weak self] in
-      let proc = Process()
-      proc.executableURL = URL(fileURLWithPath: "/usr/bin/pluginkit")
-      proc.arguments = ["-a", appexURL.path]
-      proc.standardOutput = Pipe()
-      proc.standardError = Pipe()
-      do {
-        try proc.run()
-        proc.waitUntilExit()
-      } catch {
-        Logger.warning("pluginkit 注册访达扩展失败: \(error.localizedDescription)", module: "FinderEnhancement")
+  private func probeExtensionStatusViaPluginkit(registerEmbeddedIfMissing: Bool) {
+    assertMainThread()
+    guard !isProbingExtensionStatus else { return }
+    isProbingExtensionStatus = true
+
+    let appexURL = embeddedExtensionURL()
+    let appexExists = FileManager.default.fileExists(atPath: appexURL.path)
+    let preferredPath = appexExists ? appexURL.path : nil
+
+    extensionProbeQueue.async { [weak self] in
+      var output = Self.runPluginkit(arguments: ["-m", "-v", "-A", "-i", Self.finderSyncExtensionBundleID])
+      if registerEmbeddedIfMissing, appexExists {
+        let normalizedAppexPath = appexURL.standardizedFileURL.path
+        if !output.contains(normalizedAppexPath) {
+          _ = Self.runPluginkit(arguments: ["-a", appexURL.path])
+          output = Self.runPluginkit(arguments: ["-m", "-v", "-A", "-i", Self.finderSyncExtensionBundleID])
+        }
       }
-      DispatchQueue.main.async {
-        self?.refreshExtensionStatus()
+
+      let parsed = FinderEnhancementPolicy.parseFinderExtensionState(
+        pluginkitOutput: output,
+        expectedBundleID: Self.finderSyncExtensionBundleID,
+        preferredExtensionPath: preferredPath
+      )
+
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.isProbingExtensionStatus = false
+        let finalState: FinderExtensionInstallState =
+          FIFinderSyncController.isExtensionEnabled ? .enabledActive : parsed
+        self.applyExtensionInstallState(finalState)
       }
+    }
+  }
+
+  private func applyExtensionInstallState(_ state: FinderExtensionInstallState) {
+    let applyBlock = { [weak self] in
+      guard let self else { return }
+      let changed = (Self.latestExtensionStatus != state)
+        || (self.isExtensionEnabled != state.isEnabled)
+        || (self.shadowedExtensionAppPath != state.shadowedAppPath)
+
+      Self.latestExtensionStatus = state
+      self.isExtensionEnabled = state.isEnabled
+      self.shadowedExtensionAppPath = state.shadowedAppPath
+
+      if changed {
+        if let shadowed = state.shadowedAppPath {
+          Logger.info(
+            "访达扩展已开启，当前由另一路径副本提供: \(shadowed)",
+            module: "FinderEnhancement"
+          )
+        }
+        NotificationCenter.default.post(name: Self.extensionStatusDidChangeNotification, object: nil)
+      }
+    }
+
+    if Thread.isMainThread {
+      applyBlock()
+    } else {
+      DispatchQueue.main.async(execute: applyBlock)
+    }
+  }
+
+  private static func runPluginkit(arguments: [String]) -> String {
+    let proc = Process()
+    let outPipe = Pipe()
+    let errPipe = Pipe()
+    proc.executableURL = URL(fileURLWithPath: "/usr/bin/pluginkit")
+    proc.arguments = arguments
+    proc.standardOutput = outPipe
+    proc.standardError = errPipe
+    do {
+      try proc.run()
+      let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+      proc.waitUntilExit()
+      return String(data: data, encoding: .utf8) ?? ""
+    } catch {
+      Logger.warning("pluginkit 执行失败: \(error.localizedDescription)", module: "FinderEnhancement")
+      return ""
     }
   }
 
@@ -466,7 +541,18 @@ final class FinderEnhancementCoordinator: ObservableObject {
       self?.handleHostFallbackMove(note: note)
     }
 
-    distributedObservers = [stateObs, createObs, moveObs]
+    let copyPathObs = center.addObserver(
+      forName: Notification.Name(FinderEnhancementPolicy.didCopyPathsNotification),
+      object: nil,
+      queue: .main
+    ) { [weak self] note in
+      self?.reloadCachedCutState()
+      let count = (note.userInfo?["count"] as? Int) ?? 1
+      let msg = count > 1 ? "已复制 \(count) 条路径" : "已复制路径"
+      ToastHUD.show(msg, duration: 1.2)
+    }
+
+    distributedObservers = [stateObs, createObs, moveObs, copyPathObs]
   }
 
   private func removeDistributedObservers() {
