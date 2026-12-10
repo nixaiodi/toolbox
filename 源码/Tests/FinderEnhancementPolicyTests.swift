@@ -203,6 +203,66 @@ enum FinderEnhancementPolicyTests {
       "非 Finder 前台绝对不能拦截 ⌘X"
     )
 
+    // 6. 右键「复制路径」格式化（去空、标准化、去重、多选换行）
+    assertEqual(
+      FinderEnhancementPolicy.formatCopiedPaths(from: []),
+      nil,
+      "空路径数组应返回 nil"
+    )
+    assertEqual(
+      FinderEnhancementPolicy.formatCopiedPaths(from: ["  ", "\n"]),
+      nil,
+      "纯空白路径应过滤后返回 nil"
+    )
+    assertEqual(
+      FinderEnhancementPolicy.formatCopiedPaths(from: ["/Users/test/Desktop/a.txt"]),
+      "/Users/test/Desktop/a.txt",
+      "单个文件路径应原样返回 POSIX 路径"
+    )
+    assertEqual(
+      FinderEnhancementPolicy.formatCopiedPaths(from: [
+        "/Users/test/Docs/",
+        "/Users/test/Docs",
+        "/Users/test/Notes/readme.md",
+        "/",
+      ]),
+      "/Users/test/Docs\n/Users/test/Notes/readme.md\n/",
+      "多路径应去除末尾斜杠并按原顺序去重换行拼接，且保留根目录 /"
+    )
+
+    // 7. pluginkit 扩展状态与多副本接管识别
+    let bundleID = "com.toolbox.app.FinderSync"
+    let currentExt = "/Users/chase/Build/工具箱.app/Contents/PlugIns/ToolboxFinderSync.appex"
+    let appsExt = "/Applications/工具箱.app/Contents/PlugIns/ToolboxFinderSync.appex"
+
+    assertEqual(
+      FinderEnhancementPolicy.parseFinderExtensionState(
+        pluginkitOutput: "     \(bundleID)(2.1.2)\tUUID1\t2026-12-10\t\(currentExt)\n-    \(bundleID)(2.1.2)\tUUID2\t2026-12-09\t\(appsExt)\n",
+        expectedBundleID: bundleID,
+        preferredExtensionPath: currentExt
+      ),
+      .disabled,
+      "无 + 前缀记录时应判定为未开启"
+    )
+    assertEqual(
+      FinderEnhancementPolicy.parseFinderExtensionState(
+        pluginkitOutput: "+    \(bundleID)(2.1.2)\tUUID1\t2026-12-10\t\(currentExt)\n",
+        expectedBundleID: bundleID,
+        preferredExtensionPath: currentExt
+      ),
+      .enabledActive,
+      "当前应用内嵌扩展有 + 启用记录时应判定为已就绪"
+    )
+    assertEqual(
+      FinderEnhancementPolicy.parseFinderExtensionState(
+        pluginkitOutput: "+    \(bundleID)(2.1.2)\tUUID2\t2026-12-09\t\(appsExt)\n     \(bundleID)(2.1.2)\tUUID1\t2026-12-10\t\(currentExt)\n",
+        expectedBundleID: bundleID,
+        preferredExtensionPath: currentExt
+      ),
+      .enabledOtherCopy(activeAppPath: "/Applications/工具箱.app"),
+      "其他路径副本持有 + 启用记录时仍应判定已开启并指明提供方应用路径"
+    )
+
     print("FinderEnhancementPolicyTests: all assertions passed")
   }
 }

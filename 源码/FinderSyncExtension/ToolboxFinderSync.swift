@@ -6,6 +6,7 @@
 // 提供：
 // 1. 新建文件（txt / md / json / docx / xlsx / pptx）
 // 2. 剪切与移动粘贴到此（与工具箱主应用 ⌘X / ⌘V 双向同步）
+// 3. 复制路径（单选/多选文件或文件夹 POSIX 路径，及空白处复制当前目录路径）
 
 import AppKit
 import FinderSync
@@ -116,6 +117,16 @@ final class ToolboxFinderSync: FIFinderSync {
       }
     }
 
+    let copyDirItem = NSMenuItem(
+      title: "复制当前路径",
+      action: #selector(handleCopyPath(_:)),
+      keyEquivalent: ""
+    )
+    copyDirItem.target = self
+    copyDirItem.representedObject = [targetDirectory]
+    copyDirItem.image = symbolImage("doc.on.doc")
+    menu.addItem(copyDirItem)
+
     return menu
   }
 
@@ -132,6 +143,17 @@ final class ToolboxFinderSync: FIFinderSync {
     cutItem.representedObject = selectedURLs
     cutItem.image = symbolImage("scissors")
     menu.addItem(cutItem)
+
+    let copyPathTitle = selectedURLs.count > 1 ? "复制路径 (\(selectedURLs.count) 项)" : "复制路径"
+    let copyPathItem = NSMenuItem(
+      title: copyPathTitle,
+      action: #selector(handleCopyPath(_:)),
+      keyEquivalent: ""
+    )
+    copyPathItem.target = self
+    copyPathItem.representedObject = selectedURLs
+    copyPathItem.image = symbolImage("doc.on.doc")
+    menu.addItem(copyPathItem)
 
     // 仅选中单个文件夹时，允许直接往该文件夹内移动粘贴或新建文件
     if selectedURLs.count == 1,
@@ -230,6 +252,35 @@ final class ToolboxFinderSync: FIFinderSync {
     let urls = (sender.representedObject as? [URL]) ?? FIFinderSyncController.default().selectedItemURLs() ?? []
     guard !urls.isEmpty else { return }
     FinderCutStateStore.writeCutItemsToPasteboard(urls, sourceKind: .contextMenu)
+  }
+
+  @objc private func handleCopyPath(_ sender: NSMenuItem) {
+    let controller = FIFinderSyncController.default()
+    var urls = (sender.representedObject as? [URL]) ?? controller.selectedItemURLs() ?? []
+    if urls.isEmpty, let targetDir = controller.targetedURL() {
+      urls = [targetDir]
+    }
+    let paths = urls.filter(\.isFileURL).map(\.path)
+    guard let formatted = FinderEnhancementPolicy.formatCopiedPaths(from: paths) else {
+      return
+    }
+
+    let pb = NSPasteboard.general
+    pb.clearContents()
+    pb.setString(formatted, forType: .string)
+    FinderCutStateStore.clear()
+
+    if isHostAppRunning() {
+      DistributedNotificationCenter.default().postNotificationName(
+        Notification.Name(FinderEnhancementPolicy.didCopyPathsNotification),
+        object: nil,
+        userInfo: [
+          "count": paths.count,
+          "firstPath": urls.first?.lastPathComponent ?? "",
+        ],
+        deliverImmediately: true
+      )
+    }
   }
 
   @objc private func handleMovePaste(_ sender: NSMenuItem) {
