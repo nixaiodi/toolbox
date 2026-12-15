@@ -60,4 +60,59 @@ enum MCOverlayWindowPolicy {
     }
     return false
   }
+
+  /// 判断窗口描述列表中是否包含任意宿主（WindowManager / Dock）创建的非壁纸窗口（不要求已 onscreen/升层）。
+  /// 用于 811 突发通道识别宿主刚创建但尚未升层上屏的覆盖窗，同时排除输入法/普通应用候选窗的误入。
+  static func containsAnyHostWindow(
+    in descriptions: [[String: Any]],
+    hostPids: Set<pid_t>
+  ) -> Bool {
+    guard !hostPids.isEmpty else { return false }
+    for w in descriptions {
+      guard let pid = w[kCGWindowOwnerPID as String] as? pid_t,
+            hostPids.contains(pid) else {
+        continue
+      }
+      let winName = w[kCGWindowName as String] as? String
+      if winName == "Wallpaper" { continue }
+      return true
+    }
+    return false
+  }
+
+  /// 判断窗口是否在 WindowServer 816 (`windowOrderedOut`) 的监听集内。
+  /// 必须同时覆盖临时突发监听集与持久宿主覆盖窗复用池，否则 `WindowManager` 复用池窗口退场时
+  /// 回调线程会直接丢弃 816 事件，导致 MC 无法收到退出信号。
+  static func isWatchedWindow(
+    _ wid: UInt32,
+    temporaryWids: [UInt32: TimeInterval],
+    persistentHostWids: Set<UInt32>
+  ) -> Bool {
+    temporaryWids[wid] != nil || persistentHostWids.contains(wid)
+  }
+
+  /// MC 覆盖层表面不可见时的失活判定结果。
+  enum AbsentDeactivationDecision: Equatable {
+    case keepActive
+    case scheduleConfirmation
+  }
+
+  /// 评估在 `exposeSurfacePresent() == false` 时 MC 会话的失活策略。
+  static func absentDeactivationDecision(
+    isSpaceRebuildWindow: Bool,
+    overlayGone: Bool?,
+    withinSignalGrace: Bool,
+    hasCachedContent: Bool
+  ) -> AbsentDeactivationDecision {
+    if isSpaceRebuildWindow {
+      return .keepActive
+    }
+    if let overlayGone {
+      // overlayGone == false：单屏等场景覆盖窗明确仍在场，禁止误杀；
+      // overlayGone == true：双通道一致确认宿主 layer 2–19 覆盖窗已全部退场，
+      // 不再被旧缩略图缓存或 2.5s 信号余晖锁死，交由 +0.6s 单发复检收口。
+      return overlayGone ? .scheduleConfirmation : .keepActive
+    }
+    return (withinSignalGrace || hasCachedContent) ? .keepActive : .scheduleConfirmation
+  }
 }

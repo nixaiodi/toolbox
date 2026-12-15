@@ -162,12 +162,26 @@ final class WindowServerEvents {
           }
         }
       }
+      var hostWindowHit = false
+      var confirmedNonHost = false
       if !levelHit {
+        let hosts = self.hostPids
+        if !hosts.isEmpty, let descriptions = MCOverlayWindowPolicy.windowDescriptions(for: Array(wids.prefix(5))) {
+          if MCOverlayWindowPolicy.containsAnyHostWindow(in: descriptions, hostPids: hosts) {
+            hostWindowHit = true
+          } else if !descriptions.isEmpty {
+            confirmedNonHost = true
+          }
+        }
+      }
+      if !levelHit && !hostWindowHit {
         let fallbackHostHit = !MCWindowSignal.shared.isAvailable && self.burstLooksLikeHostWindows(wids)
         guard hitGlobal || fallbackHostHit else {
-          // 未命中：wid 单独 insert 进 watch list（不打扰，不枚举不 IPC）；
-          // 根因 1 可观测性：Burst ignored 升为 INFO 并带缓冲状态（1s 节流防刷屏）
-          self.insertWatchedWids(wids)
+          // 已明确属于非宿主（如输入法候选窗/普通应用浮窗）时直接忽略，不污染 watch list；
+          // 仅对暂时查不到描述的窗口兜底插进 watch list 等 815
+          if !confirmedNonHost {
+            self.insertWatchedWids(wids)
+          }
           let t = Date().timeIntervalSince1970
           guard t - self.lastBurstIgnoredLogAt >= 1.0 else { return }
           lastBurstIgnoredLogAt = t
@@ -175,7 +189,7 @@ final class WindowServerEvents {
           return
         }
       }
-      Logger.info("MC 突发信号 global=\(hitGlobal) levelHit=\(levelHit) n=\(wids.count) → MC 立即探测", module: "MCDetect")
+      Logger.info("MC 突发信号 global=\(hitGlobal) levelHit=\(levelHit) hostHit=\(hostWindowHit) n=\(wids.count) → MC 立即探测", module: "MCDetect")
       self.refreshWatchList()
       self.onMCOverlayBurstLikely?()
     }
@@ -237,7 +251,11 @@ final class WindowServerEvents {
   fileprivate func isWatched(_ wid: UInt32) -> Bool {
     watchLock.lock()
     defer { watchLock.unlock() }
-    return watchedWids[wid] != nil
+    return MCOverlayWindowPolicy.isWatchedWindow(
+      wid,
+      temporaryWids: watchedWids,
+      persistentHostWids: hostWatchedWids
+    )
   }
 
   /// MC 信号宿主进程（macOS ≤26 Dock layer18；26/27+ WM layer16–19）
@@ -269,34 +287,49 @@ final class WindowServerEvents {
     return MCOverlayWindowPolicy.containsActiveHostMCOverlay(in: list, hostPids: hosts)
   }
 
-  /// 811 突发确认时调用：**枚举宿主进程全部窗口（含屏外）并全量 opt-in**——
-  /// 覆盖突发里前几个创建的窗口（逐个累加会漏，红点失效真机复现）。
+  /// 枚举宿主进程覆盖窗口并全量 opt-in：
+  /// 持久保留 WindowManager/Dock 的 layer 2–19 覆盖窗（macOS 26+ 会长期复用同一批 layer=17 窗口，
+  /// 不可受 45s TTL 清扫影响），同时过滤掉 Wallpaper 与台前调度常驻 layer=0 缩略图。
   func refreshWatchList() {
     guard let request = loadSkyLightSymbols().request else { return }
     let hosts = hostPids
     guard !hosts.isEmpty, let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] else {
       return
     }
-    var wids: [CGWindowID] = []
-    if let anchor = anchorWindow, anchor.windowNumber > 0 {
-      wids.append(CGWindowID(UInt32(anchor.windowNumber)))
-    }
+    var persistentHostWids: [CGWindowID] = []
     for w in list {
       guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, hosts.contains(pid),
             let num = w[kCGWindowNumber as String] as? Int else { continue }
-      wids.append(CGWindowID(UInt32(num)))
+      let winName = w[kCGWindowName as String] as? String
+      if winName == "Wallpaper" { continue }
+      let layer = w[kCGWindowLayer as String] as? Int ?? 0
+      let boundsDict = w[kCGWindowBounds as String] as? [String: Any]
+      let width = (boundsDict?["Width"] as? NSNumber)?.doubleValue ?? 0
+      let height = (boundsDict?["Height"] as? NSNumber)?.doubleValue ?? 0
+      // 保留 layer 2–19 的覆盖窗（含空闲期 on=false 的 layer=17 复用池）或 0×0 宿主待用空窗；
+      // 排除台前调度在屏幕边缘常驻的 layer=0 非零尺寸缩略图条，避免日常切应用误唤醒。
+      let isOverlayLayer = (2...19).contains(layer)
+      let isIdleZeroHostWindow = (layer == 0 && width <= 1 && height <= 1)
+      if isOverlayLayer || isIdleZeroHostWindow {
+        persistentHostWids.append(CGWindowID(UInt32(num)))
+      }
     }
-    guard !wids.isEmpty else { return }
     watchLock.lock()
-    let refreshedAt = Date().timeIntervalSince1970
-    var replaced: [UInt32: TimeInterval] = [:]
-    for w in wids { replaced[w] = refreshedAt }
-    watchedWids = replaced
+    let now = Date().timeIntervalSince1970
+    purgeWatchListLocked(now: now)
+    hostWatchedWids = Set(persistentHostWids)
+    var unionWids = Set(watchedWids.keys).union(hostWatchedWids)
+    if let anchor = anchorWindow, anchor.windowNumber > 0 {
+      unionWids.insert(CGWindowID(UInt32(anchor.windowNumber)))
+    }
+    var wids = Array(unionWids)
     watchLock.unlock()
+    guard !wids.isEmpty else { return }
+    lastWatchListRequestAt = now
     let status = wids.withUnsafeMutableBufferPointer { ptr -> CGError in
       request(CGS_CONNECTION, ptr.baseAddress!, Int32(ptr.count))
     }
-    Logger.info("watch list 已更新（\(wids.count) 个宿主窗口，status=\(status.rawValue)）", module: "MCDetect")
+    Logger.info("watch list 已更新（宿主 \(persistentHostWids.count) / 共 \(wids.count) 个，status=\(status.rawValue)）", module: "MCDetect")
   }
   /// 空间切换的风暴静默窗：1329/1401 会引发大量瞬时动画/快照窗口，0.5s 内忽略 create/destroy
   private var spaceTransitionUntil: TimeInterval = 0
@@ -389,8 +422,25 @@ final class WindowServerEvents {
     }
     optInAtLeastOneWindow()
     MCWindowSignal.shared.probe()
-    requestWatchList()
+    refreshWatchList()
+    if !screenObserverInstalled {
+      screenObserverInstalled = true
+      NotificationCenter.default.addObserver(
+        self,
+        selector: #selector(handleScreenParametersChanged),
+        name: NSApplication.didChangeScreenParametersNotification,
+        object: nil
+      )
+    }
     Logger.info("WindowServerEvents: notify procs registered on cid \(CGS_CONNECTION)", module: "MCDetect")
+  }
+
+  private var screenObserverInstalled = false
+
+  @objc private func handleScreenParametersChanged() {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+      self?.refreshWatchList()
+    }
   }
 
   /// 事件流的锚点窗口（自建 1×1 无边框窗，保证 wid 合法——app 的第一个窗口可能是
@@ -463,34 +513,36 @@ final class WindowServerEvents {
         let levelResult = MCWindowSignal.shared.mcLayerWindowLevel(cid: CGS_CONNECTION, wid: wid)
         if levelResult == true, isHostMCOverlayWindow(wid: wid) {
           // 第三通道：815 ordered-in + 宿主校验 + level 2–19 命中 → 直接发 MC 信号
-          //（覆盖窗升层晚于创建的形态；811 命中同样走这里）
+          // 同时将该 wid 固定为宿主持久监听，避免 45s TTL 过期后丢失复用窗口的 815
+          watchLock.lock()
+          hostWatchedWids.insert(wid)
+          watchLock.unlock()
           Logger.info("MC 覆盖窗命中（event=\(e.rawValue) wid=\(wid)）→ MC 信号", module: "MCDetect")
           onMCOverlayWindowSignal?()
           return
         }
         if e == .windowCreated {
-          watchLock.lock()
-          let insertAt = Date().timeIntervalSince1970
-          watchedWids[wid] = insertAt
-          // v7.5 ENERGY-E：TTL+上限清扫。原 >128 prune 只剔「level 查询失败」的
-          // wid——SLSGetWindowLevel 对死 wid 同样 success → 形同虚设，列表只增不
-          // 减（9/28 实测 360 个、811 35 次/分钟 → 打字/触控板功耗回归）。
-          purgeWatchListLocked(now: insertAt)
-          watchLock.unlock()
-          let now = insertAt
-          // MC-R2 门闩保留在「全量枚举」路径：refreshWatchList 语义的合并刷新
-          // 仍需 MC 激活。MC-R3 修复：idle 期 811 insert 后必须补增量 opt-in
-          //（纯 IPC，见 scheduleWatchListOptIn）——否则覆盖窗永不 opt-in，
-          // 815 永不投递，兜底环断（operit2 高 churn 应用下 MC 无法激活实证）。
-          if mcActiveProvider?() == true {
-            if now - lastWatchListRequestAt >= 0.5 {
-              lastWatchListRequestAt = now
-              requestWatchList()
+          let hosts = hostPids
+          var nonHostConfirmed = false
+          if !hosts.isEmpty, let descriptions = MCOverlayWindowPolicy.windowDescriptions(for: [wid]), !descriptions.isEmpty {
+            nonHostConfirmed = !MCOverlayWindowPolicy.containsAnyHostWindow(in: descriptions, hostPids: hosts)
+          }
+          if !nonHostConfirmed {
+            watchLock.lock()
+            let insertAt = Date().timeIntervalSince1970
+            watchedWids[wid] = insertAt
+            purgeWatchListLocked(now: insertAt)
+            watchLock.unlock()
+            if mcActiveProvider?() == true {
+              if insertAt - lastWatchListRequestAt >= 0.5 {
+                lastWatchListRequestAt = insertAt
+                requestWatchList()
+              } else {
+                scheduleWatchListRefresh()
+              }
             } else {
-              scheduleWatchListRefresh()
+              scheduleWatchListOptIn()
             }
-          } else {
-            scheduleWatchListOptIn()
           }
           surfaceRelevant = true
         } else if e == .windowOrderedIn {
@@ -498,12 +550,12 @@ final class WindowServerEvents {
           let wasWatched: Bool = isWatched(wid)
           if wasWatched {
             watchLock.lock()
-            watchedWids.removeValue(forKey: wid)
+            let removedTemp = watchedWids.removeValue(forKey: wid) != nil
             watchLock.unlock()
             // MC-R2 门闩保留：idle 期不触发全量枚举（移出 watch list 本身已在
             // 内存生效；WindowServer 侧多余 opt-in 由 notifyProc 按 watch list
             // 过滤，无害）。下次 requestWatchList REPLACE 全集会自然剔除该 wid。
-            if mcActiveProvider?() == true {
+            if removedTemp, mcActiveProvider?() == true {
               scheduleWatchListRefresh()
             }
             surfaceRelevant = true
@@ -536,8 +588,10 @@ final class WindowServerEvents {
   /// 事件投递随列表线性膨胀 → IME 候选窗 churn（打字）与系统窗 churn 直接变成
   /// 本应用功耗。MC 覆盖窗只在创建后数秒内升层（MC-R3 兜底环场景），过期 wid
   /// 永远不可能成为覆盖窗 → 按年龄出局 + 绝对上限逐最老。
+  /// 持久监听的宿主覆盖窗（WindowManager/Dock layer 2–19 复用池），不受 45s TTL 驱逐
+  private var hostWatchedWids: Set<UInt32> = []
   private var watchedWids: [UInt32: TimeInterval] = [:]
-  /// watch 条目年龄上限（秒）：覆盖窗升层发生在创建后数秒内，45s 远超兜底环需要
+  /// watch 条目年龄上限（秒）：临时窗口升层发生在创建后数秒内，45s 远超兜底环需要
   private let watchEntryTTL: TimeInterval = 45
   /// watch list 绝对上限：TTL 清扫后仍超限（极端 churn）按插入时刻逐最老
   private let watchListCap = 64
@@ -600,11 +654,13 @@ final class WindowServerEvents {
   /// 按 watch list 全集 opt-in（REPLACE 语义：只传增量会静默其余窗口，alt-tab 实测）
   private func requestWatchList() {
     guard let request = loadSkyLightSymbols().request else { return }
-    var wids = Array(watchedWids.keys)
+    watchLock.lock()
+    var unionWids = Set(watchedWids.keys).union(hostWatchedWids)
     if let anchor = anchorWindow, anchor.windowNumber > 0 {
-      let a = CGWindowID(UInt32(anchor.windowNumber))
-      if !wids.contains(a) { wids.insert(a, at: 0) }
+      unionWids.insert(CGWindowID(UInt32(anchor.windowNumber)))
     }
+    var wids = Array(unionWids)
+    watchLock.unlock()
     guard !wids.isEmpty else { return }
     let status = wids.withUnsafeMutableBufferPointer { ptr -> CGError in
       request(CGS_CONNECTION, ptr.baseAddress!, Int32(ptr.count))
@@ -612,12 +668,16 @@ final class WindowServerEvents {
     Logger.info("watch list 已更新（\(wids.count) 个，status=\(status.rawValue)）", module: "MCDetect")
   }
 
-  /// MC-R2 会话终止看门狗用：watched wids 只读快照（≤max 个，主线程调用）。
+  /// MC-R2 会话终止看门狗用：watched wids + 宿主覆盖窗只读快照（≤max 个，主线程调用）。
   /// 只取叶子 wid 值，不暴露 live 数据。
   func watchedWidsSnapshot(max: Int = 48) -> [UInt32] {
     watchLock.lock()
     defer { watchLock.unlock() }
-    return Array(watchedWids.keys.prefix(max))
+    var merged = Array(hostWatchedWids)
+    for wid in watchedWids.keys where !hostWatchedWids.contains(wid) {
+      merged.append(wid)
+    }
+    return Array(merged.prefix(max))
   }
 
   /// 合并节流：事件风暴只触发一次廉价检查；间隔由动态提供者决定

@@ -118,9 +118,9 @@ class MissionControlDetector: NSObject, ObservableObject {
       let name = w[kCGWindowOwnerName as String] as? String
       let winName = w[kCGWindowName as String] as? String
       if let wmPID, pid == wmPID {
-        // Wallpaper 永远在；其余 WM 覆盖窗 = MC/App Exposé 表面
-        if winName != "Wallpaper" { return true }
-        if layer >= 2, layer <= 19 { return true }
+        // Wallpaper 永远在（layer ≈ Int32.min），台前调度常驻缩略图条为 layer=0；
+        // 只有 layer 2–19 的非壁纸覆盖窗才是 MC/App Exposé 表面。
+        if winName != "Wallpaper", (2...19).contains(layer) { return true }
         continue
       }
       if let dockPID, pid == dockPID, layer == 18 { return true }
@@ -157,50 +157,25 @@ class MissionControlDetector: NSObject, ObservableObject {
       Logger.debug("Exposé surface appeared — activating", module: "MCDetect")
       performCheck()
     } else if !layersNow, wasPresent || isMissionControlActive {
-      // DOT-2b：信号激活后 layer 判据可能整场检不出（单屏样本不同）——
-      // 不能单靠 layer 灭活。有缩略图 / 刚收到信号则视为仍开着。
       if isMissionControlActive {
         let signalGrace = CFAbsoluteTimeGetCurrent() - lastMCSignalAt < 2.5
         let hasContent = !dockInspector.cachedThumbnailsSnapshot().isEmpty
-        if signalGrace || hasContent {
-          // MC-R2 会话终止看门狗（事件驱动，无常驻 Timer）：失活被余晖/陈旧缓存
-          // 抑制，但 MC 覆盖窗（watched level 2–19 单窗级查询）已连续 3 次全消失
-          // → 强制失活（挂死场景：MC 会话未正常终止、会话期 tap 长期残留）。
-          // 覆盖窗仍在场（level 命中/不可判）→ 复位计数，不误杀单屏 layer 漏检会话。
-          if !signalGrace {
-            if isSpaceRebuildWindow {
-              // 切桌面重建期免死：切换动画期层样本抖动，只复位不计数
-              watchdogSuppressedAbsent = 0
-            } else if mcOverlayWindowsGone() == true {
-              watchdogSuppressedAbsent += 1
-              if watchdogSuppressedAbsent >= 3 {
-                watchdogSuppressedAbsent = 0
-                Logger.info("会话终止看门狗：MC 覆盖窗连续 3 次全消失而失活被抑制 → 强制失活（摘挂死 tap）", module: "MCDetect")
-                deactivateMissionControl()
-                return
-              }
-            } else {
-              watchdogSuppressedAbsent = 0
-            }
-          }
-          consecutiveAbsentRounds = 0
+        let decision = MCOverlayWindowPolicy.absentDeactivationDecision(
+          isSpaceRebuildWindow: isSpaceRebuildWindow,
+          overlayGone: mcOverlayWindowsGone(),
+          withinSignalGrace: signalGrace,
+          hasCachedContent: hasContent
+        )
+        consecutiveAbsentRounds = 0
+        switch decision {
+        case .keepActive:
+          watchdogSuppressedAbsent = 0
+          return
+        case .scheduleConfirmation:
+          scheduleAbsentConfirmationIfNeeded()
           return
         }
       }
-      // MC 关闭：电平触发失活（2026-09-20 修复红点残留）——激活状态下见层消失即失活，
-      // 不要求边沿：exposeSurfacePresent 短暂抖动会丢掉边沿，退出信号将永久丢失。
-      // === MDI-1 根因二修正：事件计数制 → 时间跨度单发确认 ===
-      // 病根：旧实现要求「连续 2 次 tick 见层消失」才失活。tick 由 WindowServer 事件
-      // 驱动、间隔不定（MC 退出动画会连发一串 surfacesChanged），两次 tick 可能只隔
-      // 几十毫秒，**门限形同虚设**；且该路径直接调 deactivateMissionControl() 而
-      // **不打任何日志**——实证（测试角色独立复算，2026-09-28）：72 次 `RedDot
-      // session end` 中 **65 次**前 0.5s 内无任何 MC probe、其中 **61 次**会话
-      // 中途还有过 probe（= 会话被中途打断，根因二规模比初版估计更大），即由这条
-      // 静默路径结束（`Mission Control deactivated` 计数 = 0）。
-      // 会话 2–4s 被拆建一次 → 红点闪灭 + ⌘W 查询撞上不同会话（S2/S3 的抖动来源）。
-      // 改为：首次见层消失 → 起一次 +0.6s 单发复检（**非常驻 Timer**，R1 不变），
-      // 复检时独立重采 exposeSurfacePresent() + mcOverlayWindowsGone()，仍确认消失
-      // 才失活。跨 ≥0.6s 的确认窗能吸收退出动画的整段抖动。
       scheduleAbsentConfirmationIfNeeded()
     } else if layersNow && isMissionControlActive {
       // MC 持续打开：跳过 AX 遍历（布局由 hover 短缓存负责刷新）
@@ -605,6 +580,8 @@ class MissionControlDetector: NSObject, ObservableObject {
     absentConfirmPending = false  // MDI-1：作废在途复检（已在失活，避免二次触发）
     absentConfirmGeneration &+= 1
     watchdogSuppressedAbsent = 0  // MC-R2：失活即清零看门狗计数
+    burstProbeGeneration &+= 1    // 终止激活期遗留的补扫调度，防止退出后重触
+    lastMCSignalAt = 0            // 清除开场信号余晖，避免退场后误判 signalHot
     dockInspector.cancelScheduledRefresh()   // 退出后取消在途延迟重遍历（防脏缓存复活）
 
     if isMissionControlActive {
@@ -646,6 +623,10 @@ class MissionControlDetector: NSObject, ObservableObject {
     isSleeping = false
     installAXObserver()
     installDockRelaunchObserver()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+      guard let self, !self.isSleeping else { return }
+      WindowServerEvents.shared.refreshWatchList()
+    }
   }
 
   // MARK: - P-8：空间切换即时失活（事件驱动，双保险之一）
@@ -671,11 +652,18 @@ class MissionControlDetector: NSObject, ObservableObject {
       // 保持会话激活不误 endSession——旧桌面残留窗不得误画/误关。
       let layersPresent = exposeSurfacePresent()
       if !layersPresent {
-        // 可能是切换动画期层短暂消失；信号余晖内或重建窗口内则不灭（不误 endSession）
-        let signalGrace = CFAbsoluteTimeGetCurrent() - lastMCSignalAt < 2.5 || isSpaceRebuildWindow
+        // MC 退出后系统约 0.1~1.2s 会发 activeSpaceDidChangeNotification；
+        // 若覆盖窗已确认全退场，不可因旧缓存非空而误走 refreshForSpaceSwitch() 续命并重扫 WM AX 树。
+        let signalGrace = CFAbsoluteTimeGetCurrent() - lastMCSignalAt < 2.5
         let hasContent = !dockInspector.cachedThumbnailsSnapshot().isEmpty
-        if !signalGrace && !hasContent {
-          deactivateMissionControl()
+        let decision = MCOverlayWindowPolicy.absentDeactivationDecision(
+          isSpaceRebuildWindow: isSpaceRebuildWindow,
+          overlayGone: mcOverlayWindowsGone(),
+          withinSignalGrace: signalGrace,
+          hasCachedContent: hasContent
+        )
+        if decision == .scheduleConfirmation {
+          scheduleAbsentConfirmationIfNeeded()
           return
         }
       }
