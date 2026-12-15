@@ -45,7 +45,9 @@ final class ExternalDisplaySleepController: ObservableObject {
     let pixelWidth: Int
     let pixelHeight: Int
 
-    var resolutionText: String { "\(pixelWidth)×\(pixelHeight)" }
+    var resolutionText: String {
+      (pixelWidth > 1 && pixelHeight > 1) ? "\(pixelWidth)×\(pixelHeight)" : "已软件断开"
+    }
   }
 
   @Published private(set) var displays: [DisplayInfo] = []
@@ -78,6 +80,9 @@ final class ExternalDisplaySleepController: ObservableObject {
   private var started = false
   /// 操作世代号：防止「睡眠前 restore」后迟到的 DDC/结算回调把状态写错
   private var operationGeneration = 0
+  /// 休眠前重连失败或未及时上线时标记，待系统唤醒后自动补连
+  private var pendingWakeReconnect = false
+  private var wakeRetryWorkItem: DispatchWorkItem?
 
   private init() {
     softwareOnly = UserDefaults.standard.object(
@@ -199,6 +204,8 @@ final class ExternalDisplaySleepController: ObservableObject {
     }
 
     operationGeneration &+= 1
+    cancelWakeRetry()
+    pendingWakeReconnect = false
     let generation = operationGeneration
     isWorking = true
     lastMessage = nil
@@ -214,6 +221,8 @@ final class ExternalDisplaySleepController: ObservableObject {
   func wake() {
     guard isSleeping, !isWorking else { return }
     operationGeneration &+= 1
+    cancelWakeRetry()
+    pendingWakeReconnect = false
     let generation = operationGeneration
     isWorking = true
     lastMessage = nil
@@ -426,27 +435,32 @@ final class ExternalDisplaySleepController: ObservableObject {
 
   // MARK: - 系统生命周期与自愈
 
-  /// 退出 / SIGTERM / 系统睡眠前：同步恢复软断开连接或点亮 DDC，避免进程消失后留下黑屏/断屏
+  /// 退出 / SIGTERM 前：同步恢复软断开连接或点亮 DDC，避免进程消失后留下黑屏/断屏
   func restoreBeforeTermination() {
     operationGeneration &+= 1
+    cancelWakeRetry()
+    pendingWakeReconnect = false
     removeOverlays()
 
     if sleepingMode == .disconnected || !disconnectedRecords.isEmpty {
       let connector = ExternalDisplayConnector.shared
       let online = connector.onlineDisplayIDs()
-      let snapshots = connector.externalDisplaySnapshots()
+      let snapshots = connector.externalDisplaySnapshots(knownNames: knownNameMap(from: disconnectedRecords))
       let targetIDs = ExternalDisplayConnectionPolicy.reconnectTargetIDs(
         recorded: disconnectedRecords,
         onlineIDs: online,
         cgsSnapshots: snapshots
       ).map { CGDirectDisplayID($0) }
-      if !targetIDs.isEmpty {
-        _ = connector.setDisplays(targetIDs, enabled: true)
+      let committed = targetIDs.isEmpty ? true : connector.setDisplays(targetIDs, enabled: true)
+      if ExternalDisplayConnectionPolicy.terminationShouldClearPersisted(targetIDs: targetIDs, committed: committed) {
+        clearDisconnectedRecords()
+      } else {
+        Logger.warning(
+          "ExternalDisplaySleepController: 退出前重连失败 ids=\(targetIDs)，保留持久化记录待下次启动自愈",
+          module: "ExternalDisplay"
+        )
       }
-      disconnectedRecords = []
-      preservedBuiltInDisplayID = nil
-      preservedBuiltInMode = nil
-      clearDisconnectedRecords()
+      resetDisconnectedState(clearPersisted: false)
     }
 
     if hardwareCommandSent {
@@ -459,8 +473,220 @@ final class ExternalDisplaySleepController: ObservableObject {
     lastMessage = nil
   }
 
+  /// 系统休眠前：尝试恢复连接；若因 WindowServer 冻结（如 err=1014）未成功或未即时上线，
+  /// 保留台账与持久化记录，待系统唤醒后自动补连。
   func handleSystemWillSleep() {
-    restoreBeforeTermination()
+    operationGeneration &+= 1
+    cancelWakeRetry()
+    removeOverlays()
+
+    if hardwareCommandSent {
+      _ = ExternalDisplayDDC.shared.setPowerSynchronously(on: true)
+      hardwareCommandSent = false
+    }
+
+    guard sleepingMode == .disconnected || !disconnectedRecords.isEmpty else {
+      pendingWakeReconnect = false
+      sleepingMode = nil
+      isWorking = false
+      lastMessage = nil
+      return
+    }
+
+    let connector = ExternalDisplayConnector.shared
+    let onlineBefore = connector.onlineDisplayIDs()
+    let snapshots = connector.externalDisplaySnapshots(knownNames: knownNameMap(from: disconnectedRecords))
+    let outcome = ExternalDisplayConnectionPolicy.reconcileDisconnected(
+      recorded: disconnectedRecords,
+      onlineIDs: onlineBefore,
+      cgsSnapshots: snapshots
+    )
+
+    let remaining = outcome.remainingDisconnected
+    let targetIDs = ExternalDisplayConnectionPolicy.reconnectTargetIDs(
+      recorded: remaining,
+      onlineIDs: onlineBefore,
+      cgsSnapshots: snapshots
+    ).map { CGDirectDisplayID($0) }
+
+    let committed = targetIDs.isEmpty ? true : connector.setDisplays(targetIDs, enabled: true)
+    let onlineAfter = targetIDs.isEmpty ? onlineBefore : connector.onlineDisplayIDs()
+    let disposition = ExternalDisplayConnectionPolicy.sleepRecoveryDisposition(
+      recorded: remaining,
+      reconnectTargetIDs: targetIDs.map { UInt32($0) },
+      committed: committed,
+      onlineAfter: onlineAfter
+    )
+
+    switch disposition {
+    case .cleared:
+      pendingWakeReconnect = false
+      resetDisconnectedState(clearPersisted: true)
+      sleepingMode = nil
+      isWorking = false
+      lastMessage = nil
+    case .keepForWakeRetry:
+      disconnectedRecords = remaining
+      saveDisconnectedRecords(remaining)
+      pendingWakeReconnect = true
+      sleepingMode = .disconnected
+      isWorking = false
+      Logger.info(
+        "ExternalDisplaySleepController: 休眠前重连未即时完成（committed=\(committed) ids=\(targetIDs)），已保留台账待唤醒自动恢复",
+        module: "ExternalDisplay"
+      )
+    }
+  }
+
+  /// 系统唤醒后：若休眠前未能完成重连，分步自动补连；否则刷新显示器状态
+  func handleSystemDidWake() {
+    cancelWakeRetry()
+    let generation = operationGeneration
+
+    guard pendingWakeReconnect || sleepingMode == .disconnected || !disconnectedRecords.isEmpty else {
+      refreshDisplays()
+      probeHardwareAsync()
+      scheduleWakeRefresh(generation: generation, delay: 1.0)
+      return
+    }
+
+    Logger.info(
+      "ExternalDisplaySleepController: 检测到待恢复外接屏记录（\(disconnectedRecords.count) 块），准备唤醒后自动补连",
+      module: "ExternalDisplay"
+    )
+    scheduleWakeReconnect(generation: generation, attempt: 1, delay: 0.4)
+  }
+
+  private func cancelWakeRetry() {
+    wakeRetryWorkItem?.cancel()
+    wakeRetryWorkItem = nil
+  }
+
+  private func scheduleWakeRefresh(generation: Int, delay: TimeInterval) {
+    let item = DispatchWorkItem { [weak self] in
+      guard let self, generation == self.operationGeneration else { return }
+      self.wakeRetryWorkItem = nil
+      self.refreshDisplays()
+      self.probeHardwareAsync()
+    }
+    wakeRetryWorkItem = item
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+  }
+
+  private func scheduleWakeReconnect(generation: Int, attempt: Int, delay: TimeInterval) {
+    let item = DispatchWorkItem { [weak self] in
+      guard let self, generation == self.operationGeneration else { return }
+      self.wakeRetryWorkItem = nil
+      self.performWakeReconnectAttempt(generation: generation, attempt: attempt)
+    }
+    wakeRetryWorkItem = item
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+  }
+
+  private func performWakeReconnectAttempt(generation: Int, attempt: Int) {
+    guard generation == operationGeneration else { return }
+    let connector = ExternalDisplayConnector.shared
+    let online = connector.onlineDisplayIDs()
+    let snapshots = connector.externalDisplaySnapshots(knownNames: knownNameMap(from: disconnectedRecords))
+    let outcome = ExternalDisplayConnectionPolicy.reconcileDisconnected(
+      recorded: disconnectedRecords,
+      onlineIDs: online,
+      cgsSnapshots: snapshots
+    )
+
+    if outcome.remainingDisconnected.isEmpty {
+      finishWakeReconnectCleanup(
+        unpluggedOnly: !outcome.physicallyUnplugged.isEmpty && outcome.cameBackOnline.isEmpty
+      )
+      return
+    }
+
+    disconnectedRecords = outcome.remainingDisconnected
+    saveDisconnectedRecords(disconnectedRecords)
+
+    let targetIDs = ExternalDisplayConnectionPolicy.reconnectTargetIDs(
+      recorded: disconnectedRecords,
+      onlineIDs: online,
+      cgsSnapshots: snapshots
+    ).map { CGDirectDisplayID($0) }
+
+    guard !targetIDs.isEmpty else {
+      finishWakeReconnectCleanup(unpluggedOnly: false)
+      return
+    }
+
+    isWorking = true
+    let committed = connector.setDisplays(targetIDs, enabled: true)
+    Logger.info(
+      "ExternalDisplaySleepController: 唤醒补连第 \(attempt) 次提交 ids=\(targetIDs) committed=\(committed)",
+      module: "ExternalDisplay"
+    )
+
+    let verifyItem = DispatchWorkItem { [weak self] in
+      guard let self, generation == self.operationGeneration else { return }
+      self.wakeRetryWorkItem = nil
+      let onlineNow = ExternalDisplayConnector.shared.onlineDisplayIDs()
+      let snapshotsNow = ExternalDisplayConnector.shared.externalDisplaySnapshots(
+        knownNames: self.knownNameMap(from: self.disconnectedRecords)
+      )
+      let verifyOutcome = ExternalDisplayConnectionPolicy.reconcileDisconnected(
+        recorded: self.disconnectedRecords,
+        onlineIDs: onlineNow,
+        cgsSnapshots: snapshotsNow
+      )
+
+      if verifyOutcome.remainingDisconnected.isEmpty {
+        self.finishWakeReconnectCleanup(
+          unpluggedOnly: !verifyOutcome.physicallyUnplugged.isEmpty && verifyOutcome.cameBackOnline.isEmpty
+        )
+        Logger.info("ExternalDisplaySleepController: 唤醒后外接屏自动恢复完成", module: "ExternalDisplay")
+        return
+      }
+
+      self.disconnectedRecords = verifyOutcome.remainingDisconnected
+      self.saveDisconnectedRecords(self.disconnectedRecords)
+      self.isWorking = false
+
+      if attempt < 3 {
+        let nextDelay = attempt == 1 ? 1.2 : 2.0
+        self.scheduleWakeReconnect(generation: generation, attempt: attempt + 1, delay: nextDelay)
+      } else {
+        self.pendingWakeReconnect = false
+        self.sleepingMode = .disconnected
+        self.refreshDisplays()
+        self.lastMessage = "唤醒后未能自动重连外接屏，可点击「重连外接屏」恢复"
+        Logger.warning(
+          "ExternalDisplaySleepController: 唤醒补连 3 次后仍离线，保留断开态供手动重连",
+          module: "ExternalDisplay"
+        )
+      }
+    }
+    wakeRetryWorkItem = verifyItem
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: verifyItem)
+  }
+
+  private func finishWakeReconnectCleanup(unpluggedOnly: Bool) {
+    if !unpluggedOnly, let builtInID = preservedBuiltInDisplayID, let saved = preservedBuiltInMode {
+      _ = ExternalDisplayConnector.shared.restoreDisplayModeIfNeeded(saved, on: builtInID)
+    }
+    pendingWakeReconnect = false
+    resetDisconnectedState(clearPersisted: true)
+    sleepingMode = nil
+    isWorking = false
+    lastMessage = unpluggedOnly ? "外接显示器已物理拔出" : nil
+    refreshDisplays()
+    if !unpluggedOnly {
+      probeHardwareAsync()
+    }
+  }
+
+  private func resetDisconnectedState(clearPersisted: Bool) {
+    disconnectedRecords = []
+    preservedBuiltInDisplayID = nil
+    preservedBuiltInMode = nil
+    if clearPersisted {
+      clearDisconnectedRecords()
+    }
   }
 
   private func recoverPersistedDisconnectedDisplaysIfNeeded() {
@@ -551,6 +777,41 @@ final class ExternalDisplaySleepController: ObservableObject {
     if sleepingMode == .disconnected && onlineInfos.isEmpty && !disconnectedRecords.isEmpty {
       displays = disconnectedRecords.map {
         DisplayInfo(id: CGDirectDisplayID($0.displayID), name: $0.name, pixelWidth: $0.pixelWidth, pixelHeight: $0.pixelHeight)
+      }
+    } else if onlineInfos.isEmpty && disconnectedRecords.isEmpty && sleepingMode == nil && disconnectAvailable {
+      let connector = ExternalDisplayConnector.shared
+      let orphaned = ExternalDisplayConnectionPolicy.orphanedDisabledDisplays(
+        onlineIDs: connector.onlineDisplayIDs(),
+        cgsSnapshots: connector.externalDisplaySnapshots()
+      )
+      if !orphaned.isEmpty {
+        let adopted = orphaned.map {
+          ExternalDisplayIdentity(
+            displayID: $0.displayID,
+            vendorNumber: $0.vendorNumber,
+            modelNumber: $0.modelNumber,
+            serialNumber: $0.serialNumber,
+            unitNumber: $0.unitNumber,
+            name: $0.name.isEmpty ? "外接显示器" : $0.name,
+            pixelWidth: $0.pixelWidth,
+            pixelHeight: $0.pixelHeight
+          )
+        }
+        disconnectedRecords = adopted
+        saveDisconnectedRecords(adopted)
+        sleepingMode = .disconnected
+        displays = adopted.map {
+          DisplayInfo(id: CGDirectDisplayID($0.displayID), name: $0.name, pixelWidth: $0.pixelWidth, pixelHeight: $0.pixelHeight)
+        }
+        if lastMessage == nil {
+          lastMessage = "检测到被软件断开的外接屏，可点击「重连外接屏」恢复"
+        }
+        Logger.info(
+          "ExternalDisplaySleepController: 兜底识别到 \(adopted.count) 块离线物理外接屏 ids=\(adopted.map(\.displayID))",
+          module: "ExternalDisplay"
+        )
+      } else {
+        displays = onlineInfos
       }
     } else {
       displays = onlineInfos

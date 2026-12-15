@@ -213,7 +213,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
   @objc private func systemDidWake() {
     isSleeping = false
-    // 开盖时：恢复所有组件
+    // 开盖时：恢复所有组件（含补救休眠前未能及时完成重连的外接屏）
+    ExternalDisplaySleepController.shared.handleSystemDidWake()
     edgeDockCoordinator?.resume()
     scrollWheelFlipper?.resume()
     finderEnhancementCoordinator?.resume()

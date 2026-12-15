@@ -18,6 +18,9 @@ struct ExternalDisplayConnectionPolicyTests {
     testStartupRecoveryIgnoresEmptyOrAlreadyOnline()
     testIdentityPersistenceRoundTrip()
     testModeRestoreDetectionAndMatching()
+    testSleepRecoveryDispositionKeepsRecordsOnFailureOrPendingOnline()
+    testTerminationShouldClearPersistedOnlyWhenCommittedOrEmpty()
+    testOrphanedDisabledDisplaysFiltersOnlineAndEmptyPipes()
     print("ExternalDisplayConnectionPolicyTests: 全部通过")
   }
 
@@ -205,6 +208,80 @@ struct ExternalDisplayConnectionPolicyTests {
     precondition(
       ExternalDisplayConnectionPolicy.bestMatchingModeIndex(for: target1710, in: [fallback1470, loDPI1710, shiftedID1710]) == 2,
       "ioID 变化时应回退到同逻辑+物理像素分辨率的 HiDPI 模式，不能误选 LoDPI"
+    )
+  }
+
+  private static func testSleepRecoveryDispositionKeepsRecordsOnFailureOrPendingOnline() {
+    let redmi = makeRedmi(id: 2)
+
+    precondition(
+      ExternalDisplayConnectionPolicy.sleepRecoveryDisposition(
+        recorded: [redmi],
+        reconnectTargetIDs: [2],
+        committed: false,
+        onlineAfter: [1]
+      ) == .keepForWakeRetry,
+      "休眠前 CGCompleteDisplayConfiguration 失败（如 err=1014）必须保留台账待唤醒补连"
+    )
+
+    precondition(
+      ExternalDisplayConnectionPolicy.sleepRecoveryDisposition(
+        recorded: [redmi],
+        reconnectTargetIDs: [2],
+        committed: true,
+        onlineAfter: [1]
+      ) == .keepForWakeRetry,
+      "提交成功但外接屏尚未进 online 列表时，也必须保留台账待唤醒核验"
+    )
+
+    precondition(
+      ExternalDisplayConnectionPolicy.sleepRecoveryDisposition(
+        recorded: [redmi],
+        reconnectTargetIDs: [2],
+        committed: true,
+        onlineAfter: [1, 2]
+      ) == .cleared,
+      "目标全部已在 online 列表中时允许清空断开台账"
+    )
+
+    precondition(
+      ExternalDisplayConnectionPolicy.sleepRecoveryDisposition(
+        recorded: [redmi],
+        reconnectTargetIDs: [],
+        committed: true,
+        onlineAfter: [1]
+      ) == .cleared,
+      "无待恢复目标时允许清空台账"
+    )
+  }
+
+  private static func testTerminationShouldClearPersistedOnlyWhenCommittedOrEmpty() {
+    precondition(
+      !ExternalDisplayConnectionPolicy.terminationShouldClearPersisted(targetIDs: [2], committed: false),
+      "退出前重连失败时不得删除持久化自愈记录"
+    )
+    precondition(
+      ExternalDisplayConnectionPolicy.terminationShouldClearPersisted(targetIDs: [2], committed: true),
+      "退出前重连提交成功时应清除持久化自愈记录"
+    )
+    precondition(
+      ExternalDisplayConnectionPolicy.terminationShouldClearPersisted(targetIDs: [], committed: false),
+      "无待恢复目标时可清除持久化自愈记录"
+    )
+  }
+
+  private static func testOrphanedDisabledDisplaysFiltersOnlineAndEmptyPipes() {
+    let redmiOffline = makeRedmi(id: 2)
+    let onlineExt = makeRedmi(id: 4, serial: 99)
+    let emptyPipe = makeEmptyPipe(id: 3)
+
+    let orphans = ExternalDisplayConnectionPolicy.orphanedDisabledDisplays(
+      onlineIDs: [1, 4],
+      cgsSnapshots: [onlineExt, redmiOffline, emptyPipe]
+    )
+    precondition(
+      orphans == [redmiOffline],
+      "兜底识别只能捞出离线且具备物理硬件指纹的外接屏，绝不能误触 online 屏或空管线"
     )
   }
 }

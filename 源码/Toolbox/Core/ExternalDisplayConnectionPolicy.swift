@@ -50,6 +50,14 @@ enum ExternalDisplayPreferredAction: Equatable {
   case blackoutFallback
 }
 
+/// 休眠前尝试恢复外接屏后的台账处置策略
+enum ExternalDisplaySleepRecoveryDisposition: Equatable {
+  /// 目标屏已在线或无需恢复，可清空断开台账
+  case cleared
+  /// 提交失败（如 err=1014）或尚未上线，保留台账待系统唤醒后补连
+  case keepForWakeRetry
+}
+
 /// 屏幕参数变化时对「已软件断开显示器」的对账结果
 struct ExternalDisplayReconcileOutcome: Equatable {
   let remainingDisconnected: [ExternalDisplayIdentity]
@@ -212,6 +220,37 @@ enum ExternalDisplayConnectionPolicy {
       }
     }
     return ids
+  }
+
+  /// 休眠前尝试重连后判定是否可清理断开台账（防止 err=1014 或未完成握手时误删记录）
+  static func sleepRecoveryDisposition(
+    recorded: [ExternalDisplayIdentity],
+    reconnectTargetIDs: [UInt32],
+    committed: Bool,
+    onlineAfter: Set<UInt32>
+  ) -> ExternalDisplaySleepRecoveryDisposition {
+    guard !recorded.isEmpty, !reconnectTargetIDs.isEmpty else { return .cleared }
+    guard committed else { return .keepForWakeRetry }
+    let allOnline = reconnectTargetIDs.allSatisfy { onlineAfter.contains($0) }
+    return allOnline ? .cleared : .keepForWakeRetry
+  }
+
+  /// 应用退出前恢复时，仅当无待恢复目标或提交成功才允许清除持久化自愈记录
+  static func terminationShouldClearPersisted(
+    targetIDs: [UInt32],
+    committed: Bool
+  ) -> Bool {
+    targetIDs.isEmpty || committed
+  }
+
+  /// 识别「当前未记录在案、不在 online 列表、但 WindowServer 仍有物理硬件指纹」的孤立已禁用外接屏
+  static func orphanedDisabledDisplays(
+    onlineIDs: Set<UInt32>,
+    cgsSnapshots: [ExternalDisplayIdentity]
+  ) -> [ExternalDisplayIdentity] {
+    cgsSnapshots.filter { snapshot in
+      snapshot.isPhysicalHardwarePresent && !onlineIDs.contains(snapshot.displayID)
+    }
   }
 
   private static func matchSnapshot(
