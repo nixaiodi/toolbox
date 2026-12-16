@@ -547,7 +547,8 @@ final class FinderEnhancementCoordinator: ObservableObject {
       queue: .main
     ) { [weak self] note in
       self?.reloadCachedCutState()
-      let count = (note.userInfo?["count"] as? Int) ?? 1
+      let feedback = FinderCutStateStore.consumeCopyPathsFeedback()
+      let count = feedback?.count ?? (note.userInfo?["count"] as? Int) ?? 1
       let msg = count > 1 ? "已复制 \(count) 条路径" : "已复制路径"
       ToastHUD.show(msg, duration: 1.2)
     }
@@ -596,10 +597,25 @@ final class FinderEnhancementCoordinator: ObservableObject {
   }
 
   private func handleHostFallbackCreateFile(note: Notification) {
-    guard let info = note.userInfo,
-          let rawTemplate = info["template"] as? String,
-          let template = FinderNewFileTemplate(rawValue: rawTemplate),
-          let dirPath = info["directoryPath"] as? String else {
+    let request = FinderCutStateStore.consumeCreateFileRequest()
+    let resolvedTemplate: FinderNewFileTemplate?
+    let resolvedDirPath: String?
+
+    if let request {
+      resolvedTemplate = request.template
+      resolvedDirPath = request.directoryPath
+    } else if let info = note.userInfo,
+              let rawTemplate = info["template"] as? String,
+              let dirPath = info["directoryPath"] as? String {
+      resolvedTemplate = FinderNewFileTemplate(rawValue: rawTemplate)
+      resolvedDirPath = dirPath
+    } else {
+      resolvedTemplate = nil
+      resolvedDirPath = nil
+    }
+
+    guard let template = resolvedTemplate, let dirPath = resolvedDirPath, !dirPath.isEmpty else {
+      Logger.warning("收到新建文件请求但负载无效或已过期", module: "FinderEnhancement")
       return
     }
     let dirURL = URL(fileURLWithPath: dirPath, isDirectory: true)
@@ -621,13 +637,17 @@ final class FinderEnhancementCoordinator: ObservableObject {
         if fm.fileExists(atPath: appexTemplatesURL.path) {
           try fm.copyItem(at: appexTemplatesURL, to: destURL)
         } else {
+          Logger.error("内置模板不存在: \(appexTemplatesURL.path)", module: "FinderEnhancement")
+          ToastHUD.show("新建文件失败：找不到内置模板")
           return
         }
       } else {
         try (template.initialTextData ?? Data()).write(to: destURL, options: .atomic)
       }
+      Logger.info("访达新建文件成功: \(destURL.path)", module: "FinderEnhancement")
       NSWorkspace.shared.activateFileViewerSelecting([destURL])
     } catch {
+      Logger.warning("访达新建文件失败 (\(destURL.path)): \(error.localizedDescription)", module: "FinderEnhancement")
       ToastHUD.show("新建文件失败：\(error.localizedDescription)")
     }
   }

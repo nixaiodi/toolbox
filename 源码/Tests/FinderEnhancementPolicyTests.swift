@@ -37,6 +37,21 @@ enum FinderEnhancementPolicyTests {
     assertEqual(FinderNewFileTemplate.docx.bundledTemplateFileName, "template.docx", "docx 应绑定最小模板资源")
     assertEqual(FinderNewFileTemplate.xlsx.bundledTemplateFileName, "template.xlsx", "xlsx 应绑定最小模板资源")
     assertEqual(FinderNewFileTemplate.pptx.bundledTemplateFileName, "template.pptx", "pptx 应绑定最小模板资源")
+    assertEqual(
+      FinderEnhancementPolicy.resolveNewFileTemplate(tag: 0, title: "纯文本 (.txt)"),
+      .txt,
+      "即使 XPC 菜单回调丢失 tag/representedObject，也应能通过标题准确还原 .txt 模板"
+    )
+    assertEqual(
+      FinderEnhancementPolicy.resolveNewFileTemplate(tag: 4, title: ""),
+      .docx,
+      "标题缺失时应通过 1-based tag 准确还原模板"
+    )
+    assertEqual(
+      FinderEnhancementPolicy.resolveNewFileTemplate(tag: 0, title: "不存在"),
+      nil,
+      "无效 tag 与无效标题应返回 nil"
+    )
 
     // 2. 重名防覆盖与大小写不敏感校验
     assertEqual(
@@ -261,6 +276,40 @@ enum FinderEnhancementPolicyTests {
       ),
       .enabledOtherCopy(activeAppPath: "/Applications/工具箱.app"),
       "其他路径副本持有 + 启用记录时仍应判定已开启并指明提供方应用路径"
+    )
+
+    // 8. 跨进程新建文件与复制路径桥接负载校验
+    let req = FinderCreateFileRequest(
+      templateRawValue: "docx",
+      directoryPath: "/Users/test/Documents",
+      createdAt: now
+    )
+    assertEqual(req.template, .docx, "有效模板 rawValue 应正确解析")
+    assertTrue(req.isValid(now: now + 5), "有效期内的新建请求应有效")
+    assertFalse(
+      req.isValid(now: now + FinderCreateFileRequest.maxLifetimeSeconds + 1),
+      "超期的新建请求应失效，避免陈旧剪贴板误触发"
+    )
+    assertFalse(
+      FinderCreateFileRequest(templateRawValue: "unknown", directoryPath: "/Users/test", createdAt: now)
+        .isValid(now: now),
+      "非法模板名必须判定无效"
+    )
+    assertFalse(
+      FinderCreateFileRequest(templateRawValue: "txt", directoryPath: "", createdAt: now)
+        .isValid(now: now),
+      "空目标目录必须判定无效"
+    )
+
+    let copyFb = FinderCopyPathsFeedback(count: 2, firstName: "a.txt", createdAt: now)
+    assertTrue(copyFb.isValid(now: now + 1), "有效期内且 count > 0 的复制反馈应有效")
+    assertFalse(
+      FinderCopyPathsFeedback(count: 0, firstName: "", createdAt: now).isValid(now: now),
+      "count <= 0 的复制反馈应无效"
+    )
+    assertFalse(
+      copyFb.isValid(now: now + FinderCopyPathsFeedback.maxLifetimeSeconds + 1),
+      "超期的复制反馈应失效"
     )
 
     print("FinderEnhancementPolicyTests: all assertions passed")

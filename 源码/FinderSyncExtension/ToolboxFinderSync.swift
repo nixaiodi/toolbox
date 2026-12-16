@@ -16,6 +16,8 @@ import Foundation
 final class ToolboxFinderSync: FIFinderSync {
 
   private var mountObservers: [NSObjectProtocol] = []
+  private var lastContainerDirectory: URL?
+  private var lastSelectedDirectory: URL?
 
   override init() {
     super.init()
@@ -95,8 +97,9 @@ final class ToolboxFinderSync: FIFinderSync {
   }
 
   private func buildContainerMenu(targetDirectory: URL) -> NSMenu {
+    lastContainerDirectory = targetDirectory
     let menu = NSMenu(title: "")
-    menu.addItem(makeNewFileMenuItem(targetDirectory: targetDirectory))
+    menu.addItem(makeNewFileMenuItem(targetDirectory: targetDirectory, inSelectedFolder: false))
 
     if let cutState = FinderCutStateStore.loadValidState() {
       let movable = FinderEnhancementPolicy.movablePaths(
@@ -178,23 +181,29 @@ final class ToolboxFinderSync: FIFinderSync {
         }
       }
 
-      menu.addItem(makeNewFileMenuItem(targetDirectory: singleURL))
+      lastSelectedDirectory = singleURL
+      menu.addItem(makeNewFileMenuItem(targetDirectory: singleURL, inSelectedFolder: true))
     }
 
     return menu
   }
 
-  private func makeNewFileMenuItem(targetDirectory: URL) -> NSMenuItem {
+  private func makeNewFileMenuItem(targetDirectory: URL, inSelectedFolder: Bool) -> NSMenuItem {
     let rootItem = NSMenuItem(title: "新建文件", action: nil, keyEquivalent: "")
     rootItem.image = symbolImage("doc.badge.plus")
 
+    let actionSelector = inSelectedFolder
+      ? #selector(handleCreateFileInSelectedFolder(_:))
+      : #selector(handleCreateFileInContainer(_:))
+
     let submenu = NSMenu(title: "新建文件")
-    for template in FinderNewFileTemplate.allCases {
+    for (index, template) in FinderNewFileTemplate.allCases.enumerated() {
       let item = NSMenuItem(
         title: template.displayName,
-        action: #selector(handleCreateFile(_:)),
+        action: actionSelector,
         keyEquivalent: ""
       )
+      item.tag = index + 1
       item.target = self
       item.image = symbolImage(template.symbolName)
       item.representedObject = CreateFilePayload(
@@ -210,10 +219,41 @@ final class ToolboxFinderSync: FIFinderSync {
 
   // MARK: - Actions
 
-  @objc private func handleCreateFile(_ sender: NSMenuItem) {
-    guard let payload = sender.representedObject as? CreateFilePayload else { return }
-    let targetDir = payload.targetDirectory
-    let template = payload.template
+  /// 容器空白处右键新建文件（注意：FIFinderSync 跨 XPC 菜单回调会重建 NSMenuItem 且不携带 representedObject）
+  @objc private func handleCreateFileInContainer(_ sender: NSMenuItem) {
+    let payload = sender.representedObject as? CreateFilePayload
+    guard let template = payload?.template
+      ?? FinderEnhancementPolicy.resolveNewFileTemplate(tag: sender.tag, title: sender.title) else {
+      return
+    }
+    let controller = FIFinderSyncController.default()
+    guard let targetDir = payload?.targetDirectory ?? controller.targetedURL() ?? lastContainerDirectory,
+          targetDir.isFileURL else {
+      return
+    }
+    executeCreateFile(template: template, targetDir: targetDir)
+  }
+
+  /// 选中单个文件夹右键在其内部新建文件
+  @objc private func handleCreateFileInSelectedFolder(_ sender: NSMenuItem) {
+    let payload = sender.representedObject as? CreateFilePayload
+    guard let template = payload?.template
+      ?? FinderEnhancementPolicy.resolveNewFileTemplate(tag: sender.tag, title: sender.title) else {
+      return
+    }
+    let controller = FIFinderSyncController.default()
+    let selectedFolder = controller.selectedItemURLs()?.first(where: isDirectoryURL)
+    guard let targetDir = payload?.targetDirectory
+      ?? selectedFolder
+      ?? lastSelectedDirectory
+      ?? controller.targetedURL(),
+      targetDir.isFileURL else {
+      return
+    }
+    executeCreateFile(template: template, targetDir: targetDir)
+  }
+
+  private func executeCreateFile(template: FinderNewFileTemplate, targetDir: URL) {
 
     // 主应用运行中时优先交由非沙盒主应用执行（免受 TCC/Sandbox 目录写限制且自带重名顺延）
     if isHostAppRunning() {
@@ -271,14 +311,9 @@ final class ToolboxFinderSync: FIFinderSync {
     FinderCutStateStore.clear()
 
     if isHostAppRunning() {
-      DistributedNotificationCenter.default().postNotificationName(
-        Notification.Name(FinderEnhancementPolicy.didCopyPathsNotification),
-        object: nil,
-        userInfo: [
-          "count": paths.count,
-          "firstPath": urls.first?.lastPathComponent ?? "",
-        ],
-        deliverImmediately: true
+      FinderCutStateStore.postCopyPathsFeedback(
+        count: paths.count,
+        firstName: urls.first?.lastPathComponent ?? ""
       )
     }
   }
@@ -328,14 +363,9 @@ final class ToolboxFinderSync: FIFinderSync {
   }
 
   private func requestHostCreateFile(template: FinderNewFileTemplate, targetDirectory: URL) {
-    DistributedNotificationCenter.default().postNotificationName(
-      Notification.Name(FinderEnhancementPolicy.requestCreateNewFileNotification),
-      object: nil,
-      userInfo: [
-        "template": template.rawValue,
-        "directoryPath": targetDirectory.path,
-      ],
-      deliverImmediately: true
+    FinderCutStateStore.postCreateFileRequest(
+      template: template,
+      directoryPath: targetDirectory.path
     )
   }
 

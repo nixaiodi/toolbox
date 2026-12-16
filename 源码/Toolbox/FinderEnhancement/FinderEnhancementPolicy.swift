@@ -80,6 +80,41 @@ enum FinderNewFileTemplate: String, CaseIterable, Codable, Equatable {
   }
 }
 
+/// 访达新建文件跨进程请求负载（通过命名剪贴板传递，避免沙盒剥离/拦截分布式通知 userInfo）
+struct FinderCreateFileRequest: Codable, Equatable {
+  let templateRawValue: String
+  let directoryPath: String
+  let createdAt: TimeInterval
+
+  /// 单次菜单点击到主应用消费的合理最长有效期（60 秒，防止陈旧请求误触发）
+  static let maxLifetimeSeconds: TimeInterval = 60
+
+  var template: FinderNewFileTemplate? {
+    FinderNewFileTemplate(rawValue: templateRawValue)
+  }
+
+  func isValid(now: TimeInterval) -> Bool {
+    guard template != nil, !directoryPath.isEmpty else { return false }
+    let elapsed = now - createdAt
+    return elapsed >= -5 && elapsed <= Self.maxLifetimeSeconds
+  }
+}
+
+/// 访达复制路径跨进程反馈负载（通过命名剪贴板传递）
+struct FinderCopyPathsFeedback: Codable, Equatable {
+  let count: Int
+  let firstName: String
+  let createdAt: TimeInterval
+
+  static let maxLifetimeSeconds: TimeInterval = 60
+
+  func isValid(now: TimeInterval) -> Bool {
+    guard count > 0 else { return false }
+    let elapsed = now - createdAt
+    return elapsed >= -5 && elapsed <= Self.maxLifetimeSeconds
+  }
+}
+
 /// 访达剪切状态快照（与系统剪贴板 changeCount 绑定）
 struct FinderCutState: Codable, Equatable {
   enum SourceKind: String, Codable, Equatable {
@@ -163,6 +198,18 @@ enum FinderEnhancementPolicy {
     "AXSearchField",
     "AXWebArea",
   ]
+
+  /// 根据菜单项 tag（1-based）或标题解析对应的新建文件模板（跨 XPC 回调时 representedObject 会丢失，不可依赖）
+  static func resolveNewFileTemplate(tag: Int, title: String) -> FinderNewFileTemplate? {
+    if let byTitle = FinderNewFileTemplate.allCases.first(where: { $0.displayName == title }) {
+      return byTitle
+    }
+    let index = tag - 1
+    if index >= 0 && index < FinderNewFileTemplate.allCases.count {
+      return FinderNewFileTemplate.allCases[index]
+    }
+    return nil
+  }
 
   /// 根据已有文件名集合生成不冲突的新文件名（APFS 默认大小写不敏感，按小写比较）
   static func uniqueFilename(

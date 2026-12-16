@@ -16,6 +16,8 @@ enum FinderCutStateStore {
   static let sharedSuiteName = "com.toolbox.app"
   private static let cutStatePasteboardName = NSPasteboard.Name("com.toolbox.finder.cut-state")
   private static let prefsPasteboardName = NSPasteboard.Name("com.toolbox.finder.prefs")
+  private static let createFilePasteboardName = NSPasteboard.Name("com.toolbox.finder.create-file")
+  private static let copyPathsPasteboardName = NSPasteboard.Name("com.toolbox.finder.copy-paths")
   private static let jsonPasteboardType = NSPasteboard.PasteboardType("com.toolbox.finder.json")
   private static let prefsPasteboardType = NSPasteboard.PasteboardType("com.toolbox.finder.active")
 
@@ -77,6 +79,89 @@ enum FinderCutStateStore {
       return nil
     }
     return state
+  }
+
+  /// 发送「新建文件」跨进程请求（负载写入命名剪贴板，分布式通知不带 userInfo 以免被 App Sandbox 拦截）
+  static func postCreateFileRequest(
+    template: FinderNewFileTemplate,
+    directoryPath: String,
+    now: TimeInterval = Date().timeIntervalSince1970
+  ) {
+    let request = FinderCreateFileRequest(
+      templateRawValue: template.rawValue,
+      directoryPath: directoryPath,
+      createdAt: now
+    )
+    postBridgePayload(
+      request,
+      pasteboardName: createFilePasteboardName,
+      notificationName: FinderEnhancementPolicy.requestCreateNewFileNotification
+    )
+  }
+
+  /// 读取并消费最新的「新建文件」跨进程请求
+  static func consumeCreateFileRequest(now: TimeInterval = Date().timeIntervalSince1970) -> FinderCreateFileRequest? {
+    guard let request = consumeBridgePayload(FinderCreateFileRequest.self, pasteboardName: createFilePasteboardName),
+          request.isValid(now: now) else {
+      return nil
+    }
+    return request
+  }
+
+  /// 发送「已复制路径」跨进程轻提示请求（负载写入命名剪贴板，分布式通知不带 userInfo）
+  static func postCopyPathsFeedback(
+    count: Int,
+    firstName: String,
+    now: TimeInterval = Date().timeIntervalSince1970
+  ) {
+    let feedback = FinderCopyPathsFeedback(
+      count: count,
+      firstName: firstName,
+      createdAt: now
+    )
+    postBridgePayload(
+      feedback,
+      pasteboardName: copyPathsPasteboardName,
+      notificationName: FinderEnhancementPolicy.didCopyPathsNotification
+    )
+  }
+
+  /// 读取并消费最新的「已复制路径」反馈负载
+  static func consumeCopyPathsFeedback(now: TimeInterval = Date().timeIntervalSince1970) -> FinderCopyPathsFeedback? {
+    guard let feedback = consumeBridgePayload(FinderCopyPathsFeedback.self, pasteboardName: copyPathsPasteboardName),
+          feedback.isValid(now: now) else {
+      return nil
+    }
+    return feedback
+  }
+
+  /// 沙盒扩展发送的分布式通知必须保持 object/userInfo 为 nil（否则 macOS _CFXNotificationPostXPC 会静默丢弃）
+  private static func postBridgePayload<T: Encodable>(
+    _ payload: T,
+    pasteboardName: NSPasteboard.Name,
+    notificationName: String
+  ) {
+    guard let data = try? JSONEncoder().encode(payload) else { return }
+    let pb = NSPasteboard(name: pasteboardName)
+    pb.clearContents()
+    pb.setData(data, forType: jsonPasteboardType)
+    DistributedNotificationCenter.default().postNotificationName(
+      Notification.Name(notificationName),
+      object: nil,
+      userInfo: nil,
+      deliverImmediately: true
+    )
+  }
+
+  private static func consumeBridgePayload<T: Decodable>(
+    _ type: T.Type,
+    pasteboardName: NSPasteboard.Name
+  ) -> T? {
+    let pb = NSPasteboard(name: pasteboardName)
+    let data = pb.data(forType: jsonPasteboardType)
+    pb.clearContents()
+    guard let data else { return nil }
+    return try? JSONDecoder().decode(type, from: data)
   }
 
   /// 将文件列表写入系统剪贴板并记录剪切状态（供 FinderSync 右键「剪切」调用）
