@@ -80,6 +80,41 @@ enum FinderNewFileTemplate: String, CaseIterable, Codable, Equatable {
   }
 }
 
+/// 访达新建文件跨进程请求负载（通过命名剪贴板传递，避免沙盒剥离/拦截分布式通知 userInfo）
+struct FinderCreateFileRequest: Codable, Equatable {
+  let templateRawValue: String
+  let directoryPath: String
+  let createdAt: TimeInterval
+
+  /// 单次菜单点击到主应用消费的合理最长有效期（60 秒，防止陈旧请求误触发）
+  static let maxLifetimeSeconds: TimeInterval = 60
+
+  var template: FinderNewFileTemplate? {
+    FinderNewFileTemplate(rawValue: templateRawValue)
+  }
+
+  func isValid(now: TimeInterval) -> Bool {
+    guard template != nil, !directoryPath.isEmpty else { return false }
+    let elapsed = now - createdAt
+    return elapsed >= -5 && elapsed <= Self.maxLifetimeSeconds
+  }
+}
+
+/// 访达复制路径跨进程反馈负载（通过命名剪贴板传递）
+struct FinderCopyPathsFeedback: Codable, Equatable {
+  let count: Int
+  let firstName: String
+  let createdAt: TimeInterval
+
+  static let maxLifetimeSeconds: TimeInterval = 60
+
+  func isValid(now: TimeInterval) -> Bool {
+    guard count > 0 else { return false }
+    let elapsed = now - createdAt
+    return elapsed >= -5 && elapsed <= Self.maxLifetimeSeconds
+  }
+}
+
 /// 访达剪切状态快照（与系统剪贴板 changeCount 绑定）
 struct FinderCutState: Codable, Equatable {
   enum SourceKind: String, Codable, Equatable {

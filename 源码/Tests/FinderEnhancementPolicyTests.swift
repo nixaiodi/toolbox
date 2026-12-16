@@ -263,6 +263,40 @@ enum FinderEnhancementPolicyTests {
       "其他路径副本持有 + 启用记录时仍应判定已开启并指明提供方应用路径"
     )
 
+    // 8. 跨进程新建文件与复制路径桥接负载校验
+    let req = FinderCreateFileRequest(
+      templateRawValue: "docx",
+      directoryPath: "/Users/test/Documents",
+      createdAt: now
+    )
+    assertEqual(req.template, .docx, "有效模板 rawValue 应正确解析")
+    assertTrue(req.isValid(now: now + 5), "有效期内的新建请求应有效")
+    assertFalse(
+      req.isValid(now: now + FinderCreateFileRequest.maxLifetimeSeconds + 1),
+      "超期的新建请求应失效，避免陈旧剪贴板误触发"
+    )
+    assertFalse(
+      FinderCreateFileRequest(templateRawValue: "unknown", directoryPath: "/Users/test", createdAt: now)
+        .isValid(now: now),
+      "非法模板名必须判定无效"
+    )
+    assertFalse(
+      FinderCreateFileRequest(templateRawValue: "txt", directoryPath: "", createdAt: now)
+        .isValid(now: now),
+      "空目标目录必须判定无效"
+    )
+
+    let copyFb = FinderCopyPathsFeedback(count: 2, firstName: "a.txt", createdAt: now)
+    assertTrue(copyFb.isValid(now: now + 1), "有效期内且 count > 0 的复制反馈应有效")
+    assertFalse(
+      FinderCopyPathsFeedback(count: 0, firstName: "", createdAt: now).isValid(now: now),
+      "count <= 0 的复制反馈应无效"
+    )
+    assertFalse(
+      copyFb.isValid(now: now + FinderCopyPathsFeedback.maxLifetimeSeconds + 1),
+      "超期的复制反馈应失效"
+    )
+
     print("FinderEnhancementPolicyTests: all assertions passed")
   }
 }

@@ -271,14 +271,9 @@ final class ToolboxFinderSync: FIFinderSync {
     FinderCutStateStore.clear()
 
     if isHostAppRunning() {
-      DistributedNotificationCenter.default().postNotificationName(
-        Notification.Name(FinderEnhancementPolicy.didCopyPathsNotification),
-        object: nil,
-        userInfo: [
-          "count": paths.count,
-          "firstPath": urls.first?.lastPathComponent ?? "",
-        ],
-        deliverImmediately: true
+      FinderCutStateStore.postCopyPathsFeedback(
+        count: paths.count,
+        firstName: urls.first?.lastPathComponent ?? ""
       )
     }
   }
@@ -328,14 +323,9 @@ final class ToolboxFinderSync: FIFinderSync {
   }
 
   private func requestHostCreateFile(template: FinderNewFileTemplate, targetDirectory: URL) {
-    DistributedNotificationCenter.default().postNotificationName(
-      Notification.Name(FinderEnhancementPolicy.requestCreateNewFileNotification),
-      object: nil,
-      userInfo: [
-        "template": template.rawValue,
-        "directoryPath": targetDirectory.path,
-      ],
-      deliverImmediately: true
+    FinderCutStateStore.postCreateFileRequest(
+      template: template,
+      directoryPath: targetDirectory.path
     )
   }
 
