@@ -199,6 +199,18 @@ enum FinderEnhancementPolicy {
     "AXWebArea",
   ]
 
+  /// 根据菜单项 tag（1-based）或标题解析对应的新建文件模板（跨 XPC 回调时 representedObject 会丢失，不可依赖）
+  static func resolveNewFileTemplate(tag: Int, title: String) -> FinderNewFileTemplate? {
+    if let byTitle = FinderNewFileTemplate.allCases.first(where: { $0.displayName == title }) {
+      return byTitle
+    }
+    let index = tag - 1
+    if index >= 0 && index < FinderNewFileTemplate.allCases.count {
+      return FinderNewFileTemplate.allCases[index]
+    }
+    return nil
+  }
+
   /// 根据已有文件名集合生成不冲突的新文件名（APFS 默认大小写不敏感，按小写比较）
   static func uniqueFilename(
     baseName: String,

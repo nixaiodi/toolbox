@@ -37,6 +37,21 @@ enum FinderEnhancementPolicyTests {
     assertEqual(FinderNewFileTemplate.docx.bundledTemplateFileName, "template.docx", "docx 应绑定最小模板资源")
     assertEqual(FinderNewFileTemplate.xlsx.bundledTemplateFileName, "template.xlsx", "xlsx 应绑定最小模板资源")
     assertEqual(FinderNewFileTemplate.pptx.bundledTemplateFileName, "template.pptx", "pptx 应绑定最小模板资源")
+    assertEqual(
+      FinderEnhancementPolicy.resolveNewFileTemplate(tag: 0, title: "纯文本 (.txt)"),
+      .txt,
+      "即使 XPC 菜单回调丢失 tag/representedObject，也应能通过标题准确还原 .txt 模板"
+    )
+    assertEqual(
+      FinderEnhancementPolicy.resolveNewFileTemplate(tag: 4, title: ""),
+      .docx,
+      "标题缺失时应通过 1-based tag 准确还原模板"
+    )
+    assertEqual(
+      FinderEnhancementPolicy.resolveNewFileTemplate(tag: 0, title: "不存在"),
+      nil,
+      "无效 tag 与无效标题应返回 nil"
+    )
 
     // 2. 重名防覆盖与大小写不敏感校验
     assertEqual(
