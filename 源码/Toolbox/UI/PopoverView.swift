@@ -5,22 +5,22 @@
 
 import SwiftUI
 
-/// Popover 选中标签（5 页签布局：常用 / 剪贴板 / 截图 / 监控 / 调度中心）
+/// Popover 选中标签（5 页签布局：监控 / 常用 / 剪贴板 / 截图 / 调度中心）
 enum PopoverTab: Int, CaseIterable {
-  case common = 0
-  case clipboard = 1
-  case screenshot = 2
-  case monitor = 3
+  case monitor = 0
+  case common = 1
+  case clipboard = 2
+  case screenshot = 3
   case missionControl = 4
 
   static let selectTabNotification = Notification.Name("com.toolbox.popover.selectTab")
 
   var title: String {
     switch self {
+    case .monitor: return "监控"
     case .common: return "常用"
     case .clipboard: return "剪贴板"
     case .screenshot: return "截图"
-    case .monitor: return "监控"
     case .missionControl: return "调度中心"
     }
   }
@@ -32,7 +32,7 @@ struct PopoverView: View {
   @ObservedObject var accessibilityService: AccessibilityService
   @ObservedObject var settingsService: SettingsService
 
-  @State private var selectedTab: PopoverTab = .common
+  @State private var selectedTab: PopoverTab = .monitor
   @State private var showWelcome = !UserDefaults.standard.bool(forKey: AppSettings.hasSeenWelcome)
 
   private var visibleTabs: [PopoverTab] {

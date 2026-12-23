@@ -28,7 +28,7 @@ struct SystemMonitorTabView: View {
     VStack(spacing: 10) {
       statusBarSwitchCard
       runningAppsCard
-      uninstallerEntryCard
+      toolsEntryCard
     }
     .onAppear {
       metricsService.setProcessPanelVisible(true)
@@ -198,7 +198,7 @@ struct SystemMonitorTabView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
           }
-          .frame(height: 244)
+          .frame(height: 204)
         }
       }
     }
@@ -309,40 +309,77 @@ struct SystemMonitorTabView: View {
     }
   }
 
-  // MARK: - 3. 软件卸载器入口
+  // MARK: - 3. 工具入口（卸载软件 + 磁盘分析）
 
-  private var uninstallerEntryCard: some View {
+  private var toolsEntryCard: some View {
     GlassCard {
-      Button(action: {
-        AppUninstallerWindowController.shared.show()
-      }) {
-        HStack(spacing: 10) {
-          Image(systemName: "trash.square.fill")
-            .font(.system(size: 17))
-            .foregroundColor(Color(red: 1.0, green: 0.45, blue: 0.42))
-            .frame(width: 26, height: 26)
-            .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.08)))
+      VStack(spacing: 0) {
+        Button(action: {
+          AppUninstallerWindowController.shared.show()
+        }) {
+          HStack(spacing: 10) {
+            Image(systemName: "trash.square.fill")
+              .font(.system(size: 17))
+              .foregroundColor(Color(red: 1.0, green: 0.45, blue: 0.42))
+              .frame(width: 26, height: 26)
+              .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.08)))
 
-          VStack(alignment: .leading, spacing: 1) {
-            Text("卸载软件")
-              .font(.system(size: 12.5, weight: .medium))
-              .foregroundColor(.white)
-            Text("扫描关联文件夹，支持勾选、全选与彻底删除")
-              .font(.system(size: 10))
-              .foregroundColor(.white.opacity(0.55))
+            VStack(alignment: .leading, spacing: 1) {
+              Text("卸载软件")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundColor(.white)
+              Text("扫描关联文件夹，支持勾选、全选与彻底删除")
+                .font(.system(size: 10))
+                .foregroundColor(.white.opacity(0.55))
+            }
+
+            Spacer()
+
+            Image(systemName: "chevron.right")
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundColor(.white.opacity(0.45))
           }
-
-          Spacer()
-
-          Image(systemName: "chevron.right")
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundColor(.white.opacity(0.45))
+          .padding(.horizontal, 12)
+          .padding(.vertical, 9)
+          .contentShape(Rectangle())
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .contentShape(Rectangle())
+        .buttonStyle(.plain)
+
+        Divider()
+          .background(Color.white.opacity(0.08))
+          .padding(.horizontal, 12)
+
+        Button(action: {
+          DiskAnalyzerWindowController.shared.show()
+        }) {
+          HStack(spacing: 10) {
+            Image(systemName: "internaldrive.fill")
+              .font(.system(size: 15))
+              .foregroundColor(Color(red: 0.36, green: 0.78, blue: 1.0))
+              .frame(width: 26, height: 26)
+              .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.08)))
+
+            VStack(alignment: .leading, spacing: 1) {
+              Text("磁盘分析")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundColor(.white)
+              Text("可视化扫描硬盘空间，定位占用最大的文件夹")
+                .font(.system(size: 10))
+                .foregroundColor(.white.opacity(0.55))
+            }
+
+            Spacer()
+
+            Image(systemName: "chevron.right")
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundColor(.white.opacity(0.45))
+          }
+          .padding(.horizontal, 12)
+          .padding(.vertical, 9)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
       }
-      .buttonStyle(.plain)
     }
   }
 }

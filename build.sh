@@ -345,6 +345,15 @@ swiftc \
 "$UNINSTALL_POLICY_TEST_BINARY"
 rm -f "$UNINSTALL_POLICY_TEST_BINARY"
 
+# Run the disk analyzer policy gate（3.0：APFS 跳过规则、危险路径保护、旭日图扇区与节点扣减）.
+DISK_POLICY_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-diskpolicy-tests"
+swiftc \
+  "$SRC_DIR/SystemMonitor/DiskAnalyzerPolicy.swift" \
+  "$TEST_DIR/DiskAnalyzerPolicyTests.swift" \
+  -o "$DISK_POLICY_TEST_BINARY"
+"$DISK_POLICY_TEST_BINARY"
+rm -f "$DISK_POLICY_TEST_BINARY"
+
 # ============================================================
 # 截图模块回归门禁（F3，原轻截图 SelfTest 并入）：
 # 82 个像素级/坐标语义用例（外接屏基准、渲染方向、橡皮擦时序、序号回收等

@@ -264,6 +264,14 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     uninstallItem.target = self
     menu.addItem(uninstallItem)
 
+    let diskItem = NSMenuItem(
+      title: "磁盘分析…",
+      action: #selector(openDiskAnalyzerAction),
+      keyEquivalent: ""
+    )
+    diskItem.target = self
+    menu.addItem(diskItem)
+
     let autoLaunchTitle = AutoLaunchService.shared.isEnabled ? "取消开机自动启动" : "开机自动启动"
     let autoLaunchItem = NSMenuItem(
       title: autoLaunchTitle,
@@ -435,6 +443,10 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
 
   @objc private func openUninstallerAction() {
     AppUninstallerWindowController.shared.show()
+  }
+
+  @objc private func openDiskAnalyzerAction() {
+    DiskAnalyzerWindowController.shared.show()
   }
 
   @objc private func toggleAutoLaunch() {
