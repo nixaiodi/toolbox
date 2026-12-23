@@ -33,6 +33,7 @@ final class SystemMetricsCollector: @unchecked Sendable {
 
   private var lastCPUTicks: CPUTicks?
   private var lastNetSample: (inBytes: UInt64, outBytes: UInt64, timestamp: CFAbsoluteTime)?
+  private var iconCache: [String: NSImage] = [:]
   private let totalPhysicalBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
 
   /// 采集当前内存占用
@@ -144,6 +145,11 @@ final class SystemMetricsCollector: @unchecked Sendable {
     lastNetSample = nil
   }
 
+  /// 释放进程图标缓存（面板关闭时调用，避免常驻内存滞留）
+  func clearIconCache() {
+    iconCache.removeAll()
+  }
+
   /// 采集当前正在运行的 GUI 应用（聚合其主进程与同 Bundle 内 Helper 子进程内存）
   func collectRunningApps(limit: Int = 20) -> [RunningAppItem] {
     // 1. 先收集所有常规/菜单栏运行中 GUI 应用元信息
@@ -213,7 +219,14 @@ final class SystemMetricsCollector: @unchecked Sendable {
 
       let displayName = matchedApp?.localizedName
         ?? URL(fileURLWithPath: usage.appBundlePath).deletingPathExtension().lastPathComponent
-      let icon = matchedApp?.icon ?? NSWorkspace.shared.icon(forFile: usage.appBundlePath)
+      let icon: NSImage?
+      if let cached = iconCache[usage.appBundlePath] {
+        icon = cached
+      } else {
+        let fetched = matchedApp?.icon ?? NSWorkspace.shared.icon(forFile: usage.appBundlePath)
+        iconCache[usage.appBundlePath] = fetched
+        icon = fetched
+      }
       let repPID = matchedApp?.processIdentifier ?? usage.representativePID
 
       items.append(

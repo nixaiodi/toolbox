@@ -65,7 +65,8 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     if !popover.isShown {
       showPopover()
     } else {
-      SystemMetricsService.shared.setProcessPanelVisible(true)
+      SystemMetricsService.shared.setPopoverShown(true)
+      SystemMetricsService.shared.setMonitorTabSelected(true)
     }
   }
 
@@ -465,16 +466,18 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
   // MARK: - NSPopoverDelegate
 
   func popoverDidShow(_ notification: Notification) {
+    SystemMetricsService.shared.setPopoverShown(true)
     Logger.info("Popover shown", module: "MenuBar")
   }
 
   func popoverWillClose(_ notification: Notification) {
     HelpTooltipPanel.shared.hideAll()
+    SystemMetricsService.shared.setPopoverShown(false)
   }
 
   func popoverDidClose(_ notification: Notification) {
     HelpTooltipPanel.shared.hideAll()
-    SystemMetricsService.shared.setProcessPanelVisible(false)
+    SystemMetricsService.shared.setPopoverShown(false)
     Logger.info("Popover closed", module: "MenuBar")
   }
 }

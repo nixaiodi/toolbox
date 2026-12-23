@@ -31,10 +31,10 @@ struct SystemMonitorTabView: View {
       toolsEntryCard
     }
     .onAppear {
-      metricsService.setProcessPanelVisible(true)
+      metricsService.setMonitorTabSelected(true)
     }
     .onDisappear {
-      metricsService.setProcessPanelVisible(false)
+      metricsService.setMonitorTabSelected(false)
       hoveredAppID = nil
       hoveredInfoAppID = nil
     }

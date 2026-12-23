@@ -936,8 +936,14 @@ final class DiskAnalyzerWindowController: NSObject, NSWindowDelegate {
   }
 
   func windowWillClose(_ notification: Notification) {
-    viewModel?.cancelScan()
-    window = nil
-    viewModel = nil
+    autoreleasepool {
+      viewModel?.cancelScan()
+      viewModel?.rootNode = nil
+      viewModel?.currentNode = nil
+      viewModel?.slices = []
+      window?.contentViewController = nil
+      window = nil
+      viewModel = nil
+    }
   }
 }

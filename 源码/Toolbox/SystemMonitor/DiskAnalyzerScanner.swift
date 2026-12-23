@@ -247,50 +247,61 @@ final class DiskAnalyzerScanner {
     var directFiles: [DiskNode] = []
     var smallBytes: UInt64 = 0
     var smallCount = 0
+    var batchFiles = 0
+    var batchBytes: UInt64 = 0
+    var lastSeenFilePath = url.path
 
     for entryURL in entries {
       if isCancelled { break }
-      if DiskAnalyzerPolicy.shouldSkipPath(entryURL.path, scanRoot: scanRoot) { continue }
-      guard let values = try? entryURL.resourceValues(forKeys: keySet) else {
-        recordRestricted()
-        continue
-      }
-      if values.isSymbolicLink == true { continue }
-      if let rootVol = rootVolumeID, let curVol = values.volumeIdentifier as? NSObject, curVol != rootVol {
-        continue
-      }
-
-      if values.isDirectory == true {
-        let sub = scanDirectory(
-          url: entryURL,
-          depth: depth + 1,
-          scanRoot: scanRoot,
-          rootVolumeID: rootVolumeID,
-          onProgress: onProgress
-        )
-        if sub.sizeBytes > 0 {
-          sub.parent = node
-          childDirs.append(sub)
+      autoreleasepool {
+        if DiskAnalyzerPolicy.shouldSkipPath(entryURL.path, scanRoot: scanRoot) { return }
+        guard let values = try? entryURL.resourceValues(forKeys: keySet) else {
+          recordRestricted()
+          return
         }
-      } else if values.isRegularFile == true {
-        let bytes = UInt64(max(0, values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize ?? 0))
-        recordFile(bytes: bytes, path: entryURL.path, onProgress: onProgress)
-        if bytes >= minDirectFileBytes {
-          let fNode = DiskNode(
-            path: entryURL.path,
-            name: entryURL.lastPathComponent,
-            isDirectory: false,
-            sizeBytes: bytes,
-            fileCount: 1
+        if values.isSymbolicLink == true { return }
+        if let rootVol = rootVolumeID, let curVol = values.volumeIdentifier as? NSObject, curVol != rootVol {
+          return
+        }
+
+        if values.isDirectory == true {
+          let sub = scanDirectory(
+            url: entryURL,
+            depth: depth + 1,
+            scanRoot: scanRoot,
+            rootVolumeID: rootVolumeID,
+            onProgress: onProgress
           )
-          fNode.parent = node
-          directFiles.append(fNode)
-        } else {
-          smallBytes = smallBytes &+ bytes
-          smallCount += 1
+          if sub.sizeBytes > 0 {
+            sub.parent = node
+            childDirs.append(sub)
+          }
+        } else if values.isRegularFile == true {
+          let bytes = UInt64(max(0, values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize ?? 0))
+          batchFiles += 1
+          batchBytes = batchBytes &+ bytes
+          lastSeenFilePath = entryURL.path
+          if batchFiles >= 256 {
+            flushBatch(files: &batchFiles, bytes: &batchBytes, path: lastSeenFilePath, onProgress: onProgress)
+          }
+          if bytes >= minDirectFileBytes {
+            let fNode = DiskNode(
+              path: entryURL.path,
+              name: entryURL.lastPathComponent,
+              isDirectory: false,
+              sizeBytes: bytes,
+              fileCount: 1
+            )
+            fNode.parent = node
+            directFiles.append(fNode)
+          } else {
+            smallBytes = smallBytes &+ bytes
+            smallCount += 1
+          }
         }
       }
     }
+    flushBatch(files: &batchFiles, bytes: &batchBytes, path: lastSeenFilePath, onProgress: onProgress)
 
     // 仅保留最大的前 maxDirectFilesPerFolder 个直属文件，其余聚合防止前端卡顿
     directFiles.sort { $0.sizeBytes > $1.sizeBytes }
@@ -350,25 +361,34 @@ final class DiskAnalyzerScanner {
       return (0, 0)
     }
 
+    var batchFiles = 0
+    var batchBytes: UInt64 = 0
     for case let fileURL as URL in enumerator {
       if isCancelled { break }
-      if DiskAnalyzerPolicy.shouldSkipPath(fileURL.path, scanRoot: scanRoot) {
-        enumerator.skipDescendants()
-        continue
-      }
-      guard let values = try? fileURL.resourceValues(forKeys: keySet) else { continue }
-      if values.isSymbolicLink == true { continue }
-      if let rootVol = rootVolumeID, let curVol = values.volumeIdentifier as? NSObject, curVol != rootVol {
-        enumerator.skipDescendants()
-        continue
-      }
-      if values.isRegularFile == true {
-        let bytes = UInt64(max(0, values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize ?? 0))
-        totalBytes = totalBytes &+ bytes
-        totalFiles += 1
-        recordFile(bytes: bytes, path: url.path, onProgress: onProgress)
+      autoreleasepool {
+        if DiskAnalyzerPolicy.shouldSkipPath(fileURL.path, scanRoot: scanRoot) {
+          enumerator.skipDescendants()
+          return
+        }
+        guard let values = try? fileURL.resourceValues(forKeys: keySet) else { return }
+        if values.isSymbolicLink == true { return }
+        if let rootVol = rootVolumeID, let curVol = values.volumeIdentifier as? NSObject, curVol != rootVol {
+          enumerator.skipDescendants()
+          return
+        }
+        if values.isRegularFile == true {
+          let bytes = UInt64(max(0, values.totalFileAllocatedSize ?? values.fileAllocatedSize ?? values.fileSize ?? 0))
+          totalBytes = totalBytes &+ bytes
+          totalFiles += 1
+          batchFiles += 1
+          batchBytes = batchBytes &+ bytes
+          if batchFiles >= 256 {
+            flushBatch(files: &batchFiles, bytes: &batchBytes, path: url.path, onProgress: onProgress)
+          }
+        }
       }
     }
+    flushBatch(files: &batchFiles, bytes: &batchBytes, path: url.path, onProgress: onProgress)
 
     return (totalBytes, totalFiles)
   }
@@ -379,15 +399,29 @@ final class DiskAnalyzerScanner {
     lock.unlock()
   }
 
+  /// 线程局部批量合并进度：每 256 个文件或目录结束才加锁一次，大幅降低多核锁竞争
+  private func flushBatch(files: inout Int, bytes: inout UInt64, path: String, onProgress: @escaping (DiskScanProgress) -> Void) {
+    guard files > 0 else { return }
+    let f = files
+    let b = bytes
+    files = 0
+    bytes = 0
+    recordFilesBatch(count: f, bytes: b, path: path, onProgress: onProgress)
+  }
+
   private func recordFile(bytes: UInt64, path: String, onProgress: @escaping (DiskScanProgress) -> Void) {
+    recordFilesBatch(count: 1, bytes: bytes, path: path, onProgress: onProgress)
+  }
+
+  private func recordFilesBatch(count: Int, bytes: UInt64, path: String, onProgress: @escaping (DiskScanProgress) -> Void) {
     let shouldPush: Bool
     let snapshot: DiskScanProgress?
     lock.lock()
-    totalFilesCounter += 1
+    totalFilesCounter += count
     totalBytesCounter = totalBytesCounter &+ bytes
     latestPath = path
     let now = CFAbsoluteTimeGetCurrent()
-    if now - lastProgressPushTime >= 0.14 {
+    if now - lastProgressPushTime >= 0.18 {
       lastProgressPushTime = now
       shouldPush = true
       snapshot = DiskScanProgress(

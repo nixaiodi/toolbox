@@ -1,7 +1,7 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
 // SystemMetricsService.swift
-// 系统监控按需调度服务（严格遵守 R1：关闭/休眠/锁屏即停表，0 驻留）
+// 系统监控按需调度服务（严格遵守 R1：关闭/休眠/息屏/锁屏即停表，0 驻留；变更合并去重）
 
 import AppKit
 import Combine
@@ -11,6 +11,9 @@ import Foundation
 final class SystemMetricsService: ObservableObject {
 
   static let shared = SystemMetricsService()
+
+  /// 状态栏读数单次合并通知（仅在至少一个展示级数值变化时回调，避免逐属性 4 连重绘）
+  var onStatusBarMetricsUpdated: (() -> Void)?
 
   // MARK: - Published Snapshots
 
@@ -24,8 +27,14 @@ final class SystemMetricsService: ObservableObject {
 
   private var settingsService: SettingsService?
   private var cancellables = Set<AnyCancellable>()
-  private var isProcessPanelVisible = false
+  private var isMonitorTabSelected = false
+  private var isPopoverShown = false
   private var isSuspended = false
+  private var isScreenLocked = false
+
+  private var isProcessPanelVisible: Bool {
+    isPopoverShown && isMonitorTabSelected
+  }
 
   // MARK: - Timer & Worker
 
@@ -34,6 +43,7 @@ final class SystemMetricsService: ObservableObject {
   private var timer: Timer?
   private var tickCount: Int = 0
   private var isSamplingInFlight = false
+  private var lastStatusBarSignature: String = ""
 
   private init() {}
 
@@ -68,13 +78,43 @@ final class SystemMetricsService: ObservableObject {
     center.addObserver(self, selector: #selector(handleResumeNotification), name: NSWorkspace.didWakeNotification, object: nil)
     center.addObserver(self, selector: #selector(handleResumeNotification), name: NSWorkspace.screensDidWakeNotification, object: nil)
 
+    // 锁屏停表 / 解锁恢复：避免人离开锁屏但屏幕未熄灭期间空转唤醒
+    let dist = DistributedNotificationCenter.default()
+    dist.addObserver(self, selector: #selector(handleScreenLocked), name: Notification.Name("com.apple.screenIsLocked"), object: nil)
+    dist.addObserver(self, selector: #selector(handleScreenUnlocked), name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+
     evaluateTimerState(triggerImmediateSample: true)
   }
 
-  /// 「监控」Tab 显示或隐藏时调用；关闭时立即释放进程列表刷新需求
+  /// Popover 真实显示/关闭状态（唯一可见性真源，防止 NSHostingController.fittingSize 提前误触发扫描）
+  func setPopoverShown(_ shown: Bool) {
+    guard isPopoverShown != shown else { return }
+    isPopoverShown = shown
+    syncProcessPanelState()
+  }
+
+  /// 「监控」Tab 选中/离屏状态（与 isPopoverShown 双条件 AND 才真正启用进程采集）
+  func setMonitorTabSelected(_ selected: Bool) {
+    guard isMonitorTabSelected != selected else { return }
+    isMonitorTabSelected = selected
+    syncProcessPanelState()
+  }
+
+  /// 兼容入口：外部强刷进程面板可见性
   func setProcessPanelVisible(_ visible: Bool) {
-    guard isProcessPanelVisible != visible else { return }
-    isProcessPanelVisible = visible
+    isPopoverShown = visible
+    isMonitorTabSelected = visible
+    syncProcessPanelState()
+  }
+
+  private func syncProcessPanelState() {
+    let visible = isProcessPanelVisible
+    if !visible {
+      runningApps = []
+      workerQueue.async { [collector] in
+        collector.clearIconCache()
+      }
+    }
     evaluateTimerState(triggerImmediateSample: visible)
   }
 
@@ -88,9 +128,9 @@ final class SystemMetricsService: ObservableObject {
     let ok = SystemMetricsCollector.terminateApp(item, force: force)
     if ok {
       Logger.info("Terminated app \(item.name) (force=\(force))", module: "SystemMonitor")
-      // 乐观移除正在退出的项的即时体感不误导，改用短延时重采确认真实存活态
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
-        self?.refreshNow(includeProcesses: true)
+        guard let self, self.isProcessPanelVisible else { return }
+        self.refreshNow(includeProcesses: true)
       }
       DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
         guard let self, self.isProcessPanelVisible else { return }
@@ -106,6 +146,7 @@ final class SystemMetricsService: ObservableObject {
     timer = nil
     cancellables.removeAll()
     NSWorkspace.shared.notificationCenter.removeObserver(self)
+    DistributedNotificationCenter.default().removeObserver(self)
   }
 
   // MARK: - Internal Scheduling
@@ -123,6 +164,19 @@ final class SystemMetricsService: ObservableObject {
     evaluateTimerState(triggerImmediateSample: true)
   }
 
+  @objc private func handleScreenLocked() {
+    isScreenLocked = true
+    evaluateTimerState(triggerImmediateSample: false)
+  }
+
+  @objc private func handleScreenUnlocked() {
+    isScreenLocked = false
+    workerQueue.async { [collector] in
+      collector.resetBaselines()
+    }
+    evaluateTimerState(triggerImmediateSample: true)
+  }
+
   private var needsStatusBarSampling: Bool {
     guard let settings = settingsService, !settings.isPaused else { return false }
     return settings.showMonitorMemory
@@ -132,19 +186,20 @@ final class SystemMetricsService: ObservableObject {
   }
 
   private func evaluateTimerState(triggerImmediateSample: Bool) {
-    let shouldRun = !isSuspended && (needsStatusBarSampling || isProcessPanelVisible)
+    let shouldRun = !isSuspended && !isScreenLocked && (needsStatusBarSampling || isProcessPanelVisible)
     if shouldRun {
       if timer == nil {
         tickCount = 0
         workerQueue.async { [collector] in
           collector.resetBaselines()
         }
-        let t = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
+        // 2.5s 周期 + 0.75s leeway：允许系统合并定时器唤醒，大幅降低 IDLEW 与功耗
+        let t = Timer(timeInterval: 2.5, repeats: true) { [weak self] _ in
           DispatchQueue.main.async {
             self?.sampleOnce(forceDisk: false, forceProcesses: false)
           }
         }
-        t.tolerance = 0.5
+        t.tolerance = 0.75
         RunLoop.main.add(t, forMode: .common)
         timer = t
         Logger.info("SystemMonitor timer started (statusBar=\(needsStatusBarSampling), panel=\(isProcessPanelVisible))", module: "SystemMonitor")
@@ -162,11 +217,12 @@ final class SystemMetricsService: ObservableObject {
   }
 
   private func sampleOnce(forceDisk: Bool, forceProcesses: Bool) {
-    guard !isSamplingInFlight, !isSuspended else { return }
+    guard !isSamplingInFlight, !isSuspended, !isScreenLocked else { return }
     let s = settingsService
     let wantMem = (s?.showMonitorMemory ?? false) || isProcessPanelVisible || forceProcesses
     let wantCPU = s?.showMonitorCPU ?? false
-    let wantDisk = (s?.showMonitorDisk ?? false) && (forceDisk || tickCount % 15 == 0)
+    // 磁盘空间变化极慢，放宽到每 24 tick（约 60 秒）采一次
+    let wantDisk = (s?.showMonitorDisk ?? false) && (forceDisk || tickCount % 24 == 0)
     let wantNet = s?.showMonitorNetSpeed ?? false
     let wantProcs = isProcessPanelVisible || forceProcesses
     tickCount &+= 1
@@ -183,13 +239,60 @@ final class SystemMetricsService: ObservableObject {
 
       DispatchQueue.main.async {
         guard let self else { return }
-        if let mem { self.memory = mem }
-        if let cpu { self.cpuPercent = cpu }
-        if let dsk { self.disk = dsk }
-        if let net { self.netSpeed = net }
-        if let procs { self.runningApps = procs }
         self.isSamplingInFlight = false
+
+        if let mem {
+          let newMemPct = mem.roundedPercent
+          let memTextChanged = newMemPct != self.memory.roundedPercent ||
+            SystemMetricsPolicy.formatBytes(mem.usedBytes) != SystemMetricsPolicy.formatBytes(self.memory.usedBytes)
+          if (self.isProcessPanelVisible && memTextChanged) || newMemPct != self.memory.roundedPercent {
+            self.memory = mem
+          }
+        }
+
+        if let cpu {
+          if Int(cpu.rounded()) != Int(self.cpuPercent.rounded()) {
+            self.cpuPercent = cpu
+          }
+        }
+
+        if let dsk {
+          if dsk.roundedPercent != self.disk.roundedPercent {
+            self.disk = dsk
+          }
+        }
+
+        if let net {
+          let prevKey = StatusBarMetricsController.speedDisplayKey(upload: self.netSpeed.uploadBytesPerSec, download: self.netSpeed.downloadBytesPerSec)
+          let newKey = StatusBarMetricsController.speedDisplayKey(upload: net.uploadBytesPerSec, download: net.downloadBytesPerSec)
+          if newKey != prevKey {
+            self.netSpeed = net
+          }
+        }
+
+        if let procs, self.isProcessPanelVisible, procs != self.runningApps {
+          self.runningApps = procs
+        }
+
+        // 单次合并签名判定：一轮采集无论开几项指标，最多只触发 1 次状态栏重绘
+        let signature = self.buildStatusBarSignature()
+        if signature != self.lastStatusBarSignature {
+          self.lastStatusBarSignature = signature
+          self.onStatusBarMetricsUpdated?()
+        }
       }
     }
+  }
+
+  private func buildStatusBarSignature() -> String {
+    guard let s = settingsService, !s.isPaused else { return "paused" }
+    var parts: [String] = []
+    if s.showMonitorMemory { parts.append("m:\(memory.roundedPercent)") }
+    if s.showMonitorCPU { parts.append("c:\(Int(cpuPercent.rounded()))") }
+    if s.showMonitorDisk { parts.append("d:\(disk.roundedPercent)") }
+    if s.showMonitorNetSpeed {
+      parts.append("n:\(StatusBarMetricsController.speedDisplayKey(upload: netSpeed.uploadBytesPerSec, download: netSpeed.downloadBytesPerSec))")
+    }
+    return parts.joined(separator: "|")
   }
 }
