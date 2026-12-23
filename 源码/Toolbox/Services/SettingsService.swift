@@ -168,6 +168,36 @@ class SettingsService: ObservableObject {
     }
   }
 
+  // MARK: - 系统监控（3.0）
+
+  /// 状态栏显示内存占用（默认 true）
+  @Published var showMonitorMemory: Bool {
+    didSet {
+      UserDefaults.standard.set(showMonitorMemory, forKey: AppSettings.showMonitorMemory)
+    }
+  }
+
+  /// 状态栏显示 CPU 占用（默认 false）
+  @Published var showMonitorCPU: Bool {
+    didSet {
+      UserDefaults.standard.set(showMonitorCPU, forKey: AppSettings.showMonitorCPU)
+    }
+  }
+
+  /// 状态栏显示磁盘占用（默认 false）
+  @Published var showMonitorDisk: Bool {
+    didSet {
+      UserDefaults.standard.set(showMonitorDisk, forKey: AppSettings.showMonitorDisk)
+    }
+  }
+
+  /// 状态栏显示实时网速（默认 false）
+  @Published var showMonitorNetSpeed: Bool {
+    didSet {
+      UserDefaults.standard.set(showMonitorNetSpeed, forKey: AppSettings.showMonitorNetSpeed)
+    }
+  }
+
   // MARK: - 调度中心关窗特效（实验）
 
   /// 是否在调度中心关闭/退出窗口时播放 Metal 特效（默认 true）
@@ -224,6 +254,10 @@ class SettingsService: ObservableObject {
     let savedMods = UserDefaults.standard.object(forKey: AppSettings.clipboardHotkeyModifiers) as? Int ?? Int(HotkeyCombo.option)
     self.clipboardHotkey = HotkeyCombo(keyCode: UInt32(savedHotKey), modifiers: UInt32(savedMods))
     self.enableMCCloseEffect = UserDefaults.standard.object(forKey: AppSettings.enableMCCloseEffect) as? Bool ?? true
+    self.showMonitorMemory = UserDefaults.standard.object(forKey: AppSettings.showMonitorMemory) as? Bool ?? true
+    self.showMonitorCPU = UserDefaults.standard.object(forKey: AppSettings.showMonitorCPU) as? Bool ?? false
+    self.showMonitorDisk = UserDefaults.standard.object(forKey: AppSettings.showMonitorDisk) as? Bool ?? false
+    self.showMonitorNetSpeed = UserDefaults.standard.object(forKey: AppSettings.showMonitorNetSpeed) as? Bool ?? false
     self.mcCloseEffectID = UserDefaults.standard.string(forKey: AppSettings.mcCloseEffectID) ?? MCExitEffectPolicy.randomEffectID
     let savedSpeed = UserDefaults.standard.object(forKey: AppSettings.mcCloseEffectSpeed) as? Double
     self.mcCloseEffectSpeed = savedSpeed ?? MCExitEffectPolicy.defaultSpeed

@@ -74,6 +74,17 @@ enum AppSettings {
   /// 剪贴板呼出热键：修饰键（默认 ⌥ Option = 0x0800）
   static let clipboardHotkeyModifiers = "clipboardHotkeyModifiers"
 
+  // MARK: - 系统监控（3.0）
+
+  /// 状态栏显示内存占用（默认 true）
+  static let showMonitorMemory = "showMonitorMemory"
+  /// 状态栏显示 CPU 占用（默认 false）
+  static let showMonitorCPU = "showMonitorCPU"
+  /// 状态栏显示磁盘占用（默认 false）
+  static let showMonitorDisk = "showMonitorDisk"
+  /// 状态栏显示实时网速（默认 false）
+  static let showMonitorNetSpeed = "showMonitorNetSpeed"
+
   // MARK: - 引导与反馈（阶段 B）
 
   /// EdgeDock 首次吸附教学卡是否已展示（B-2）

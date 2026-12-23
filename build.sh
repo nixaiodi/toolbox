@@ -327,6 +327,24 @@ swiftc \
 "$FINDER_POLICY_TEST_BINARY"
 rm -f "$FINDER_POLICY_TEST_BINARY"
 
+# Run the system monitor policy gate（3.0：CPU/内存/磁盘/网速纯逻辑算法、.app 聚合与进程保护名单）.
+SYSMON_POLICY_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-sysmonpolicy-tests"
+swiftc \
+  "$SRC_DIR/SystemMonitor/SystemMetricsPolicy.swift" \
+  "$TEST_DIR/SystemMetricsPolicyTests.swift" \
+  -o "$SYSMON_POLICY_TEST_BINARY"
+"$SYSMON_POLICY_TEST_BINARY"
+rm -f "$SYSMON_POLICY_TEST_BINARY"
+
+# Run the app uninstaller policy gate（3.0：残留匹配、系统与自身保护、危险路径黑名单与 Shell 转义）.
+UNINSTALL_POLICY_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-uninstallpolicy-tests"
+swiftc \
+  "$SRC_DIR/SystemMonitor/AppUninstallerPolicy.swift" \
+  "$TEST_DIR/AppUninstallerPolicyTests.swift" \
+  -o "$UNINSTALL_POLICY_TEST_BINARY"
+"$UNINSTALL_POLICY_TEST_BINARY"
+rm -f "$UNINSTALL_POLICY_TEST_BINARY"
+
 # ============================================================
 # 截图模块回归门禁（F3，原轻截图 SelfTest 并入）：
 # 82 个像素级/坐标语义用例（外接屏基准、渲染方向、橡皮擦时序、序号回收等

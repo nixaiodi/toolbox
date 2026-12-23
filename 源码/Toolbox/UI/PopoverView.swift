@@ -5,20 +5,22 @@
 
 import SwiftUI
 
-/// Popover 选中标签（4 页签精简布局：常用 / 剪贴板 / 截图 / 调度中心）
-/// 2026-12-08：外接屏、清理模式、窗口吸附合并进「常用」单列，说明文字统一收纳进「?」悬停提示，
-/// 腾出独立位置给晾衣绳剪贴板。
+/// Popover 选中标签（5 页签布局：常用 / 剪贴板 / 截图 / 监控 / 调度中心）
 enum PopoverTab: Int, CaseIterable {
   case common = 0
   case clipboard = 1
   case screenshot = 2
-  case missionControl = 3
+  case monitor = 3
+  case missionControl = 4
+
+  static let selectTabNotification = Notification.Name("com.toolbox.popover.selectTab")
 
   var title: String {
     switch self {
     case .common: return "常用"
     case .clipboard: return "剪贴板"
     case .screenshot: return "截图"
+    case .monitor: return "监控"
     case .missionControl: return "调度中心"
     }
   }
@@ -60,7 +62,12 @@ struct PopoverView: View {
       // B-4：面板每次显示时主动检测权限（事件驱动，零常驻）
       accessibilityService.refreshPermissionsNow()
     }
-    .frame(width: 340)
+    .onReceive(NotificationCenter.default.publisher(for: PopoverTab.selectTabNotification)) { note in
+      if let raw = note.userInfo?["tab"] as? Int, let tab = PopoverTab(rawValue: raw) {
+        selectedTab = tab
+      }
+    }
+    .frame(width: 360)
     .background(BlurView())
     .clipShape(RoundedRectangle(cornerRadius: 18))
     .overlay(
@@ -143,12 +150,12 @@ struct PopoverView: View {
     // 胶囊被挤成近圆形且各段变形程度不一（2026-08-24 李工反馈「有的圆有的不圆」）。
     // 修复：所有段 frame(maxWidth:.infinity) 强制等宽均分——每段尺寸恒定一致，
     // 与文字长度无关；容器内边距 20→16、段间距 6→5 为最长四字标题留出余量。
-    HStack(spacing: 5) {
+    HStack(spacing: 4) {
       ForEach(visibleTabs, id: \.rawValue) { tab in
         pillTab(tab)
       }
     }
-    .padding(.horizontal, 16)
+    .padding(.horizontal, 14)
   }
 
   private func pillTab(_ tab: PopoverTab) -> some View {
@@ -191,6 +198,11 @@ struct PopoverView: View {
         ClipboardSettingsView(settingsService: settingsService)
       case .screenshot:
         ScreenshotSettingsView(settingsService: settingsService)
+      case .monitor:
+        SystemMonitorTabView(
+          metricsService: SystemMetricsService.shared,
+          settingsService: settingsService
+        )
       case .missionControl:
         if accessibilityService.allPermissionsGranted {
           FeatureToggleView(settingsService: settingsService)

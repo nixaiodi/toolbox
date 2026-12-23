@@ -19,6 +19,7 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
   // MARK: - Private Properties
 
   private var statusItem: NSStatusItem!
+  private var statusBarMetricsController: StatusBarMetricsController?
   private var popover: NSPopover!
   private var accessibilityService: AccessibilityService
   private var settingsService: SettingsService
@@ -37,6 +38,32 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
 
     setupStatusItem()
     setupPopover()
+    setupStatusBarMetrics()
+  }
+
+  private func setupStatusBarMetrics() {
+    let controller = StatusBarMetricsController(
+      metricsService: SystemMetricsService.shared,
+      settingsService: settingsService
+    )
+    controller.onClicked = { [weak self] in
+      self?.openMonitorTab()
+    }
+    self.statusBarMetricsController = controller
+  }
+
+  /// 打开 Popover 并直接切换到「监控」Tab
+  func openMonitorTab() {
+    NotificationCenter.default.post(
+      name: PopoverTab.selectTabNotification,
+      object: nil,
+      userInfo: ["tab": PopoverTab.monitor.rawValue]
+    )
+    if !popover.isShown {
+      showPopover()
+    } else {
+      SystemMetricsService.shared.setProcessPanelVisible(true)
+    }
   }
 
   // MARK: - Public Methods
@@ -143,7 +170,7 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     )
     hostingController.sizingOptions = .preferredContentSize
     popover.contentViewController = hostingController
-    popover.contentSize = NSSize(width: 340, height: hostingController.view.fittingSize.height)
+    popover.contentSize = NSSize(width: 360, height: hostingController.view.fittingSize.height)
     popover.behavior = .transient  // 点击外部自动关闭
     popover.delegate = self
   }
@@ -218,6 +245,22 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
         menu.addItem(clipItem)
       }
     }
+
+    let monitorItem = NSMenuItem(
+      title: "系统监控",
+      action: #selector(openMonitorAction),
+      keyEquivalent: ""
+    )
+    monitorItem.target = self
+    menu.addItem(monitorItem)
+
+    let uninstallItem = NSMenuItem(
+      title: "卸载软件…",
+      action: #selector(openUninstallerAction),
+      keyEquivalent: ""
+    )
+    uninstallItem.target = self
+    menu.addItem(uninstallItem)
 
     let autoLaunchTitle = AutoLaunchService.shared.isEnabled ? "取消开机自动启动" : "开机自动启动"
     let autoLaunchItem = NSMenuItem(
@@ -387,6 +430,14 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     Logger.info("Clipboard panel toggled via menu", module: "MenuBar")
   }
 
+  @objc private func openMonitorAction() {
+    openMonitorTab()
+  }
+
+  @objc private func openUninstallerAction() {
+    AppUninstallerWindowController.shared.show()
+  }
+
   @objc private func toggleAutoLaunch() {
     let newValue = !AutoLaunchService.shared.isEnabled
     settingsService.autoLaunch = newValue
@@ -412,6 +463,7 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
 
   func popoverDidClose(_ notification: Notification) {
     HelpTooltipPanel.shared.hideAll()
+    SystemMetricsService.shared.setProcessPanelVisible(false)
     Logger.info("Popover closed", module: "MenuBar")
   }
 }
