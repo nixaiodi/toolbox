@@ -74,8 +74,36 @@ struct AggregatedAppUsage: Equatable {
   let totalMemoryBytes: UInt64
 }
 
+/// 温度传感器采样项（用于纯逻辑过滤与最高温计算测试）
+struct TemperatureSensorSample: Equatable {
+  let name: String
+  let celsius: Double
+}
+
 /// 系统监控纯逻辑算法
 enum SystemMetricsPolicy {
+
+  /// 判断是否为真实的 M 芯片片上温度传感器（严格排除 tcal 校准常数与 tdev 未接脚传感器）
+  static func isChipDieTemperatureSensor(name: String) -> Bool {
+    let lower = name.lowercased()
+    if lower.contains("tcal") { return false }
+    return lower.contains("tdie")
+  }
+
+  /// 从原始传感器采样中过滤有效区间（10°C...115°C）并取最高片上温度
+  static func maxChipTemperature(from samples: [TemperatureSensorSample]) -> Double? {
+    var maxValue: Double?
+    for sample in samples {
+      guard isChipDieTemperatureSensor(name: sample.name) else { continue }
+      guard sample.celsius.isFinite, sample.celsius > 10.0, sample.celsius < 115.0 else { continue }
+      if let current = maxValue {
+        if sample.celsius > current { maxValue = sample.celsius }
+      } else {
+        maxValue = sample.celsius
+      }
+    }
+    return maxValue
+  }
 
   /// 计算两次 CPU ticks 差值对应的占用率（0...100）
   static func cpuUsagePercent(previous: CPUTicks, current: CPUTicks) -> Double {

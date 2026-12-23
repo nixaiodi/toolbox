@@ -21,6 +21,7 @@ final class SystemMetricsService: ObservableObject {
   @Published private(set) var cpuPercent: Double = 0
   @Published private(set) var disk = DiskMetrics(usedBytes: 0, totalBytes: 0)
   @Published private(set) var netSpeed: NetSpeedMetrics = .zero
+  @Published private(set) var temperatureCelsius: Double?
   @Published private(set) var runningApps: [RunningAppItem] = []
 
   // MARK: - Demand State
@@ -39,6 +40,7 @@ final class SystemMetricsService: ObservableObject {
   // MARK: - Timer & Worker
 
   private let collector = SystemMetricsCollector()
+  private let temperatureReader = SystemTemperatureReader()
   private let workerQueue = DispatchQueue(label: "com.toolbox.systemMonitor", qos: .utility)
   private var timer: Timer?
   private var tickCount: Int = 0
@@ -64,6 +66,20 @@ final class SystemMetricsService: ObservableObject {
       self?.evaluateTimerState(triggerImmediateSample: true)
     }
     .store(in: &cancellables)
+
+    settings.$showMonitorTemperature
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] enabled in
+        guard let self else { return }
+        if !enabled {
+          self.temperatureCelsius = nil
+          self.workerQueue.async { [temperatureReader = self.temperatureReader] in
+            temperatureReader.releaseResources()
+          }
+        }
+        self.evaluateTimerState(triggerImmediateSample: true)
+      }
+      .store(in: &cancellables)
 
     settings.$isPaused
       .receive(on: DispatchQueue.main)
@@ -145,6 +161,9 @@ final class SystemMetricsService: ObservableObject {
     timer?.invalidate()
     timer = nil
     cancellables.removeAll()
+    workerQueue.async { [temperatureReader] in
+      temperatureReader.releaseResources()
+    }
     NSWorkspace.shared.notificationCenter.removeObserver(self)
     DistributedNotificationCenter.default().removeObserver(self)
   }
@@ -183,6 +202,7 @@ final class SystemMetricsService: ObservableObject {
       || settings.showMonitorCPU
       || settings.showMonitorDisk
       || settings.showMonitorNetSpeed
+      || (settings.showMonitorTemperature && SystemTemperatureReader.isAvailable)
   }
 
   private func evaluateTimerState(triggerImmediateSample: Bool) {
@@ -211,6 +231,9 @@ final class SystemMetricsService: ObservableObject {
       if timer != nil {
         timer?.invalidate()
         timer = nil
+        workerQueue.async { [temperatureReader] in
+          temperatureReader.releaseResources()
+        }
         Logger.info("SystemMonitor timer stopped (zero residency)", module: "SystemMonitor")
       }
     }
@@ -224,17 +247,20 @@ final class SystemMetricsService: ObservableObject {
     // 磁盘空间变化极慢，放宽到每 24 tick（约 60 秒）采一次
     let wantDisk = (s?.showMonitorDisk ?? false) && (forceDisk || tickCount % 24 == 0)
     let wantNet = s?.showMonitorNetSpeed ?? false
+    // 温度热惯性大，每 2 个 tick（约 5 秒）读一次即可，整机 CPU < 0.05%
+    let wantTemp = (s?.showMonitorTemperature ?? false) && SystemTemperatureReader.isAvailable && (forceDisk || tickCount % 2 == 0)
     let wantProcs = isProcessPanelVisible || forceProcesses
     tickCount &+= 1
 
-    guard wantMem || wantCPU || wantDisk || wantNet || wantProcs else { return }
+    guard wantMem || wantCPU || wantDisk || wantNet || wantTemp || wantProcs else { return }
     isSamplingInFlight = true
 
-    workerQueue.async { [weak self, collector] in
+    workerQueue.async { [weak self, collector, temperatureReader] in
       let mem = wantMem ? collector.collectMemory() : nil
       let cpu = wantCPU ? collector.collectCPU() : nil
       let dsk = wantDisk ? collector.collectDisk() : nil
       let net = wantNet ? collector.collectNetSpeed() : nil
+      let temp = wantTemp ? temperatureReader.readMaxTemperatureCelsius() : nil
       let procs = wantProcs ? collector.collectRunningApps(limit: 25) : nil
 
       DispatchQueue.main.async {
@@ -270,6 +296,14 @@ final class SystemMetricsService: ObservableObject {
           }
         }
 
+        if wantTemp, let temp {
+          let oldInt = self.temperatureCelsius.map { Int($0.rounded()) }
+          let newInt = Int(temp.rounded())
+          if oldInt != newInt {
+            self.temperatureCelsius = temp
+          }
+        }
+
         if let procs, self.isProcessPanelVisible, procs != self.runningApps {
           self.runningApps = procs
         }
@@ -292,6 +326,10 @@ final class SystemMetricsService: ObservableObject {
     if s.showMonitorDisk { parts.append("d:\(disk.roundedPercent)") }
     if s.showMonitorNetSpeed {
       parts.append("n:\(StatusBarMetricsController.speedDisplayKey(upload: netSpeed.uploadBytesPerSec, download: netSpeed.downloadBytesPerSec))")
+    }
+    if s.showMonitorTemperature && SystemTemperatureReader.isAvailable {
+      let tStr = temperatureCelsius.map { "\(Int($0.rounded()))" } ?? "--"
+      parts.append("t:\(tStr)")
     }
     return parts.joined(separator: "|")
   }

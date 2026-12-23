@@ -100,6 +100,29 @@ struct SystemMetricsPolicyTests {
     assertEqual(SystemMetricsPolicy.formatCompactSpeed(2560), "2.5 K/s", "KB 网速格式化")
     assertEqual(SystemMetricsPolicy.formatCompactSpeed(2 * 1024 * 1024), "2.0 M/s", "MB 网速格式化")
 
+    // 8. M 芯片温度传感器过滤（排除 tcal 校准常数与异常负值/超大值，取最高 tdie）
+    assertTrue(SystemMetricsPolicy.isChipDieTemperatureSensor(name: "PMU tdie1"), "应识别 PMU tdie1")
+    assertTrue(SystemMetricsPolicy.isChipDieTemperatureSensor(name: "PMU2 tdie10"), "应识别 PMU2 tdie10")
+    assertTrue(!SystemMetricsPolicy.isChipDieTemperatureSensor(name: "PMU tcal"), "必须排除 tcal 校准常数")
+    assertTrue(!SystemMetricsPolicy.isChipDieTemperatureSensor(name: "PMU tdev1"), "必须排除 tdev 外围传感器")
+
+    let tempSamples = [
+      TemperatureSensorSample(name: "PMU tcal", celsius: 51.82),
+      TemperatureSensorSample(name: "PMU tdev1", celsius: -22.03),
+      TemperatureSensorSample(name: "PMU tdie1", celsius: 29.1),
+      TemperatureSensorSample(name: "PMU tdie8", celsius: 34.6),
+      TemperatureSensorSample(name: "PMU2 tdie3", celsius: 26.5),
+      TemperatureSensorSample(name: "PMU tdie9", celsius: 140.0), // 异常尖峰应过滤
+    ]
+    let maxTemp = SystemMetricsPolicy.maxChipTemperature(from: tempSamples)
+    assertEqual(maxTemp.map { Int($0.rounded()) }, 35, "应排除校准值与异常值，返回有效最高 tdie 温度")
+
+    let emptyTemp = SystemMetricsPolicy.maxChipTemperature(from: [
+      TemperatureSensorSample(name: "PMU tcal", celsius: 51.8),
+      TemperatureSensorSample(name: "PMU tdev1", celsius: -22.0),
+    ])
+    assertEqual(emptyTemp, nil, "无有效 tdie 读数时应返回 nil")
+
     print("SystemMetricsPolicyTests: ALL PASSED")
   }
 }

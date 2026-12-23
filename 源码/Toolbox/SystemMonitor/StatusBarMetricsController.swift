@@ -143,6 +143,11 @@ final class StatusBarMetricsController: NSObject {
     .sink { [weak self] _ in self?.refreshDisplay() }
     .store(in: &cancellables)
 
+    settingsService.$showMonitorTemperature
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in self?.refreshDisplay() }
+      .store(in: &cancellables)
+
     settingsService.$isPaused
       .receive(on: DispatchQueue.main)
       .sink { [weak self] _ in self?.refreshDisplay() }
@@ -216,7 +221,9 @@ final class StatusBarMetricsController: NSObject {
       switch self {
       case .defaultLogo: return 18
       case .displayDisconnected: return 18
-      case .metric(let seg): return seg.isSpeed ? 51 : 33
+      case .metric(let seg):
+        if seg.isSpeed { return 51 }
+        return seg.bottom == "TEMP" ? 36 : 33
       }
     }
   }
@@ -288,6 +295,16 @@ final class StatusBarMetricsController: NSObject {
         topUnit: up.unit,
         bottomUnit: down.unit,
         isSpeed: true
+      ))
+    }
+    if settingsService.showMonitorTemperature && SystemTemperatureReader.isAvailable {
+      let tempText = metricsService.temperatureCelsius.map { "\(Int($0.rounded()))°C" } ?? "--°C"
+      segments.append(MetricSegment(
+        top: tempText,
+        bottom: "TEMP",
+        topUnit: "",
+        bottomUnit: "",
+        isSpeed: false
       ))
     }
     return segments

@@ -84,6 +84,8 @@ enum AppSettings {
   static let showMonitorDisk = "showMonitorDisk"
   /// 状态栏显示实时网速（默认 false）
   static let showMonitorNetSpeed = "showMonitorNetSpeed"
+  /// 状态栏显示电脑最高温度（仅 Apple Silicon，默认 false）
+  static let showMonitorTemperature = "showMonitorTemperature"
 
   // MARK: - 引导与反馈（阶段 B）
 

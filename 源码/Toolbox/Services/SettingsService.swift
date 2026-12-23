@@ -198,6 +198,13 @@ class SettingsService: ObservableObject {
     }
   }
 
+  /// 状态栏显示电脑最高温度（仅 Apple Silicon，默认 false）
+  @Published var showMonitorTemperature: Bool {
+    didSet {
+      UserDefaults.standard.set(showMonitorTemperature, forKey: AppSettings.showMonitorTemperature)
+    }
+  }
+
   // MARK: - 调度中心关窗特效（实验）
 
   /// 是否在调度中心关闭/退出窗口时播放 Metal 特效（默认 true）
@@ -258,6 +265,7 @@ class SettingsService: ObservableObject {
     self.showMonitorCPU = UserDefaults.standard.object(forKey: AppSettings.showMonitorCPU) as? Bool ?? false
     self.showMonitorDisk = UserDefaults.standard.object(forKey: AppSettings.showMonitorDisk) as? Bool ?? false
     self.showMonitorNetSpeed = UserDefaults.standard.object(forKey: AppSettings.showMonitorNetSpeed) as? Bool ?? false
+    self.showMonitorTemperature = UserDefaults.standard.object(forKey: AppSettings.showMonitorTemperature) as? Bool ?? false
     self.mcCloseEffectID = UserDefaults.standard.string(forKey: AppSettings.mcCloseEffectID) ?? MCExitEffectPolicy.randomEffectID
     let savedSpeed = UserDefaults.standard.object(forKey: AppSettings.mcCloseEffectSpeed) as? Double
     self.mcCloseEffectSpeed = savedSpeed ?? MCExitEffectPolicy.defaultSpeed

@@ -55,9 +55,8 @@ struct SystemMonitorTabView: View {
             tips: [
               "未勾选任何指标时，菜单栏显示工具箱原 Logo",
               "勾选任意指标后将直接替换原 Logo；多选之间用「｜」分隔",
-              "全部使用系统公开 API，零新增权限、零后台守护进程",
-              "取消勾选全部指标后立即停表释放资源，做到零驻留",
-              "CPU 温度暂列待办（无公开 API，后续单独评估）",
+              "温度仅支持 Apple Silicon（M 芯片），读取芯片最高温，每 5s 低频采样",
+              "取消勾选全部指标或锁屏/休眠时立即停表释放资源，做到零驻留",
             ]
           )
 
@@ -68,7 +67,7 @@ struct SystemMonitorTabView: View {
             .foregroundColor(.white.opacity(0.55))
         }
 
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
           metricChip(
             title: "内存",
             value: "\(metricsService.memory.roundedPercent)%",
@@ -89,6 +88,13 @@ struct SystemMonitorTabView: View {
             value: SystemMetricsPolicy.formatCompactSpeed(metricsService.netSpeed.downloadBytesPerSec),
             isOn: $settingsService.showMonitorNetSpeed
           )
+          if SystemTemperatureReader.isAvailable {
+            metricChip(
+              title: "温度",
+              value: metricsService.temperatureCelsius.map { "\(Int($0.rounded()))°C" } ?? "--°C",
+              isOn: $settingsService.showMonitorTemperature
+            )
+          }
         }
       }
       .padding(.horizontal, 12)
@@ -102,6 +108,7 @@ struct SystemMonitorTabView: View {
       settingsService.showMonitorCPU,
       settingsService.showMonitorDisk,
       settingsService.showMonitorNetSpeed,
+      settingsService.showMonitorTemperature && SystemTemperatureReader.isAvailable,
     ].filter { $0 }.count
     return count == 0 ? "已停用 · 0 驻留" : "已显示 \(count) 项"
   }
