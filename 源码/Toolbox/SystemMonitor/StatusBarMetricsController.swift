@@ -261,7 +261,7 @@ final class StatusBarMetricsController: NSObject {
     var segments: [MetricSegment] = []
     if settingsService.showMonitorMemory {
       segments.append(MetricSegment(
-        top: "\(metricsService.memory.roundedPercent)%",
+        top: "\(metricsService.latestMemory.roundedPercent)%",
         bottom: "MEM",
         topUnit: "",
         bottomUnit: "",
@@ -270,7 +270,7 @@ final class StatusBarMetricsController: NSObject {
     }
     if settingsService.showMonitorCPU {
       segments.append(MetricSegment(
-        top: "\(Int(metricsService.cpuPercent.rounded()))%",
+        top: "\(Int(metricsService.latestCPUPercent.rounded()))%",
         bottom: "CPU",
         topUnit: "",
         bottomUnit: "",
@@ -279,7 +279,7 @@ final class StatusBarMetricsController: NSObject {
     }
     if settingsService.showMonitorDisk {
       segments.append(MetricSegment(
-        top: "\(metricsService.disk.roundedPercent)%",
+        top: "\(metricsService.latestDisk.roundedPercent)%",
         bottom: "SSD",
         topUnit: "",
         bottomUnit: "",
@@ -287,8 +287,8 @@ final class StatusBarMetricsController: NSObject {
       ))
     }
     if settingsService.showMonitorNetSpeed {
-      let up = Self.splitSpeed(metricsService.netSpeed.uploadBytesPerSec)
-      let down = Self.splitSpeed(metricsService.netSpeed.downloadBytesPerSec)
+      let up = Self.splitSpeed(metricsService.latestNetSpeed.uploadBytesPerSec)
+      let down = Self.splitSpeed(metricsService.latestNetSpeed.downloadBytesPerSec)
       segments.append(MetricSegment(
         top: up.value,
         bottom: down.value,
@@ -298,7 +298,7 @@ final class StatusBarMetricsController: NSObject {
       ))
     }
     if settingsService.showMonitorTemperature && SystemTemperatureReader.isAvailable {
-      let tempText = metricsService.temperatureCelsius.map { "\(Int($0.rounded()))°C" } ?? "--°C"
+      let tempText = metricsService.latestTemperatureCelsius.map { "\(Int($0.rounded()))°C" } ?? "--°C"
       segments.append(MetricSegment(
         top: tempText,
         bottom: "TEMP",

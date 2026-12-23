@@ -15,7 +15,15 @@ final class SystemMetricsService: ObservableObject {
   /// 状态栏读数单次合并通知（仅在至少一个展示级数值变化时回调，避免逐属性 4 连重绘）
   var onStatusBarMetricsUpdated: (() -> Void)?
 
-  // MARK: - Published Snapshots
+  // MARK: - Raw Snapshot Cache（供状态栏渲染器读取；隐藏态绝不触碰 @Published 避免隐藏 SwiftUI diff/layout）
+
+  private(set) var latestMemory = MemoryMetrics(usedBytes: 0, totalBytes: ProcessInfo.processInfo.physicalMemory)
+  private(set) var latestCPUPercent: Double = 0
+  private(set) var latestDisk = DiskMetrics(usedBytes: 0, totalBytes: 0)
+  private(set) var latestNetSpeed: NetSpeedMetrics = .zero
+  private(set) var latestTemperatureCelsius: Double?
+
+  // MARK: - Published Snapshots（仅在「监控」Tab 真实可见时同步）
 
   @Published private(set) var memory = MemoryMetrics(usedBytes: 0, totalBytes: ProcessInfo.processInfo.physicalMemory)
   @Published private(set) var cpuPercent: Double = 0
@@ -72,7 +80,10 @@ final class SystemMetricsService: ObservableObject {
       .sink { [weak self] enabled in
         guard let self else { return }
         if !enabled {
-          self.temperatureCelsius = nil
+          self.latestTemperatureCelsius = nil
+          if self.isProcessPanelVisible {
+            self.temperatureCelsius = nil
+          }
           self.workerQueue.async { [temperatureReader = self.temperatureReader] in
             temperatureReader.releaseResources()
           }
@@ -125,13 +136,29 @@ final class SystemMetricsService: ObservableObject {
 
   private func syncProcessPanelState() {
     let visible = isProcessPanelVisible
-    if !visible {
+    if visible {
+      // 面板刚打开时瞬间把最新缓存快照同步到 @Published，确保首帧即准确无闪烁
+      syncPublishedSnapshotsFromLatest()
+    } else {
       runningApps = []
       workerQueue.async { [collector] in
         collector.clearIconCache()
       }
     }
     evaluateTimerState(triggerImmediateSample: visible)
+  }
+
+  private func syncPublishedSnapshotsFromLatest() {
+    if memory != latestMemory { memory = latestMemory }
+    if Int(cpuPercent.rounded()) != Int(latestCPUPercent.rounded()) { cpuPercent = latestCPUPercent }
+    if disk != latestDisk { disk = latestDisk }
+    if StatusBarMetricsController.speedDisplayKey(upload: netSpeed.uploadBytesPerSec, download: netSpeed.downloadBytesPerSec) !=
+      StatusBarMetricsController.speedDisplayKey(upload: latestNetSpeed.uploadBytesPerSec, download: latestNetSpeed.downloadBytesPerSec) {
+      netSpeed = latestNetSpeed
+    }
+    if temperatureCelsius.map({ Int($0.rounded()) }) != latestTemperatureCelsius.map({ Int($0.rounded()) }) {
+      temperatureCelsius = latestTemperatureCelsius
+    }
   }
 
   /// 手动立即刷新一次（例如点击刷新或刚关闭某个进程后）
@@ -247,8 +274,8 @@ final class SystemMetricsService: ObservableObject {
     // 磁盘空间变化极慢，放宽到每 24 tick（约 60 秒）采一次
     let wantDisk = (s?.showMonitorDisk ?? false) && (forceDisk || tickCount % 24 == 0)
     let wantNet = s?.showMonitorNetSpeed ?? false
-    // 温度热惯性大，每 2 个 tick（约 5 秒）读一次即可，整机 CPU < 0.05%
-    let wantTemp = (s?.showMonitorTemperature ?? false) && SystemTemperatureReader.isAvailable && (forceDisk || tickCount % 2 == 0)
+    // 温度热惯性大，每 4 个 tick（约 10 秒）读一次即可，传感器读取开销直接砍半
+    let wantTemp = (s?.showMonitorTemperature ?? false) && SystemTemperatureReader.isAvailable && (forceDisk || tickCount % 4 == 0)
     let wantProcs = isProcessPanelVisible || forceProcesses
     tickCount &+= 1
 
@@ -269,38 +296,53 @@ final class SystemMetricsService: ObservableObject {
 
         if let mem {
           let newMemPct = mem.roundedPercent
-          let memTextChanged = newMemPct != self.memory.roundedPercent ||
-            SystemMetricsPolicy.formatBytes(mem.usedBytes) != SystemMetricsPolicy.formatBytes(self.memory.usedBytes)
-          if (self.isProcessPanelVisible && memTextChanged) || newMemPct != self.memory.roundedPercent {
-            self.memory = mem
+          let memTextChanged = newMemPct != self.latestMemory.roundedPercent ||
+            SystemMetricsPolicy.formatBytes(mem.usedBytes) != SystemMetricsPolicy.formatBytes(self.latestMemory.usedBytes)
+          if memTextChanged {
+            self.latestMemory = mem
+            if self.isProcessPanelVisible {
+              self.memory = mem
+            }
           }
         }
 
         if let cpu {
-          if Int(cpu.rounded()) != Int(self.cpuPercent.rounded()) {
-            self.cpuPercent = cpu
+          if Int(cpu.rounded()) != Int(self.latestCPUPercent.rounded()) {
+            self.latestCPUPercent = cpu
+            if self.isProcessPanelVisible {
+              self.cpuPercent = cpu
+            }
           }
         }
 
         if let dsk {
-          if dsk.roundedPercent != self.disk.roundedPercent {
-            self.disk = dsk
+          if dsk.roundedPercent != self.latestDisk.roundedPercent {
+            self.latestDisk = dsk
+            if self.isProcessPanelVisible {
+              self.disk = dsk
+            }
           }
         }
 
         if let net {
-          let prevKey = StatusBarMetricsController.speedDisplayKey(upload: self.netSpeed.uploadBytesPerSec, download: self.netSpeed.downloadBytesPerSec)
+          let prevKey = StatusBarMetricsController.speedDisplayKey(upload: self.latestNetSpeed.uploadBytesPerSec, download: self.latestNetSpeed.downloadBytesPerSec)
           let newKey = StatusBarMetricsController.speedDisplayKey(upload: net.uploadBytesPerSec, download: net.downloadBytesPerSec)
           if newKey != prevKey {
-            self.netSpeed = net
+            self.latestNetSpeed = net
+            if self.isProcessPanelVisible {
+              self.netSpeed = net
+            }
           }
         }
 
         if wantTemp, let temp {
-          let oldInt = self.temperatureCelsius.map { Int($0.rounded()) }
+          let oldInt = self.latestTemperatureCelsius.map { Int($0.rounded()) }
           let newInt = Int(temp.rounded())
           if oldInt != newInt {
-            self.temperatureCelsius = temp
+            self.latestTemperatureCelsius = temp
+            if self.isProcessPanelVisible {
+              self.temperatureCelsius = temp
+            }
           }
         }
 
@@ -321,14 +363,14 @@ final class SystemMetricsService: ObservableObject {
   private func buildStatusBarSignature() -> String {
     guard let s = settingsService, !s.isPaused else { return "paused" }
     var parts: [String] = []
-    if s.showMonitorMemory { parts.append("m:\(memory.roundedPercent)") }
-    if s.showMonitorCPU { parts.append("c:\(Int(cpuPercent.rounded()))") }
-    if s.showMonitorDisk { parts.append("d:\(disk.roundedPercent)") }
+    if s.showMonitorMemory { parts.append("m:\(latestMemory.roundedPercent)") }
+    if s.showMonitorCPU { parts.append("c:\(Int(latestCPUPercent.rounded()))") }
+    if s.showMonitorDisk { parts.append("d:\(latestDisk.roundedPercent)") }
     if s.showMonitorNetSpeed {
-      parts.append("n:\(StatusBarMetricsController.speedDisplayKey(upload: netSpeed.uploadBytesPerSec, download: netSpeed.downloadBytesPerSec))")
+      parts.append("n:\(StatusBarMetricsController.speedDisplayKey(upload: latestNetSpeed.uploadBytesPerSec, download: latestNetSpeed.downloadBytesPerSec))")
     }
     if s.showMonitorTemperature && SystemTemperatureReader.isAvailable {
-      let tStr = temperatureCelsius.map { "\(Int($0.rounded()))" } ?? "--"
+      let tStr = latestTemperatureCelsius.map { "\(Int($0.rounded()))" } ?? "--"
       parts.append("t:\(tStr)")
     }
     return parts.joined(separator: "|")

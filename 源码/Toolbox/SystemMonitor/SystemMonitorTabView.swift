@@ -55,7 +55,7 @@ struct SystemMonitorTabView: View {
             tips: [
               "未勾选任何指标时，菜单栏显示工具箱原 Logo",
               "勾选任意指标后将直接替换原 Logo；多选之间用「｜」分隔",
-              "温度仅支持 Apple Silicon（M 芯片），读取芯片最高温，每 5s 低频采样",
+              "温度仅支持 Apple Silicon（M 芯片），读取芯片最高温，每 10s 低频采样",
               "取消勾选全部指标或锁屏/休眠时立即停表释放资源，做到零驻留",
             ]
           )
