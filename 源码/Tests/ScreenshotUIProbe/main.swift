@@ -634,6 +634,34 @@ MainActor.assumeIsolated {
     view.escRequest()
     check(!view.translate.isActiveOrLoading && view.phase == .annotating, "翻译态下按 Esc 退出翻译但保留截图会话")
 
+    // 流式渐进上屏 + 布局缓存探针
+    _ = view.enterTranslateLoading()
+    view.applyPartialTranslatedBlocks([
+        ScreenshotTranslatedBlock(
+            id: "tr-0",
+            sourceText: "First paragraph.",
+            translatedText: "第一段。",
+            boundingBox: CGRect(x: 0.1, y: 0.7, width: 0.5, height: 0.08),
+            lineCount: 1,
+            lineHeight: 0.06,
+            lineAnchors: [
+                ScreenshotTranslateLineAnchor(text: "First paragraph.", boundingBox: CGRect(x: 0.1, y: 0.7, width: 0.5, height: 0.08), style: nil)
+            ],
+            blockStyle: ScreenshotTranslateStyle(
+                background: ScreenshotTranslateRGB(r: 1, g: 1, b: 1),
+                foreground: ScreenshotTranslateRGB(r: 0.1, g: 0.1, b: 0.12),
+                isComplexBackground: false
+            )
+        )
+    ], completedCount: 1, totalCount: 2)
+    check(view.translate.mode == .active && view.translate.streamingProgress?.completed == 1
+          && view.translate.streamingProgress?.total == 2,
+          "流式首段到达即切激活态并记录进度 1/2")
+    let cachedVerBefore = view.translate.blocksVersion
+    view.applyTranslatedBlocks(view.translate.blocks)
+    check(view.translate.streamingProgress == nil && view.translate.blocksVersion > cachedVerBefore,
+          "全部译文完成时清零流式进度并刷新布局版本")
+
     print(failures == 0 ? "\n✅ UIProbe 全部通过" : "\n❌ UIProbe 失败 \(failures) 项")
     exit(failures == 0 ? 0 : 1)
 }

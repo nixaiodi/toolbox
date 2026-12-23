@@ -158,6 +158,7 @@ final class SessionCoordinator {
     /// 当前工具栏的宿主视图（F4-14：工具栏按钮必须作用在它自己那块屏上）
     private weak var toolbarOwner: SelectionView?
     private weak var keyPanel: OverlayPanel?
+    private var activeTranslateTask: Task<Void, Never>?
     private var active = false
 
     /// 是否有进行中的截图会话（宿主停用模块时判断是否需要收尾）
@@ -259,6 +260,16 @@ final class SessionCoordinator {
         activeView = target?.contentView as? SelectionView
         installEventMonitor()
         installGlobalMouseMonitor()
+        // 方案 A：仅在本进程首次进入截图会话时于后台低优先级按需预热 OCR 与翻译引擎 1 次
+        // （平时未截图 0 驻留；已预热过则直接 no-op，避免增加额外能耗）
+        ScreenshotOCRService.setLogHandler { msg in
+            Logger.info(msg, module: "Screenshot")
+        }
+        ScreenshotTranslateService.setLogHandler { msg in
+            Logger.info(msg, module: "Screenshot")
+        }
+        ScreenshotOCRService.warmupIfNeeded()
+        ScreenshotTranslateService.warmupIfNeeded()
     }
 
     private func configureCallbacks(of view: SelectionView) {
@@ -487,6 +498,8 @@ final class SessionCoordinator {
         HUD.dismiss()
         guard let view = resolveExportView(preferred: source) else { return }
         if view.translate.isActiveOrLoading {
+            activeTranslateTask?.cancel()
+            activeTranslateTask = nil
             view.exitTranslateMode()
             return
         }
@@ -496,23 +509,47 @@ final class SessionCoordinator {
         }
         // 若当前已在 OCR 识别态，直接复用已识别行省去二次 OCR
         let cachedOCRLines: [ScreenshotOCRLine]? = (view.ocr.mode == .active && !view.ocr.lines.isEmpty) ? view.ocr.lines : nil
+        activeTranslateTask?.cancel()
         let gen = view.enterTranslateLoading()
 
-        Task.detached(priority: .userInitiated) {
-            let result: ScreenshotTranslateResult
+        let onPartial: @Sendable ([ScreenshotTranslatedBlock], Int, Int) -> Void = { [weak self, weak view] partialBlocks, completed, total in
+            Task { @MainActor in
+                guard let self, self.active, let view,
+                      view.translate.isActiveOrLoading,
+                      view.translate.requestGeneration == gen else {
+                    self?.activeTranslateTask?.cancel()
+                    return
+                }
+                view.applyPartialTranslatedBlocks(partialBlocks, completedCount: completed, totalCount: total)
+            }
+        }
+
+        activeTranslateTask = Task.detached(priority: .userInitiated) { [weak self, weak view] in
             let sampleImage = snap.annotations.isEmpty ? snap.base : Self.compositeSelectionImage(from: snap)
+
+            let result: ScreenshotTranslateResult
             if let cachedOCRLines {
-                result = await ScreenshotTranslateService.translate(image: sampleImage, existingOCRLines: cachedOCRLines)
+                result = await ScreenshotTranslateService.translateStreaming(
+                    image: sampleImage,
+                    existingOCRLines: cachedOCRLines,
+                    onPartialUpdate: onPartial
+                )
             } else if let sampleImage {
-                result = await ScreenshotTranslateService.translate(image: sampleImage)
+                result = await ScreenshotTranslateService.translateStreaming(
+                    image: sampleImage,
+                    onPartialUpdate: onPartial
+                )
             } else {
                 result = .empty
             }
 
+            if Task.isCancelled { return }
+
             await MainActor.run { [weak self, weak view] in
                 guard let self, self.active, let view,
-                      view.translate.mode == .loading,
+                      view.translate.isActiveOrLoading,
                       view.translate.requestGeneration == gen else { return }
+                self.activeTranslateTask = nil
                 switch result {
                 case .success(let blocks):
                     view.applyTranslatedBlocks(blocks)
@@ -674,6 +711,8 @@ final class SessionCoordinator {
     func teardown() {
         // 2026-09-23 零提示：收尾立刻 dismiss 任何历史 HUD（点复制时不再残留黑条）
         HUD.dismiss()
+        activeTranslateTask?.cancel()
+        activeTranslateTask = nil
         // P0-9：随会话收尾拆除本地/全局事件监视器（installEventMonitor 注释承诺的行为）。
         // 此前 removeEventMonitor 为零调用死代码，首次截图后 mouseMoved/keyDown
         // 监听伴随进程终身——违反能耗红线①，见《能耗审计报告》问题 #1。
