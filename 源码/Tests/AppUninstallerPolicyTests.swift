@@ -100,7 +100,50 @@ struct AppUninstallerPolicyTests {
     assertTrue(AppUninstallerPolicy.isSafeDeletionPath("/Applications/WeChat.app", homeDirectory: home), "允许删除 /Applications/WeChat.app")
     assertTrue(AppUninstallerPolicy.isSafeDeletionPath("/Users/tester/Library/Caches/com.tencent.xinWeChat", homeDirectory: home), "允许删除缓存子项")
 
-    // 5. Shell 单引号安全转义
+    // 5. 同源兄弟组件匹配（例如腾讯柠檬 com.tencent.Lemon → com.tencent.LemonMonitor / LemonUpdate / LemonMonitor.log）
+    let lemonNames = AppUninstallerPolicy.normalizedCandidateNames(
+      appName: "Tencent Lemon",
+      executableName: "Tencent Lemon",
+      bundleDisplayName: "腾讯柠檬"
+    )
+    assertTrue(
+      AppUninstallerPolicy.matchesEntry(
+        entryName: "com.tencent.LemonMonitor",
+        bundleIDs: ["com.tencent.Lemon"],
+        candidateNames: lemonNames,
+        category: .appSupport
+      ),
+      "主 Bundle ID 应命中同源 Monitor 兄弟组件"
+    )
+    assertTrue(
+      AppUninstallerPolicy.matchesEntry(
+        entryName: "com.tencent.LemonUpdate.plist",
+        bundleIDs: ["com.tencent.Lemon"],
+        candidateNames: lemonNames,
+        category: .preferences
+      ),
+      "主 Bundle ID 应命中同源 Update 兄弟组件 plist"
+    )
+    assertTrue(
+      !AppUninstallerPolicy.matchesEntry(
+        entryName: "com.tencent.Lemonade",
+        bundleIDs: ["com.tencent.Lemon"],
+        candidateNames: lemonNames,
+        category: .appSupport
+      ),
+      "非白名单后缀不得误匹配"
+    )
+    assertTrue(
+      AppUninstallerPolicy.matchesEntry(
+        entryName: "LemonMonitor.log",
+        bundleIDs: ["com.tencent.Lemon", "com.tencent.LemonMonitor"],
+        candidateNames: lemonNames + ["lemonmonitor"],
+        category: .logs
+      ),
+      "内嵌 LoginItem 名称应命中对应日志"
+    )
+
+    // 6. Shell 单引号安全转义
     assertEqual(
       AppUninstallerPolicy.shellSingleQuoted("/Applications/It's App.app"),
       "'/Applications/It'\\''s App.app'",

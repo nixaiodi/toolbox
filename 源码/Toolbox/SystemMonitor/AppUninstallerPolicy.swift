@@ -102,38 +102,58 @@ enum AppUninstallerPolicy {
     return lowerName.count >= 3 && !genericNames.contains(lowerName)
   }
 
+  /// 常见同源后台/辅助组件后缀白名单（如 com.tencent.Lemon → com.tencent.LemonMonitor / LemonUpdate）
+  private static let siblingSuffixes: [String] = [
+    "monitor", "updater", "update", "helper", "helpers", "agent", "daemon",
+    "launcher", "service", "services", "trash", "loginitem", "extension", "menubar",
+  ]
+
   /// 判断目录/文件名是否归属于指定软件
-  /// - Parameters:
-  ///   - entryName: 扫描目录下的子项名称（例如 `com.tencent.xinWeChat` 或 `WeChat.plist`）
-  ///   - bundleID: 软件 Bundle ID
-  ///   - candidateNames: 由 `normalizedCandidateNames` 生成的安全名称列表
-  ///   - category: 所在扫描根的类别（容器/偏好/启动项要求更严格，避免误伤）
   static func matchesEntry(
     entryName: String,
     bundleID: String?,
     candidateNames: [String],
     category: UninstallItemCategory
   ) -> Bool {
+    let ids = bundleID.map { [$0] } ?? []
+    return matchesEntry(
+      entryName: entryName,
+      bundleIDs: ids,
+      candidateNames: candidateNames,
+      category: category
+    )
+  }
+
+  /// 判断目录/文件名是否归属于指定软件（支持传入主 App + 内嵌 LoginItems/Helpers 的多个 Bundle ID）
+  static func matchesEntry(
+    entryName: String,
+    bundleIDs: [String],
+    candidateNames: [String],
+    category: UninstallItemCategory
+  ) -> Bool {
     let lowerEntry = entryName.lowercased()
     if lowerEntry.isEmpty || lowerEntry == ".ds_store" { return false }
 
-    // 1. 最可靠：Bundle ID 精确匹配 / 点号前缀匹配 / 常见容器后缀匹配
-    if let bid = bundleID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-       !bid.isEmpty,
-       !bid.hasPrefix("com.apple.") {
+    // 1. 最可靠：Bundle ID 集合精确匹配 / 点号前缀匹配 / group. 前缀 / 常见同源兄弟后缀匹配
+    for rawBid in bundleIDs {
+      let bid = rawBid.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      guard !bid.isEmpty, !bid.hasPrefix("com.apple.") else { continue }
       if matchesBundleID(lowerEntry: lowerEntry, lowerBundleID: bid) {
         return true
       }
-      // 某些软件把最后一段改成 helper/daemon 或带 group. 前缀（如 group.com.tencent.xinWeChat）
+      // 某些软件带 group. 或团队 ID 前缀（如 group.com.tencent.xinWeChat）
       if let range = lowerEntry.range(of: ".\(bid)"), isBoundaryAtEnd(of: lowerEntry, after: range.upperBound) {
+        return true
+      }
+      // 同源兄弟组件（例如 com.tencent.Lemon → com.tencent.LemonMonitor / com.tencent.LemonUpdate）
+      if matchesSiblingBundleID(lowerEntry: lowerEntry, baseBundleID: bid) {
         return true
       }
     }
 
-    // 2. 容器/共享容器/偏好设置/启动项对纯名称匹配收紧，避免同名公司目录或相似产品误勾
+    // 2. 容器/共享容器/启动项对纯名称匹配收紧，避免同名公司目录或相似产品误勾
     let strictCategories: Set<UninstallItemCategory> = [.container, .groupContainer, .launchItem, .helperTool]
     if strictCategories.contains(category) {
-      // 严格类别仅允许「完全相等」（去常见扩展名后）
       let stripped = stripKnownExtensions(lowerEntry)
       for name in candidateNames where stripped == name {
         return true
@@ -141,13 +161,21 @@ enum AppUninstallerPolicy {
       return false
     }
 
-    // 3. 普通用户数据/缓存/日志/网页数据：支持严格相等或边界前缀（例如 "wechat"、"wechat.plist"、"ego lite_data"）
+    // 3. 普通用户数据/缓存/日志/偏好/网页数据：支持严格相等、同源组件后缀或边界前缀
     let stripped = stripKnownExtensions(lowerEntry)
     for name in candidateNames {
       if stripped == name || lowerEntry == name {
         return true
       }
-      // 仅对较长名字（>= 4 或含中文）允许带分隔符的前缀匹配
+      // 允许 `<name>Monitor.log`、`<name>Update_packet.dat` 等明确同源辅助组件命名
+      if name.count >= 4 {
+        for suffix in siblingSuffixes {
+          let combined = name + suffix
+          if stripped == combined || (lowerEntry.hasPrefix(combined) && hasBoundaryAfter(lowerEntry, token: combined)) {
+            return true
+          }
+        }
+      }
       let allowPrefix = name.count >= 4 || name.unicodeScalars.contains { !$0.isASCII }
       if allowPrefix && lowerEntry.hasPrefix(name) && hasBoundaryAfter(lowerEntry, token: name) {
         return true
@@ -212,6 +240,25 @@ enum AppUninstallerPolicy {
     if lowerEntry == lowerBundleID { return true }
     if lowerEntry.hasPrefix(lowerBundleID) && hasBoundaryAfter(lowerEntry, token: lowerBundleID) {
       return true
+    }
+    return false
+  }
+
+  /// 仅对至少 3 段（如 com.tencent.lemon）的 Bundle ID 匹配白名单同源组件后缀
+  private static func matchesSiblingBundleID(lowerEntry: String, baseBundleID: String) -> Bool {
+    guard baseBundleID.count >= 8, baseBundleID.split(separator: ".").count >= 3 else {
+      return false
+    }
+    // 兼容可能带 group. / teamid. 前缀的同源组件名
+    let candidateStarts: [String] = [baseBundleID]
+    let stripped = stripKnownExtensions(lowerEntry)
+    for start in candidateStarts {
+      for suffix in siblingSuffixes {
+        let token = start + suffix
+        if stripped == token || (lowerEntry.hasPrefix(token) && hasBoundaryAfter(lowerEntry, token: token)) {
+          return true
+        }
+      }
     }
     return false
   }

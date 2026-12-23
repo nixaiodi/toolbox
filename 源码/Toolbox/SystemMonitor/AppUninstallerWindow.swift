@@ -122,19 +122,13 @@ final class AppUninstallerViewModel: ObservableObject {
 
   func terminateSelectedApp() {
     guard let app = selectedApp else { return }
-    let running = NSWorkspace.shared.runningApplications.filter {
-      $0.bundleURL?.path == app.appBundlePath ||
-      (app.bundleIdentifier != nil && $0.bundleIdentifier == app.bundleIdentifier)
-    }
-    for instance in running {
-      _ = instance.terminate()
-    }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
-      guard let self, let idx = self.apps.firstIndex(where: { $0.id == app.id }) else { return }
-      let stillRunning = NSWorkspace.shared.runningApplications.contains {
-        $0.bundleURL?.path == app.appBundlePath
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      AppUninstallerScanner.stopAllRelatedProcesses(for: app)
+      DispatchQueue.main.async {
+        guard let self, let idx = self.apps.firstIndex(where: { $0.id == app.id }) else { return }
+        self.apps[idx].isRunning = false
+        self.statusBanner = "已停止「\(app.name)」及其关联后台进程"
       }
-      self.apps[idx].isRunning = stillRunning
     }
   }
 
@@ -147,7 +141,7 @@ final class AppUninstallerViewModel: ObservableObject {
     statusBanner = nil
 
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-      let result = AppUninstallerScanner.deleteItems(targets, permanent: permanent)
+      let result = AppUninstallerScanner.deleteItems(targets, forApp: currentApp, permanent: permanent)
       DispatchQueue.main.async {
         guard let self else { return }
         self.isDeleting = false
@@ -215,8 +209,10 @@ struct AppUninstallerWindowView: View {
       let count = viewModel.selectedRelatedItems.count
       let size = SystemMetricsPolicy.formatBytes(viewModel.selectedTotalBytes)
       let hasAdmin = viewModel.selectedRelatedItems.contains(where: \.requiresAdmin)
+      let isRunning = viewModel.selectedApp?.isRunning == true
       Text(
         "即将永久删除 \(count) 项文件/文件夹（共约 \(size)），操作不可恢复。\n" +
+        (isRunning ? "将先自动退出该软件及全部后台/菜单栏关联进程。\n" : "") +
         (hasAdmin ? "其中包含系统级文件，执行时系统会弹出管理员密码授权窗口。" : "请确认没有勾选其他软件共享的数据目录。")
       )
     }
