@@ -98,6 +98,8 @@ final class StatusBarMetricsController: NSObject {
   private struct MetricSegment {
     let top: String
     let bottom: String
+    let topUnit: String
+    let bottomUnit: String
     let isSpeed: Bool
   }
 
@@ -110,8 +112,26 @@ final class StatusBarMetricsController: NSObject {
       switch self {
       case .defaultLogo: return 18
       case .displayDisconnected: return 18
-      case .metric(let seg): return seg.isSpeed ? 52 : 31
+      case .metric(let seg): return seg.isSpeed ? 51 : 33
       }
+    }
+  }
+
+  private func splitSpeed(_ bytesPerSec: Double) -> (value: String, unit: String) {
+    let safe = max(0, bytesPerSec)
+    let kb = 1024.0
+    let mb = kb * 1024.0
+    let gb = mb * 1024.0
+    if safe >= gb {
+      let g = safe / gb
+      return (g >= 10 ? String(format: "%.0f", g) : String(format: "%.1f", g), "GB/s")
+    } else if safe >= mb {
+      let m = safe / mb
+      return (m >= 10 ? String(format: "%.0f", m) : String(format: "%.1f", m), "MB/s")
+    } else {
+      let k = safe / kb
+      if k < 0.1 { return ("0", "KB/s") }
+      return (k >= 10 ? String(format: "%.0f", k) : String(format: "%.1f", k), "KB/s")
     }
   }
 
@@ -122,6 +142,8 @@ final class StatusBarMetricsController: NSObject {
       segments.append(MetricSegment(
         top: "\(metricsService.memory.roundedPercent)%",
         bottom: "MEM",
+        topUnit: "",
+        bottomUnit: "",
         isSpeed: false
       ))
     }
@@ -129,6 +151,8 @@ final class StatusBarMetricsController: NSObject {
       segments.append(MetricSegment(
         top: "\(Int(metricsService.cpuPercent.rounded()))%",
         bottom: "CPU",
+        topUnit: "",
+        bottomUnit: "",
         isSpeed: false
       ))
     }
@@ -136,13 +160,19 @@ final class StatusBarMetricsController: NSObject {
       segments.append(MetricSegment(
         top: "\(metricsService.disk.roundedPercent)%",
         bottom: "SSD",
+        topUnit: "",
+        bottomUnit: "",
         isSpeed: false
       ))
     }
     if settingsService.showMonitorNetSpeed {
+      let up = splitSpeed(metricsService.netSpeed.uploadBytesPerSec)
+      let down = splitSpeed(metricsService.netSpeed.downloadBytesPerSec)
       segments.append(MetricSegment(
-        top: "↑\(SystemMetricsPolicy.formatCompactSpeed(metricsService.netSpeed.uploadBytesPerSec))",
-        bottom: "↓\(SystemMetricsPolicy.formatCompactSpeed(metricsService.netSpeed.downloadBytesPerSec))",
+        top: up.value,
+        bottom: down.value,
+        topUnit: up.unit,
+        bottomUnit: down.unit,
         isSpeed: true
       ))
     }
@@ -169,13 +199,14 @@ final class StatusBarMetricsController: NSObject {
     let totalWidth = contentWidth + CGFloat(max(0, slots.count - 1)) * separatorGap + 4
 
     let image = NSImage(size: NSSize(width: totalWidth, height: barHeight), flipped: false) { _ in
-      let topColor = NSColor.black
-      let bottomColor = NSColor.black.withAlphaComponent(0.75)
-      let dividerColor = NSColor.black.withAlphaComponent(0.32)
+      let primaryColor = NSColor.black
+      let secondaryColor = NSColor.black.withAlphaComponent(0.92)
+      let dividerColor = NSColor.black.withAlphaComponent(0.34)
 
-      let metricTopFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
-      let metricBottomFont = NSFont.systemFont(ofSize: 6.5, weight: .medium)
-      let speedFont = NSFont.monospacedDigitSystemFont(ofSize: 8.2, weight: .medium)
+      let metricTopFont = NSFont.monospacedDigitSystemFont(ofSize: 10.2, weight: .semibold)
+      let metricBottomFont = NSFont.systemFont(ofSize: 7.0, weight: .semibold)
+      let speedNumFont = NSFont.monospacedDigitSystemFont(ofSize: 9.2, weight: .semibold)
+      let speedUnitFont = NSFont.systemFont(ofSize: 7.0, weight: .medium)
 
       let centerStyle = NSMutableParagraphStyle()
       centerStyle.alignment = .center
@@ -195,41 +226,57 @@ final class StatusBarMetricsController: NSObject {
 
         case .metric(let seg):
           if seg.isSpeed {
-            let topAttrs: [NSAttributedString.Key: Any] = [
-              .font: speedFont,
-              .foregroundColor: topColor,
+            // 纯矢量细箭头（垂直严格对齐、饱满不发灰）
+            self.drawArrowUp(at: NSPoint(x: x + 0.5, y: 12.6), color: primaryColor)
+            self.drawArrowDown(at: NSPoint(x: x + 0.5, y: 2.9), color: primaryColor)
+
+            let numAttrs: [NSAttributedString.Key: Any] = [
+              .font: speedNumFont,
+              .foregroundColor: primaryColor,
               .paragraphStyle: rightStyle,
             ]
-            let bottomAttrs: [NSAttributedString.Key: Any] = [
-              .font: speedFont,
-              .foregroundColor: bottomColor,
-              .paragraphStyle: rightStyle,
+            let unitAttrs: [NSAttributedString.Key: Any] = [
+              .font: speedUnitFont,
+              .foregroundColor: secondaryColor,
             ]
+            let numWidth: CGFloat = 23
+            let unitX: CGFloat = x + 6.5 + numWidth + 1.5
+            let unitWidth: CGFloat = 19.5
+
             (seg.top as NSString).draw(
-              in: NSRect(x: x, y: 10.5, width: w, height: 10.5),
-              withAttributes: topAttrs
+              in: NSRect(x: x + 6.5, y: 10.6, width: numWidth, height: 11),
+              withAttributes: numAttrs
             )
+            (seg.topUnit as NSString).draw(
+              in: NSRect(x: unitX, y: 10.6, width: unitWidth, height: 9.8),
+              withAttributes: unitAttrs
+            )
+
             (seg.bottom as NSString).draw(
-              in: NSRect(x: x, y: 1.5, width: w, height: 10.5),
-              withAttributes: bottomAttrs
+              in: NSRect(x: x + 6.5, y: 0.9, width: numWidth, height: 11),
+              withAttributes: numAttrs
+            )
+            (seg.bottomUnit as NSString).draw(
+              in: NSRect(x: unitX, y: 0.9, width: unitWidth, height: 9.8),
+              withAttributes: unitAttrs
             )
           } else {
             let topAttrs: [NSAttributedString.Key: Any] = [
               .font: metricTopFont,
-              .foregroundColor: topColor,
+              .foregroundColor: primaryColor,
               .paragraphStyle: centerStyle,
             ]
             let bottomAttrs: [NSAttributedString.Key: Any] = [
               .font: metricBottomFont,
-              .foregroundColor: bottomColor,
+              .foregroundColor: secondaryColor,
               .paragraphStyle: centerStyle,
             ]
             (seg.top as NSString).draw(
-              in: NSRect(x: x, y: 9.5, width: w, height: 11.5),
+              in: NSRect(x: x, y: 9.5, width: w, height: 12),
               withAttributes: topAttrs
             )
             (seg.bottom as NSString).draw(
-              in: NSRect(x: x, y: 1.5, width: w, height: 8.5),
+              in: NSRect(x: x, y: 0.8, width: w, height: 9),
               withAttributes: bottomAttrs
             )
           }
@@ -248,6 +295,34 @@ final class StatusBarMetricsController: NSObject {
 
     image.isTemplate = true
     return image
+  }
+
+  private func drawArrowUp(at origin: NSPoint, color: NSColor) {
+    let p = NSBezierPath()
+    p.lineWidth = 1.25
+    p.lineCapStyle = .round
+    p.lineJoinStyle = .round
+    p.move(to: NSPoint(x: origin.x + 2.5, y: origin.y + 0.4))
+    p.line(to: NSPoint(x: origin.x + 2.5, y: origin.y + 5.8))
+    p.move(to: NSPoint(x: origin.x + 0.6, y: origin.y + 3.9))
+    p.line(to: NSPoint(x: origin.x + 2.5, y: origin.y + 5.8))
+    p.line(to: NSPoint(x: origin.x + 4.4, y: origin.y + 3.9))
+    color.setStroke()
+    p.stroke()
+  }
+
+  private func drawArrowDown(at origin: NSPoint, color: NSColor) {
+    let p = NSBezierPath()
+    p.lineWidth = 1.25
+    p.lineCapStyle = .round
+    p.lineJoinStyle = .round
+    p.move(to: NSPoint(x: origin.x + 2.5, y: origin.y + 5.8))
+    p.line(to: NSPoint(x: origin.x + 2.5, y: origin.y + 0.4))
+    p.move(to: NSPoint(x: origin.x + 0.6, y: origin.y + 2.3))
+    p.line(to: NSPoint(x: origin.x + 2.5, y: origin.y + 0.4))
+    p.line(to: NSPoint(x: origin.x + 4.4, y: origin.y + 2.3))
+    color.setStroke()
+    p.stroke()
   }
 
   private func drawCommandSquareLogo(in rect: NSRect) {
