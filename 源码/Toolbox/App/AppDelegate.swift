@@ -133,6 +133,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     // 4.5 外接屏息屏：无需任何系统权限，先于核心引擎启动（权限未授予也能用）
     ExternalDisplaySleepController.shared.start()
+    // 4.5b 系统监控（3.0）：纯公开 API，零权限、全关即停表 0 驻留
+    SystemMetricsService.shared.bind(settings: settings)
     // 尽早挂载 SIGTERM 恢复处理器，避免尚未授予辅助功能权限时息屏外接屏后被杀进程留下黑屏
     setupSignalHandlers()
 
@@ -238,6 +240,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     clipboardCoordinator?.stop()
     clipboardCoordinator = nil
     AppDelegate.sharedClipboard = nil
+    SystemMetricsService.shared.stopAll()
     teardownCoreEngine()
     // 历史版本可能禁用过原生分屏；退出前再兜底还原一次（幂等）
     AppDelegate.restoreNativeWindowTilingIfDisabled()

@@ -19,6 +19,7 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
   // MARK: - Private Properties
 
   private var statusItem: NSStatusItem!
+  private var statusBarMetricsController: StatusBarMetricsController?
   private var popover: NSPopover!
   private var accessibilityService: AccessibilityService
   private var settingsService: SettingsService
@@ -37,6 +38,36 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
 
     setupStatusItem()
     setupPopover()
+    setupStatusBarMetrics()
+  }
+
+  private func setupStatusBarMetrics() {
+    let controller = StatusBarMetricsController(
+      metricsService: SystemMetricsService.shared,
+      settingsService: settingsService
+    )
+    controller.onImageUpdated = { [weak self] image, length in
+      guard let self, let button = self.statusItem.button else { return }
+      button.image = image
+      self.statusItem.length = length
+    }
+    self.statusBarMetricsController = controller
+    controller.refreshDisplay()
+  }
+
+  /// 打开 Popover 并直接切换到「监控」Tab
+  func openMonitorTab() {
+    NotificationCenter.default.post(
+      name: PopoverTab.selectTabNotification,
+      object: nil,
+      userInfo: ["tab": PopoverTab.monitor.rawValue]
+    )
+    if !popover.isShown {
+      showPopover()
+    } else {
+      SystemMetricsService.shared.setPopoverShown(true)
+      SystemMetricsService.shared.setMonitorTabSelected(true)
+    }
   }
 
   // MARK: - Public Methods
@@ -103,8 +134,7 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
       }
       .store(in: &cancellables)
 
-    // 外接屏息屏状态：本功能关掉外接屏时把图标染黑，点亮后交回系统默认色。
-    // 只影响图标颜色，菜单项/弹窗/其他行为一律不变。
+    // 外接屏息屏状态现改为在菜单栏右侧用「｜」追加方案 A 显示器断开图标，不再把图标染黑。
     ExternalDisplaySleepController.shared.$sleepingMode
       .receive(on: DispatchQueue.main)
       .sink { [weak self] _ in
@@ -143,7 +173,7 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     )
     hostingController.sizingOptions = .preferredContentSize
     popover.contentViewController = hostingController
-    popover.contentSize = NSSize(width: 340, height: hostingController.view.fittingSize.height)
+    popover.contentSize = NSSize(width: 360, height: hostingController.view.fittingSize.height)
     popover.behavior = .transient  // 点击外部自动关闭
     popover.delegate = self
   }
@@ -218,6 +248,30 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
         menu.addItem(clipItem)
       }
     }
+
+    let monitorItem = NSMenuItem(
+      title: "系统监控",
+      action: #selector(openMonitorAction),
+      keyEquivalent: ""
+    )
+    monitorItem.target = self
+    menu.addItem(monitorItem)
+
+    let uninstallItem = NSMenuItem(
+      title: "卸载软件…",
+      action: #selector(openUninstallerAction),
+      keyEquivalent: ""
+    )
+    uninstallItem.target = self
+    menu.addItem(uninstallItem)
+
+    let diskItem = NSMenuItem(
+      title: "磁盘分析…",
+      action: #selector(openDiskAnalyzerAction),
+      keyEquivalent: ""
+    )
+    diskItem.target = self
+    menu.addItem(diskItem)
 
     let autoLaunchTitle = AutoLaunchService.shared.isEnabled ? "取消开机自动启动" : "开机自动启动"
     let autoLaunchItem = NSMenuItem(
@@ -366,17 +420,14 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     return image
   }
 
-  /// 更新菜单栏图标外观（只改颜色）：
+  /// 更新菜单栏图标外观（只改着色）：
   /// - 清理模式：强调色（既有行为）
-  /// - 本功能关掉外接屏：黑色（新增；点亮即恢复）
   /// - 暂停：次级色（既有行为）
-  /// - 平时：nil，交回系统默认（深色菜单栏下为白色）
+  /// - 平时（含手动关闭外接屏）：nil，交回系统默认（深色菜单栏下为白色；断开状态已由右侧「｜ 断开图标」清晰表达）
   private func updateMenuBarAppearance() {
     guard let button = statusItem.button else { return }
     if settingsService.isCleaningModeActive {
       button.contentTintColor = .controlAccentColor
-    } else if ExternalDisplaySleepController.shared.isSleeping {
-      button.contentTintColor = .black
     } else {
       button.contentTintColor = settingsService.isPaused ? .secondaryLabelColor : nil
     }
@@ -385,6 +436,18 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
   @objc private func toggleClipboardPanelAction() {
     AppDelegate.toggleClipboardPanel()
     Logger.info("Clipboard panel toggled via menu", module: "MenuBar")
+  }
+
+  @objc private func openMonitorAction() {
+    openMonitorTab()
+  }
+
+  @objc private func openUninstallerAction() {
+    AppUninstallerWindowController.shared.show()
+  }
+
+  @objc private func openDiskAnalyzerAction() {
+    DiskAnalyzerWindowController.shared.show()
   }
 
   @objc private func toggleAutoLaunch() {
@@ -403,15 +466,18 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
   // MARK: - NSPopoverDelegate
 
   func popoverDidShow(_ notification: Notification) {
+    SystemMetricsService.shared.setPopoverShown(true)
     Logger.info("Popover shown", module: "MenuBar")
   }
 
   func popoverWillClose(_ notification: Notification) {
     HelpTooltipPanel.shared.hideAll()
+    SystemMetricsService.shared.setPopoverShown(false)
   }
 
   func popoverDidClose(_ notification: Notification) {
     HelpTooltipPanel.shared.hideAll()
+    SystemMetricsService.shared.setPopoverShown(false)
     Logger.info("Popover closed", module: "MenuBar")
   }
 }
