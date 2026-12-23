@@ -2,7 +2,7 @@
 
 > 本文件是本项目的最高约定，任何智能体（含并行与跨设备实例）改动前必须遵守。
 > 配套：`AGENTS.md`（智能体入口与避坑速查）、`项目进度.md`（当前进度与功能总览）。`归档/`、`安装包/`、`软件网站/` 只在本地维护，不入库。
-> 当前基线：**v2.1.2**（源 `源码/Toolbox/Info.plist`）。
+> 当前基线：**v3.0**（源 `源码/Toolbox/Info.plist`）。
 
 ---
 
@@ -97,7 +97,7 @@
 | R4 | **不新增系统权限** | 现有权限集（辅助功能 + 屏幕录制）是上限，禁止新增任何 Info.plist 权限键 |
 | R5 | **不改变冻结交互** | 第 5 节常量表所列的触发方式与操作节奏不得改变；优化只能加反馈、加引导、修 bug。确需改动须在任务卡标注「⚠️ 交互变更，需李工批准」 |
 | R6 | **版本号政策** | 主版本号源文件不动；产物内标签（Z/beta，见 §1.2）与 `CFBundleVersion` 由 build.sh 盖章；改主版本号本体必须先征得李工同意 |
-| R7 | **私有 API 纪律**（2026-09-20 修订，李工批准） | 允许新增私有 API 使用点，**前提是同时满足全部四条**：① 无公开等价物（有公开路径则禁止）；② 启动时运行时探测三件套（类存在/方法存在/类型编码匹配），任一失败不启用；③ 失败自动回退公开 API 路径；④ 触碰点收敛单一文件并注明「macOS 大版本升级需回归」。现有 `@_silgen_name` 三件套（`CGSMainConnectionID` / `CGSSetWindowAlpha` / `_AXUIElementGetWindow`）只许收敛封装。新增适用点：`ScrollDeviceClassifier.swift`（`dlopen`+`dlsym` 运行时探测 `CGEventCopyIOHIDEvent` / `IOHIDEventGetSenderID`，失败回退公开 `isContinuous` 字段；macOS 大版本升级需回归） |
+| R7 | **私有 API 纪律**（2026-09-20 修订，李工批准） | 允许新增私有 API 使用点，**前提是同时满足全部四条**：① 无公开等价物（有公开路径则禁止）；② 启动时运行时探测三件套（类存在/方法存在/类型编码匹配），任一失败不启用；③ 失败自动回退公开 API 路径；④ 触碰点收敛单一文件并注明「macOS 大版本升级需回归」。现有 `@_silgen_name` 三件套（`CGSMainConnectionID` / `CGSSetWindowAlpha` / `_AXUIElementGetWindow`）只许收敛封装。新增适用点：`ScrollDeviceClassifier.swift`（`dlopen`+`dlsym` 运行时探测 `CGEventCopyIOHIDEvent` / `IOHIDEventGetSenderID`，失败回退公开 `isContinuous` 字段；macOS 大版本升级需回归）；`SystemTemperatureReader.swift`（`dlopen`+`dlsym` 运行时探测 `IOHIDEventSystemClient` 6 符号读取 Apple Silicon `tdie` 最高温，失败自动隐藏温度项；macOS 大版本升级需回归） |
 | R8 | **编码规范** | AX 写入必须检查返回值；禁止新增 `as!`（用 `as?` + 兜底）与 `try!`/`fatalError`；用户可见文案一律纯中文；`Logger` 分级沿用现有约定 |
 
 > 当前债务基线（2026-09-10 全库扫描）：`try!` 0 处；`as!` 1 处（`ToolbarIcons.swift:73` 的 `path.copy()`，类型上不可能失败）；`fatalError` 9 处，全部是 `@available(*, unavailable) required init?(coder:)` 的标准写法。

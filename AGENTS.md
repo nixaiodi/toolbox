@@ -3,7 +3,7 @@
 > 任何智能体（包括并行运行与跨设备的多个实例）动手前，按顺序读：
 > **本文件 → `PROJECT_CONVENTIONS.md`（宪法） → `项目进度.md`**。
 > 冲突时优先级：宪法 > 本文件。
-> 当前基线：**v2.1.2**（源 `源码/Toolbox/Info.plist`）；更早版本以产物内 Info.plist 为准。
+> 当前基线：**v3.0**（源 `源码/Toolbox/Info.plist`）；更早版本以产物内 Info.plist 为准。
 > **MC 红点/快捷键基准 = v2.1.2（李工 2026-09-23：完美解决版）**。
 > 本仓库入库源码、开发规则、`项目进度.md` 与 `文档/`（决策记录）；`安装包/`、`归档/`、`软件网站/` 等大文件/过程产物只在本地维护，不入库。
 
@@ -22,6 +22,7 @@ macOS 菜单栏工具「工具箱」。纯本地、事件驱动、极低能耗�
 | 外接屏息屏 | `源码/Toolbox/Core/ExternalDisplay*.swift` | DDC 硬件息屏 + 全黑遮罩兜底 |
 | 鼠标滚轮反转 | `源码/Toolbox/Core/ScrollWheelFlipper.swift` 等 | 独立线程仅滚轮 Tap + IOHID 硬件归因区分触控板 + 两段惯性平滑 |
 | 剪贴板（晾衣绳） | `源码/Toolbox/Clipboard/` | `tendedero` 晾衣绳视觉 + 快捷键呼出 + 低唤醒 `changeCount` + 关闭零驻留 |
+| 系统监控 / 卸载 / 磁盘分析 | `源码/Toolbox/SystemMonitor/` | 状态栏单图标合一读数、M 芯片最高温度、悬停关闭进程、软件卸载与 APFS 磁盘分析 |
 | 共用服务租约 | `源码/Toolbox/Core/SharedServiceLeaseRegistry.swift` | 统一管理共用底座引用计数，无活跃依赖方立即停机 |
 
 > **剪贴板模块演进说明（2026-12-08）**：2026-10-19 曾因旧版私有 API 推送桥损坏读取通道与高频轮询耗电整删旧版；现已基于 `alejandrobujan/tendedero` 的纯公开 API + 晾衣绳设计重新立项上线，禁止使用任何私有 API，且引入「活跃期宽容度 + 闲置阶梯退避 + 锁屏停表」及「关闭即零驻留」与「共用服务引用计数」机制。
