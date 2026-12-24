@@ -15,12 +15,34 @@ enum SelectionTranslateMode: Equatable {
   case active
 }
 
+struct TranslateLineRenderPiece {
+  let cacheKey: String
+  let normBox: CGRect
+  let eraseRect: NSRect
+  let textRect: NSRect
+  let attributedText: NSAttributedString?
+  let style: ScreenshotTranslateStyle
+}
+
+struct TranslateBlockRenderLayout {
+  let hitRect: NSRect
+  let pieces: [TranslateLineRenderPiece]
+}
+
 final class SelectionTranslateController {
   var mode: SelectionTranslateMode = .inactive
   var blocks: [ScreenshotTranslatedBlock] = []
   var showOriginal: Bool = false
   var hoveredBlockIndex: Int?
   var blockRects: [NSRect] = []
+  /// 流式翻译进度（nil 表示已完成）
+  var streamingProgress: (completed: Int, total: Int)?
+  /// 首次冷启动预热超过 0.6s 时的友好提示文案（一次性 DispatchWorkItem，零常驻 Timer）
+  var loadingMessage: String = "正在本地识别并英译中…"
+  /// 渲染布局缓存（仅在 blocksVersion/sel/exactRect 变化时重算，消除悬停重绘卡顿）
+  var blocksVersion: UInt64 = 0
+  var cachedLayoutKey: (version: UInt64, sel: NSRect, exact: NSRect)?
+  var cachedRenderLayouts: [TranslateBlockRenderLayout] = []
   /// 复杂纹理背景的局部模糊贴图缓存（仅按需为复杂行生成几十 KB 小图，exit/reset 立即全清）
   var blurredPatchCache: [String: NSImage] = [:]
   var statusToast: String?
@@ -31,18 +53,54 @@ final class SelectionTranslateController {
   var requestGeneration: UInt64 = 0
   var avoidToolbarGlobalRect: NSRect?
   private var toastClearWork: DispatchWorkItem?
+  private var slowLoadingHintWork: DispatchWorkItem?
 
   var isActiveOrLoading: Bool { mode != .inactive }
+
+  func invalidateRenderLayoutCache() {
+    cachedLayoutKey = nil
+    cachedRenderLayouts.removeAll()
+  }
+
+  func cancelSlowLoadingHint() {
+    slowLoadingHintWork?.cancel()
+    slowLoadingHintWork = nil
+  }
+
+  func scheduleSlowLoadingHintIfNeeded(on owner: NSView) {
+    cancelSlowLoadingHint()
+    guard !ScreenshotOCRService.isWarmedUp || ScreenshotOCRService.isWarmingUp else {
+      loadingMessage = "正在本地识别并英译中…"
+      return
+    }
+    loadingMessage = ScreenshotOCRService.isWarmingUp
+      ? "首次加载本地识别引擎（约 10–15 秒，后续秒开）…"
+      : "正在本地识别并英译中…"
+    if !ScreenshotOCRService.isWarmingUp {
+      let work = DispatchWorkItem { [weak self, weak owner] in
+        guard let self, self.mode == .loading else { return }
+        self.loadingMessage = "首次加载本地识别引擎（约 10–15 秒，后续秒开）…"
+        owner?.needsDisplay = true
+      }
+      slowLoadingHintWork = work
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
+    }
+  }
 
   func reset() {
     toastClearWork?.cancel()
     toastClearWork = nil
+    cancelSlowLoadingHint()
     requestGeneration &+= 1
     mode = .inactive
     blocks = []
     showOriginal = false
     hoveredBlockIndex = nil
     blockRects = []
+    streamingProgress = nil
+    loadingMessage = "正在本地识别并英译中…"
+    blocksVersion &+= 1
+    invalidateRenderLayoutCache()
     blurredPatchCache.removeAll()
     statusToast = nil
     toggleOriginalButtonRect = .zero
@@ -95,14 +153,47 @@ extension SelectionView {
     }
     translate.reset()
     translate.mode = .loading
+    translate.scheduleSlowLoadingHintIfNeeded(on: self)
     window?.invalidateCursorRects(for: self)
     onStateChanged?()
     needsDisplay = true
     return translate.requestGeneration
   }
 
+  /// 流式渐进应用已完成的译文块：首段到达即从 loading 切到原地中文显示，不等待全部段落完成
+  func applyPartialTranslatedBlocks(
+    _ blocks: [ScreenshotTranslatedBlock],
+    completedCount: Int,
+    totalCount: Int
+  ) {
+    guard translate.isActiveOrLoading, !blocks.isEmpty else { return }
+    let wasLoading = (translate.mode == .loading)
+    translate.cancelSlowLoadingHint()
+    translate.blocks = blocks
+    translate.blocksVersion &+= 1
+    translate.invalidateRenderLayoutCache()
+    translate.streamingProgress = (completedCount < totalCount)
+      ? (completed: completedCount, total: totalCount)
+      : nil
+    if wasLoading {
+      translate.showOriginal = false
+      translate.hoveredBlockIndex = nil
+      translate.blurredPatchCache.removeAll()
+      translate.mode = .active
+      window?.invalidateCursorRects(for: self)
+      onStateChanged?()
+    }
+    if let sel = confirmedRect {
+      syncTranslateRenderLayout(in: sel)
+      _ = computeAndSyncTranslateMiniBarLayout(in: sel)
+    }
+    needsDisplay = true
+  }
+
   func applyTranslatedBlocks(_ blocks: [ScreenshotTranslatedBlock]) {
-    guard translate.mode == .loading else { return }
+    guard translate.isActiveOrLoading else { return }
+    translate.cancelSlowLoadingHint()
+    translate.streamingProgress = nil
     if blocks.isEmpty {
       translate.reset()
       translate.showToast("未在选区中检测到英文内容", on: self)
@@ -111,17 +202,22 @@ extension SelectionView {
       needsDisplay = true
       return
     }
+    let wasLoading = (translate.mode == .loading)
     translate.blocks = blocks
-    translate.showOriginal = false
-    translate.hoveredBlockIndex = nil
-    translate.blurredPatchCache.removeAll()
-    translate.mode = .active
+    translate.blocksVersion &+= 1
+    translate.invalidateRenderLayoutCache()
+    if wasLoading {
+      translate.showOriginal = false
+      translate.hoveredBlockIndex = nil
+      translate.blurredPatchCache.removeAll()
+      translate.mode = .active
+      window?.invalidateCursorRects(for: self)
+      onStateChanged?()
+    }
     if let sel = confirmedRect {
       syncTranslateRenderLayout(in: sel)
       _ = computeAndSyncTranslateMiniBarLayout(in: sel)
     }
-    window?.invalidateCursorRects(for: self)
-    onStateChanged?()
     needsDisplay = true
   }
 
@@ -162,20 +258,6 @@ extension SelectionView {
 
   // MARK: - 原位融色与按行排版计算
 
-  private struct LineRenderPiece {
-    let cacheKey: String
-    let normBox: CGRect
-    let eraseRect: NSRect
-    let textRect: NSRect
-    let attributedText: NSAttributedString?
-    let style: ScreenshotTranslateStyle
-  }
-
-  private struct BlockRenderLayout {
-    let hitRect: NSRect
-    let pieces: [LineRenderPiece]
-  }
-
   private func defaultFallbackStyle() -> ScreenshotTranslateStyle {
     ScreenshotTranslateStyle(
       background: ScreenshotTranslateRGB(r: 0.10, g: 0.10, b: 0.12),
@@ -184,10 +266,17 @@ extension SelectionView {
     )
   }
 
-  private func computeBlockRenderLayouts(in sel: NSRect) -> [BlockRenderLayout] {
+  private func computeBlockRenderLayouts(in sel: NSRect) -> [TranslateBlockRenderLayout] {
     guard let exactRect = translateExactRect() else { return [] }
+    if let key = translate.cachedLayoutKey,
+       key.version == translate.blocksVersion,
+       key.sel == sel,
+       key.exact == exactRect,
+       !translate.cachedRenderLayouts.isEmpty {
+      return translate.cachedRenderLayouts
+    }
 
-    return translate.blocks.enumerated().map { blockIdx, block in
+    let layouts = translate.blocks.map { block in
       let anchors: [ScreenshotTranslateLineAnchor]
       if block.lineAnchors.isEmpty {
         anchors = [
@@ -277,7 +366,7 @@ extension SelectionView {
         distributedTexts = [block.translatedText]
       }
 
-      var pieces: [LineRenderPiece] = []
+      var pieces: [TranslateLineRenderPiece] = []
       var unionRect = NSRect.null
 
       for idx in anchors.indices {
@@ -343,8 +432,8 @@ extension SelectionView {
         if !eraseRect.isEmpty {
           unionRect = unionRect.union(eraseRect)
         }
-        pieces.append(LineRenderPiece(
-          cacheKey: "\(blockIdx)-\(idx)",
+        pieces.append(TranslateLineRenderPiece(
+          cacheKey: "\(block.id)-\(idx)",
           normBox: anchor.boundingBox,
           eraseRect: eraseRect,
           textRect: textRect,
@@ -356,8 +445,12 @@ extension SelectionView {
       if unionRect.isNull {
         unionRect = translateViewRect(fromNorm: block.boundingBox, in: exactRect).intersection(sel)
       }
-      return BlockRenderLayout(hitRect: unionRect, pieces: pieces)
+      return TranslateBlockRenderLayout(hitRect: unionRect, pieces: pieces)
     }
+
+    translate.cachedLayoutKey = (version: translate.blocksVersion, sel: sel, exact: exactRect)
+    translate.cachedRenderLayouts = layouts
+    return layouts
   }
 
   private func syncTranslateRenderLayout(in sel: NSRect) {
@@ -365,7 +458,7 @@ extension SelectionView {
   }
 
   /// 针对复杂纹理背景（如渐变/写真上文字），裁剪选区对应小矩形做轻量高斯模糊贴图并缓存
-  private func blurredPatchImage(for piece: LineRenderPiece, sel: NSRect) -> NSImage? {
+  private func blurredPatchImage(for piece: TranslateLineRenderPiece, sel: NSRect) -> NSImage? {
     if let cached = translate.blurredPatchCache[piece.cacheKey] {
       return cached
     }
@@ -580,7 +673,7 @@ extension SelectionView {
     guard translate.isActiveOrLoading else { return }
 
     if translate.mode == .loading {
-      drawTranslateCenterPill(text: "正在本地识别并英译中…", accent: true, around: sel)
+      drawTranslateCenterPill(text: translate.loadingMessage, accent: true, around: sel)
       return
     }
 
@@ -611,7 +704,7 @@ extension SelectionView {
     drawTranslateMiniActionBar(in: sel)
   }
 
-  private func drawTranslatedBlockInPlace(_ layout: BlockRenderLayout, hovered: Bool, in sel: NSRect) {
+  private func drawTranslatedBlockInPlace(_ layout: TranslateBlockRenderLayout, hovered: Bool, in sel: NSRect) {
     for piece in layout.pieces {
       guard !piece.eraseRect.isEmpty else { continue }
       let patchPath = NSBezierPath(roundedRect: piece.eraseRect, xRadius: 2.5, yRadius: 2.5)
@@ -691,6 +784,8 @@ extension SelectionView {
     let rawStatusText: String
     if let toast = translate.statusToast {
       rawStatusText = toast
+    } else if let progress = translate.streamingProgress {
+      rawStatusText = "正在翻译 \(progress.completed)/\(progress.total)…"
     } else if let hovered = translate.hoveredBlockIndex, translate.blocks.indices.contains(hovered) {
       let src = translate.blocks[hovered].sourceText
       rawStatusText = "点击复制 · \(src)"

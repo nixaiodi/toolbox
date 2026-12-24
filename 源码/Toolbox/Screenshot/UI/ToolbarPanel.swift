@@ -249,6 +249,7 @@ final class ToolbarView: NSView {
         var redo: () -> Void = {}
         var ocr: () -> Void = {}
         var translate: () -> Void = {}
+        var longScreenshot: () -> Void = {}
         var pin: () -> Void = {}
         var download: () -> Void = {}                      // F4-12：原「存固定目录」升级为 NSSavePanel 自选位置
         var copy: () -> Void = {}
@@ -278,6 +279,7 @@ final class ToolbarView: NSView {
     private var redoButton: NSButton!
     private var ocrButton: GradientPillButton!
     private var translateButton: GradientPillButton!
+    private var longScreenshotButton: NSButton!
 
     // —— 光谱主题资产 ——
     private enum HoverRole { case normal, cancel }
@@ -361,6 +363,18 @@ final class ToolbarView: NSView {
         registerHover(translateBtn, role: .normal)
         translateButton = translateBtn
         mainStack.addArrangedSubview(translateBtn)
+
+        let longBtn = iconButton(symbol: "scroll",
+                                 fallbackTitle: "长",
+                                 tip: "长截图：手动向下滚动自动拼接，完成后可标注/保存/复制",
+                                 size: 30)
+        if NSImage(systemSymbolName: "scroll", accessibilityDescription: "长截图") == nil {
+            longBtn.image = ToolbarIcons.longScreenshotIcon()
+        }
+        longBtn.contentTintColor = .white
+        longBtn.action = #selector(longScreenshotTapped)
+        longScreenshotButton = longBtn
+        mainStack.addArrangedSubview(longBtn)
 
         let pinBtn = iconButton(symbol: "pin", fallbackTitle: "📌",
                                 tip: "贴图：钉在屏幕原位置（双击 / ⌘W 关闭）", size: 30)
@@ -571,7 +585,8 @@ final class ToolbarView: NSView {
                  mosaicRect: Bool = false, mosaicStyle: MosaicStyle = .pixel,
                  eraserRect: Bool = false,
                  isOCRMode: Bool = false,
-                 isTranslateMode: Bool = false) {
+                 isTranslateMode: Bool = false,
+                 showLongScreenshot: Bool = true) {
         // 无工具态（tool=nil）时所有药丸熄灭：拖动选区移动、点元素编辑
         let idx = tool.flatMap { ToolKind.allCases.firstIndex(of: $0) }
         let idxChanged = (idx != selectedToolIndex)
@@ -595,6 +610,7 @@ final class ToolbarView: NSView {
         if isOCRMode { ocrButton.layer?.backgroundColor = nil }
         translateButton.alwaysPill = isTranslateMode
         if isTranslateMode { translateButton.layer?.backgroundColor = nil }
+        longScreenshotButton?.isHidden = !showLongScreenshot
 
         // F4-12：二级选项面板开着 → 同步当前状态（滑条拖动中内部自行短路防打架）
         refreshState = ToolPanelState(colorIndex: colorIndex, width: strokeWidth,
@@ -803,6 +819,7 @@ final class ToolbarView: NSView {
     @objc private func redoTapped()      { handlers.redo() }
     @objc private func ocrTapped()       { handlers.ocr() }
     @objc private func translateTapped() { handlers.translate() }
+    @objc private func longScreenshotTapped() { handlers.longScreenshot() }
     @objc private func pinTapped()       { handlers.pin() }
     @objc private func downloadTapped()  { handlers.download() }
     @objc private func copyTapped()      { handlers.copy() }
