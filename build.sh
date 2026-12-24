@@ -116,6 +116,15 @@ swiftc \
 "$SCREENSHOT_TRANSLATE_TEST_BINARY"
 rm -f "$SCREENSHOT_TRANSLATE_TEST_BINARY"
 
+# Run the long screenshot policy gate（纯手动长截图拼接/粘性剥离/几何门禁）.
+LONG_SCREENSHOT_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-long-screenshot-tests"
+swiftc \
+  "$SRC_DIR/Screenshot/CaptureKit/LongScreenshotPolicy.swift" \
+  "$TEST_DIR/LongScreenshotPolicyTests.swift" \
+  -o "$LONG_SCREENSHOT_TEST_BINARY"
+"$LONG_SCREENSHOT_TEST_BINARY"
+rm -f "$LONG_SCREENSHOT_TEST_BINARY"
+
 # Run the pure compatibility regression check before touching the running app.
 # This protects the Xiaomi jump-peek rule from being silently removed during
 # later EdgeDock refactors.

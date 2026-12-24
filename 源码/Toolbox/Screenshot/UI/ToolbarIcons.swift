@@ -309,6 +309,34 @@ enum ToolbarIcons {
         img.isTemplate = true
         return img
     }
+
+    /// 长截图图标（竖长画幅 + 上下滚动箭头）：作为 SF Symbol 缺失时的矢量模板兜底
+    static func longScreenshotIcon() -> NSImage {
+        let img = draw { r in
+            // 外侧竖长取景框
+            let frame = NSBezierPath(roundedRect: rct(4.4, 3.0, 9.2, 12.0, r), xRadius: 2.0, yRadius: 2.0)
+            stroke(frame, width: 1.3)
+            // 框内上下双向滚动箭头
+            let shaft = NSBezierPath()
+            shaft.move(to: pt(9.0, 5.6, r))
+            shaft.line(to: pt(9.0, 12.4, r))
+            stroke(shaft, width: 1.25)
+
+            let up = NSBezierPath()
+            up.move(to: pt(7.2, 7.2, r))
+            up.line(to: pt(9.0, 5.3, r))
+            up.line(to: pt(10.8, 7.2, r))
+            stroke(up, width: 1.2)
+
+            let down = NSBezierPath()
+            down.move(to: pt(7.2, 10.8, r))
+            down.line(to: pt(9.0, 12.7, r))
+            down.line(to: pt(10.8, 10.8, r))
+            stroke(down, width: 1.2)
+        }
+        img.isTemplate = true
+        return img
+    }
 }
 
 /// 四态图标（工具激活时的子模式态）：统一自绘面性语言（2026-09-02 重构，弃 SF Symbols 混搭）

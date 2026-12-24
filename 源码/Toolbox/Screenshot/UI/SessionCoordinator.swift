@@ -159,6 +159,8 @@ final class SessionCoordinator {
     private weak var toolbarOwner: SelectionView?
     private weak var keyPanel: OverlayPanel?
     private var activeTranslateTask: Task<Void, Never>?
+    private var longCapture: LongScreenshotCaptureController?
+    private var longEditor: LongScreenshotEditorController?
     private var active = false
 
     /// 是否有进行中的截图会话（宿主停用模块时判断是否需要收尾）
@@ -337,6 +339,7 @@ final class SessionCoordinator {
             redo: { [weak view] in view?.redo() },
             ocr: { [weak self, weak view] in self?.ocrActive(from: view) },
             translate: { [weak self, weak view] in self?.translateActive(from: view) },
+            longScreenshot: { [weak self, weak view] in self?.beginLongScreenshot(from: view) },
             // F4-14：工具栏按钮绑定它自己那块屏的视图——此前走全局 activeView，
             // 跨屏框选后点「复制」会去读另一块屏的空选区 → 导出失败、粘贴仍是上一张。
             pin: { [weak self, weak view] in self?.exportActive(.pin, from: view) },
@@ -706,6 +709,111 @@ final class SessionCoordinator {
 
     // F-1：全屏 / 上次区域流程已按用户裁定整功能删除（热键、按钮、菜单、模式代码一并移除）
 
+    // MARK: - 纯手动长截图（采集 → 无缝编辑态 → 导出复用）
+
+    private func beginLongScreenshot(from source: SelectionView? = nil) {
+        HUD.dismiss()
+        guard let view = resolveExportView(preferred: source),
+              let sel = view.confirmedRect,
+              sel.width >= 30, sel.height >= 30,
+              let window = view.window else {
+            onFeedback?("请先框选需要长截图的滚动区域")
+            return
+        }
+        let globalSel = Self.globalRect(fromViewRect: sel, in: window)
+        let screen = NSScreen.screens.first { $0.frame.intersects(globalSel) }
+            ?? window.screen ?? NSScreen.main ?? NSScreen.screens.first
+        guard let screen else {
+            onFeedback?("未找到选区所在显示器")
+            return
+        }
+        let displayID = view.frozenFrame.displayID
+        let scaleFactor = view.frozenFrame.actualScale(viewSize: view.bounds.size)
+
+        // 先收起普通截图的暗幕与工具栏，仅留穿透边框与侧边实时缩略浮窗
+        activeTranslateTask?.cancel()
+        activeTranslateTask = nil
+        removeEventMonitor()
+        for panel in auxPanels { (panel.contentView as? ToolbarView)?.closeOptions() }
+        for panel in auxPanels { panel.orderOut(nil); panel.close() }
+        auxPanels.removeAll()
+        toolbarView = nil
+        toolbarOwner = nil
+        for panel in panels {
+            (panel.contentView as? SelectionView)?.ocr.reset()
+            (panel.contentView as? SelectionView)?.translate.reset()
+            panel.orderOut(nil)
+            panel.close()
+        }
+        panels.removeAll()
+        activeView = nil
+        selectionView = nil
+        keyPanel = nil
+
+        let cap = LongScreenshotCaptureController()
+        cap.onLog = { msg in
+            Logger.info(msg, module: "Screenshot")
+        }
+        cap.onError = { [weak self] msg in
+            self?.onFeedback?(msg)
+        }
+        cap.onCancelled = { [weak self] in
+            self?.teardown()
+        }
+        cap.onCompleted = { [weak self] result, _, scr in
+            guard let self, self.active else { return }
+            self.longCapture = nil
+            let editScreen = scr ?? NSScreen.main ?? NSScreen.screens.first
+            guard let editScreen else {
+                self.teardown()
+                return
+            }
+            self.presentLongScreenshotEditor(result: result, on: editScreen)
+        }
+        longCapture = cap
+        cap.start(
+            globalSelectionRect: globalSel,
+            screen: screen,
+            displayID: displayID,
+            scaleFactor: scaleFactor
+        )
+    }
+
+    private func presentLongScreenshotEditor(result: LongScreenshotResult, on screen: NSScreen) {
+        let editor = LongScreenshotEditorController()
+        editor.onFeedback = self.onFeedback
+        editor.onExportClipboard = { [weak self] final in
+            let feedback = self?.onFeedback
+            Task.detached(priority: .userInitiated) {
+                if let png = ScreenCaptor.pngData(final) {
+                    await MainActor.run {
+                        Logger.info("长截图导出：像素=\(final.width)x\(final.height)", module: "Screenshot")
+                        Clipboard.write(png)
+                    }
+                } else {
+                    await MainActor.run { feedback?("长截图导出失败，请重试") }
+                }
+            }
+        }
+        editor.onExportSave = { [weak self] final in
+            let feedback = self?.onFeedback
+            Task.detached(priority: .userInitiated) {
+                let png = ScreenCaptor.pngData(final)
+                await MainActor.run {
+                    Self.presentSavePanel(png: png, onFeedback: feedback)
+                }
+            }
+        }
+        editor.onExportPin = { [weak self] final, pinRect in
+            self?.pinController?.pin(image: final, at: pinRect)
+        }
+        editor.onFinished = { [weak self] in
+            self?.teardown()
+        }
+        longEditor = editor
+        editor.present(result: result, on: screen)
+    }
+
     // MARK: - 会话收尾（幂等）
 
     func teardown() {
@@ -713,6 +821,10 @@ final class SessionCoordinator {
         HUD.dismiss()
         activeTranslateTask?.cancel()
         activeTranslateTask = nil
+        longCapture?.teardown()
+        longCapture = nil
+        longEditor?.teardown()
+        longEditor = nil
         // P0-9：随会话收尾拆除本地/全局事件监视器（installEventMonitor 注释承诺的行为）。
         // 此前 removeEventMonitor 为零调用死代码，首次截图后 mouseMoved/keyDown
         // 监听伴随进程终身——违反能耗红线①，见《能耗审计报告》问题 #1。
