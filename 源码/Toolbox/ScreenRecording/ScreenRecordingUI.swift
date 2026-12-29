@@ -435,13 +435,6 @@ private struct ScreenRecordingLauncherView: View {
                 .padding(.vertical, 6)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.35)))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.1), lineWidth: 0.5))
-
-                HStack(spacing: 6) {
-                    Text("自动隐藏其他应用")
-                        .font(.system(size: 11.5))
-                        .foregroundColor(.white.opacity(0.88))
-                    GlassToggle(isOn: $settingsService.screenRecordHideOtherApps)
-                }
             }
             .padding(.horizontal, 16)
 

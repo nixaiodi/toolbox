@@ -63,11 +63,11 @@ enum ScreenRecordingPolicy {
         let safeH = Double(max(2, height))
         let safeFPS = Double(max(1, fps))
         let safeQuality = max(0.3, min(3.0, qualityMultiplier))
-        // 基准：每像素每帧约 0.11 bit（H.264） / 0.068 bit（HEVC，同画质更省体积）
-        let bitsPerPixelPerFrame = isHEVC ? 0.068 : 0.11
+        // 基准：屏幕内容大面积静态/纯色，HEVC 0.045 bpp / H.264 0.085 bpp 即可保持文字锐利且显著省体积
+        let bitsPerPixelPerFrame = isHEVC ? 0.045 : 0.085
         let raw = safeW * safeH * safeFPS * bitsPerPixelPerFrame * safeQuality
-        let minRate = 1_200_000.0
-        let maxRate = isHEVC ? 45_000_000.0 : 65_000_000.0
+        let minRate = 900_000.0
+        let maxRate = isHEVC ? 32_000_000.0 : 50_000_000.0
         return Int(max(minRate, min(maxRate, raw)).rounded())
     }
 

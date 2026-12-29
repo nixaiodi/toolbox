@@ -50,9 +50,9 @@ struct ScreenRecordingPolicyTests {
         // 3. 码率估算
         let hevcRate = ScreenRecordingPolicy.estimatedBitrate(width: 1920, height: 1080, fps: 60, qualityMultiplier: 1.0, isHEVC: true)
         let h264Rate = ScreenRecordingPolicy.estimatedBitrate(width: 1920, height: 1080, fps: 60, qualityMultiplier: 1.0, isHEVC: false)
-        check(hevcRate > 4_000_000 && hevcRate < h264Rate, "HEVC 同画质码率应低于 H.264 且处于合理区间")
+        check(hevcRate > 2_500_000 && hevcRate < h264Rate, "HEVC 同画质码率应低于 H.264 且处于合理区间")
         let tinyRate = ScreenRecordingPolicy.estimatedBitrate(width: 100, height: 100, fps: 30, qualityMultiplier: 0.6, isHEVC: true)
-        check(tinyRate >= 1_200_000, "小选区码率有下限保护")
+        check(tinyRate >= 900_000, "小选区码率有下限保护")
 
         // 4. 帧状态过滤
         check(ScreenRecordingPolicy.shouldProcessSampleFrame(statusRawValue: 0), "仅 .complete(0) 放行")

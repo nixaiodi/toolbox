@@ -19,8 +19,6 @@ final class ScreenRecordingCoordinator {
     nonisolated(unsafe) static private(set) var active: ScreenRecordingCoordinator?
     /// 仅在录制期间指向当前引擎，供 SIGTERM / applicationWillTerminate 无锁安全同步收尾
     nonisolated(unsafe) static private(set) var activeService: ScreenRecordingService?
-    /// 仅在单窗口录制期间临时隐藏的其他应用 PID（退出/SIGTERM 时兜底恢复，绝不丢失用户窗口）
-    nonisolated(unsafe) static private(set) var activeHiddenPIDs: [pid_t] = []
 
     /// 供设置页在不启动录屏的情况下直接打开「录制设置与屏蔽列表」弹窗（关闭即释放）
     private static var standaloneSettingsWindow: ScreenRecordingSettingsWindowController?
@@ -98,18 +96,9 @@ final class ScreenRecordingCoordinator {
         standaloneSettingsWindow?.show(settingsService: settings)
     }
 
-    /// 供 AppDelegate.applicationWillTerminate 与 SIGTERM 调用的有界同步收尾与隐藏应用恢复。
+    /// 供 AppDelegate.applicationWillTerminate 与 SIGTERM 调用的有界同步收尾。
     nonisolated static func stopSynchronouslyForTermination() {
-        restoreHiddenAppsStatic()
         activeService?.finishSynchronouslyForTermination(timeout: 1.8)
-    }
-
-    nonisolated private static func restoreHiddenAppsStatic() {
-        let pids = activeHiddenPIDs
-        activeHiddenPIDs = []
-        for pid in pids {
-            NSRunningApplication(processIdentifier: pid)?.unhide()
-        }
     }
 
     // MARK: - 实例状态（仅会话期存在）
@@ -289,9 +278,9 @@ final class ScreenRecordingCoordinator {
             }
         }
 
-        // 若为单窗口录制：立即置前目标窗口，并按设置自动隐藏其他应用
+        // 若为单窗口录制：仅前置目标窗口，不隐藏其他应用（画面层由 SCContentFilter 严格隔离）
         if case .window(_, let ownerPID, _, _, let winTitle) = target {
-            focusWindowAndOptionallyHideOthers(ownerPID: ownerPID, title: winTitle, hideOthers: config.hideOtherAppsForWindow)
+            focusWindow(ownerPID: ownerPID, title: winTitle)
         }
 
         let countdown = config.countdownSeconds
@@ -315,7 +304,6 @@ final class ScreenRecordingCoordinator {
                         self.countdownPanel = nil
                         guard let resolvedScreen = NSScreen.screens.first(where: { $0.displayID == hostScreenID })
                                 ?? NSScreen.main ?? NSScreen.screens.first else {
-                            self.restoreHiddenApps()
                             self.releaseIfIdle()
                             return
                         }
@@ -332,28 +320,11 @@ final class ScreenRecordingCoordinator {
         }
     }
 
-    private func focusWindowAndOptionallyHideOthers(ownerPID: pid_t, title: String, hideOthers: Bool) {
-        let selfPID = ProcessInfo.processInfo.processIdentifier
-        if hideOthers {
-            var hidden: [pid_t] = []
-            for app in NSWorkspace.shared.runningApplications {
-                guard app.activationPolicy == .regular,
-                      app.processIdentifier != ownerPID,
-                      app.processIdentifier != selfPID,
-                      app.bundleIdentifier != "com.apple.finder",
-                      !app.isHidden else {
-                    continue
-                }
-                if app.hide() {
-                    hidden.append(app.processIdentifier)
-                }
-            }
-            Self.activeHiddenPIDs = hidden
-            Logger.info("单窗口录屏：已前置目标窗口(pid=\(ownerPID))并临时隐藏 \(hidden.count) 个其他应用", module: "ScreenRecording")
-        }
-
+    private func focusWindow(ownerPID: pid_t, title: String) {
         if let targetApp = NSRunningApplication(processIdentifier: ownerPID) {
-            targetApp.unhide()
+            if targetApp.isHidden {
+                targetApp.unhide()
+            }
             targetApp.activate(options: [])
         }
         // 通过辅助功能把匹配标题的具体窗口 raise 到最前（无权限时静默跳过）
@@ -377,13 +348,7 @@ final class ScreenRecordingCoordinator {
                 }
             }
         }
-    }
-
-    private func restoreHiddenApps() {
-        guard !Self.activeHiddenPIDs.isEmpty else { return }
-        let count = Self.activeHiddenPIDs.count
-        Self.restoreHiddenAppsStatic()
-        Logger.info("单窗口录屏结束：已恢复显示之前隐藏的 \(count) 个应用", module: "ScreenRecording")
+        Logger.info("单窗口录屏：已前置目标窗口(pid=\(ownerPID))，不隐藏其他应用", module: "ScreenRecording")
     }
 
     private func startCapture(
@@ -487,7 +452,6 @@ final class ScreenRecordingCoordinator {
         let showPreview = settings?.screenRecordShowPreview ?? true
         teardownCaptureUI()
         releaseSleepHooks()
-        restoreHiddenApps()
 
         Task {
             do {
@@ -522,7 +486,6 @@ final class ScreenRecordingCoordinator {
         stopDurationTimer()
         teardownCaptureUI()
         releaseSleepHooks()
-        restoreHiddenApps()
         Task {
             await svc.cancelAndDiscard()
             self.service = nil
@@ -600,7 +563,6 @@ final class ScreenRecordingCoordinator {
         stopDurationTimer()
         teardownCaptureUI()
         releaseSleepHooks()
-        restoreHiddenApps()
         if let svc = service {
             service = nil
             Self.activeService = nil

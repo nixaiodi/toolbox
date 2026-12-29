@@ -273,8 +273,6 @@ private struct ScreenRecordingSettingsView: View {
                 divider
                 toggleRow("录制鼠标光标", subtitle: "在画面中保留鼠标指针", isOn: $settingsService.screenRecordShowsCursor)
                 divider
-                toggleRow("单窗口录制时隐藏其他应用", subtitle: "选中目标窗口后自动置前并隐藏其他窗口，结束后恢复", isOn: $settingsService.screenRecordHideOtherApps)
-                divider
                 toggleRow("排除工具箱自身窗口", subtitle: "全屏/区域录制时不录到控制条与边框", isOn: $settingsService.screenRecordExcludeSelf)
                 divider
                 toggleRow("完成后弹出预览悬浮窗", subtitle: "可立即播放、在访达显示、拷贝或删除", isOn: $settingsService.screenRecordShowPreview)
