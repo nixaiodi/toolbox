@@ -233,6 +233,16 @@ struct ScreenRecordingPolicyTests {
             "默认 ⌘1 不应存在冲突"
         )
 
+        // 10. 连续软限幅（杜绝 0.85 -> 0.691 阶跃撕裂爆音）
+        check(ScreenRecordingPolicy.softLimit(0.5) == 0.5, "阈值内线性无损通过")
+        check(ScreenRecordingPolicy.softLimit(0.85) == 0.85, "阈值点精确连续")
+        let below = ScreenRecordingPolicy.softLimit(0.849)
+        let above = ScreenRecordingPolicy.softLimit(0.851)
+        check(above > below && (above - below) < 0.003, "阈值两侧必须严格单调且平滑连续")
+        check(ScreenRecordingPolicy.softLimit(5.0) <= 1.0 && ScreenRecordingPolicy.softLimit(5.0) > 0.99, "正向极端值平滑钳制在 1.0 内")
+        check(ScreenRecordingPolicy.softLimit(-5.0) >= -1.0 && ScreenRecordingPolicy.softLimit(-5.0) < -0.99, "负向极端值平滑钳制在 -1.0 内")
+        check(ScreenRecordingPolicy.softLimit(.nan) == 0 && ScreenRecordingPolicy.softLimit(.infinity) == 0, "非有限值归零保护")
+
         print("ScreenRecordingPolicyTests: PASS (\(passedCount) checks)")
     }
 }

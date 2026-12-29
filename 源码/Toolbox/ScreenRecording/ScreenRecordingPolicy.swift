@@ -328,6 +328,21 @@ enum ScreenRecordingPolicy {
         return "\(trimmed) · \(dimsText)"
     }
 
+    /// 连续光滑软限幅（C1 连续，消除 `abs(x) > 0.85 ? tanh(x) : x` 在 0.85 → 0.691 处造成的阶跃爆音）。
+    /// - 阈值内（|x| ≤ 0.85）完全线性无损通过；
+    /// - 超过阈值后以 `0.85 + 0.15 * tanh((|x| - 0.85) / 0.15)` 平滑渐近至 ±1.0，值与斜率均连续。
+    static func softLimit(_ x: Float) -> Float {
+        guard x.isFinite else { return 0 }
+        let threshold: Float = 0.85
+        let headroom: Float = 0.15
+        let absX = abs(x)
+        if absX <= threshold {
+            return x
+        }
+        let sign: Float = x >= 0 ? 1.0 : -1.0
+        return sign * (threshold + headroom * tanh((absX - threshold) / headroom))
+    }
+
     /// 录制期快捷键冲突校验（纯 Carbon 参数，无 AppKit 依赖）。
     /// - Parameters:
     ///   - keyCode: 新按键虚拟键码
