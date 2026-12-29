@@ -119,6 +119,9 @@ final class ScreenRecordingService: @unchecked Sendable {
     private var micConverter: AVAudioConverter?
     private var micInputFormat: AVAudioFormat?
     private var micOutputFormat: AVAudioFormat?
+    private var interleavedFormat: AVAudioFormat?
+    private var sysConverter: AVAudioConverter?
+    private var sysInputFormat: AVAudioFormat?
     private var micFIFO = StereoFloatFIFO()
 
     private var assetWriter: AVAssetWriter?
@@ -626,10 +629,12 @@ final class ScreenRecordingService: @unchecked Sendable {
         }
 
         var bufferToAppend = sampleBuffer
-        if !isVideo && micAudioEnabled && micFIFO.availableFrames > 0 {
-            if let mixed = Self.mixStereoFloatNonInterleaved(sampleBuffer: sampleBuffer, fifo: &micFIFO) {
-                bufferToAppend = mixed
+        if !isVideo {
+            guard let interleaved = convertSystemBufferTo48kStereoInterleaved(sampleBuffer, mixMicFIFO: micAudioEnabled) else {
+                audioDropped += 1
+                return
             }
+            bufferToAppend = interleaved
         }
 
         if CMTimeCompare(adjustedPTS, rawPTS) != 0 {
@@ -679,26 +684,26 @@ final class ScreenRecordingService: @unchecked Sendable {
         let srcL = channels[0]
         let srcR = convertedPCM.format.channelCount >= 2 ? channels[1] : channels[0]
 
-        // 统计麦克风峰值
+        // 统计麦克风峰值（限幅过滤偶发脏值）
         var localMax = micPeak
         let step = max(1, frameCount / 128)
         var i = 0
         while i < frameCount {
             let v = max(abs(srcL[i]), abs(srcR[i]))
-            if v.isFinite, v > localMax { localMax = v }
+            if v.isFinite, v <= 2.0, v > localMax { localMax = v }
             i += step
         }
         micPeak = localMax
 
         if sysAudioEnabled {
-            // 双源模式：送入环形缓冲，由系统音回调实时混音写入主音轨
+            // 双源模式：送入环形缓冲，由系统音回调实时混音并以 Interleaved Float32 写入主音轨
             micFIFO.append(left: srcL, right: srcR, count: frameCount)
         } else {
-            // 仅麦克风模式：直接把 48k 立体声 PCM 转 CMSampleBuffer 写入主音轨
+            // 仅麦克风模式：打包为实测 100% 兼容 AAC 的 Interleaved Float32 写入主音轨
             let rawPTS = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
             guard let adjustedPTS = pauseClock.adjustTimestamp(rawPTS, isVideo: false),
                   let input = audioInput, input.isReadyForMoreMediaData,
-                  let outSB = Self.makeSampleBuffer(from: convertedPCM, pts: adjustedPTS) else {
+                  let outSB = makeInterleavedStereoSampleBuffer(left: srcL, right: srcR, frameCount: frameCount, pts: adjustedPTS) else {
                 audioDropped += 1
                 return
             }
@@ -735,6 +740,7 @@ final class ScreenRecordingService: @unchecked Sendable {
         }
         guard let converter = micConverter else { return nil }
 
+        // 使用独立临时缓冲区，防止非交错/交错格式差异引起越界或脏字节
         let srcFrames = AVAudioFrameCount(CMSampleBufferGetNumSamples(sampleBuffer))
         guard srcFrames > 0, let inPCM = AVAudioPCMBuffer(pcmFormat: inFormat, frameCapacity: srcFrames) else {
             return nil
@@ -747,6 +753,30 @@ final class ScreenRecordingService: @unchecked Sendable {
             into: inPCM.mutableAudioBufferList
         )
         guard copyStatus == noErr else { return nil }
+
+        // 对异常值做轻量安全限幅（防个别设备首帧脏字节出现 29.x 爆音峰值）
+        if inFormat.commonFormat == .pcmFormatFloat32, let chPtrs = inPCM.floatChannelData {
+            let chCount = Int(inFormat.channelCount)
+            let isInt = inFormat.isInterleaved
+            if isInt {
+                let total = Int(srcFrames) * chCount
+                let p = chPtrs[0]
+                for idx in 0..<total {
+                    if !p[idx].isFinite { p[idx] = 0 }
+                    else if p[idx] > 1.0 { p[idx] = 1.0 }
+                    else if p[idx] < -1.0 { p[idx] = -1.0 }
+                }
+            } else {
+                for ch in 0..<chCount {
+                    let p = chPtrs[ch]
+                    for idx in 0..<Int(srcFrames) {
+                        if !p[idx].isFinite { p[idx] = 0 }
+                        else if p[idx] > 1.0 { p[idx] = 1.0 }
+                        else if p[idx] < -1.0 { p[idx] = -1.0 }
+                    }
+                }
+            }
+        }
 
         let ratio = outFormat.sampleRate / max(1.0, inFormat.sampleRate)
         let outCap = max(64, AVAudioFrameCount(Double(srcFrames) * ratio) + 64)
@@ -768,23 +798,126 @@ final class ScreenRecordingService: @unchecked Sendable {
         return convError == nil && outPCM.frameLength > 0 ? outPCM : nil
     }
 
-    private static func makeSampleBuffer(from pcmBuffer: AVAudioPCMBuffer, pts: CMTime) -> CMSampleBuffer? {
-        let frameCount = Int(pcmBuffer.frameLength)
+    /// 将系统音频样本转换为实测满血兼容 AAC 的 48kHz Interleaved Float32 立体声 CMSampleBuffer（按需叠加麦克风 FIFO）。
+    private func convertSystemBufferTo48kStereoInterleaved(_ sampleBuffer: CMSampleBuffer, mixMicFIFO: Bool) -> CMSampleBuffer? {
+        guard let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let asbdPtr = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc),
+              let inFormat = AVAudioFormat(streamDescription: asbdPtr) else {
+            return nil
+        }
+        if micOutputFormat == nil {
+            micOutputFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: false)
+        }
+        guard let workFormat = micOutputFormat else { return nil }
+
+        if sysInputFormat?.streamDescription.pointee.mSampleRate != inFormat.streamDescription.pointee.mSampleRate
+            || sysInputFormat?.channelCount != inFormat.channelCount
+            || sysInputFormat?.commonFormat != inFormat.commonFormat
+            || sysInputFormat?.isInterleaved != inFormat.isInterleaved {
+            sysInputFormat = inFormat
+            sysConverter = AVAudioConverter(from: inFormat, to: workFormat)
+        }
+        guard let converter = sysConverter else { return nil }
+
+        let srcFrames = AVAudioFrameCount(CMSampleBufferGetNumSamples(sampleBuffer))
+        guard srcFrames > 0, let inPCM = AVAudioPCMBuffer(pcmFormat: inFormat, frameCapacity: srcFrames) else {
+            return nil
+        }
+        inPCM.frameLength = srcFrames
+        guard CMSampleBufferCopyPCMDataIntoAudioBufferList(
+            sampleBuffer,
+            at: 0,
+            frameCount: Int32(srcFrames),
+            into: inPCM.mutableAudioBufferList
+        ) == noErr else {
+            return nil
+        }
+
+        let ratio = workFormat.sampleRate / max(1.0, inFormat.sampleRate)
+        let outCap = max(64, AVAudioFrameCount(Double(srcFrames) * ratio) + 64)
+        guard let outPCM = AVAudioPCMBuffer(pcmFormat: workFormat, frameCapacity: outCap) else {
+            return nil
+        }
+        var supplied = false
+        var convError: NSError?
+        converter.convert(to: outPCM, error: &convError) { _, outStatus in
+            if supplied {
+                outStatus.pointee = .noDataNow
+                return nil
+            }
+            supplied = true
+            outStatus.pointee = .haveData
+            return inPCM
+        }
+        guard convError == nil, outPCM.frameLength > 0, let channels = outPCM.floatChannelData else {
+            return nil
+        }
+        let frameCount = Int(outPCM.frameLength)
+        let left = channels[0]
+        let right = outPCM.format.channelCount >= 2 ? channels[1] : channels[0]
+        if mixMicFIFO && micFIFO.availableFrames > 0 {
+            micFIFO.pop(into: left, right: right, count: frameCount)
+        }
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        return makeInterleavedStereoSampleBuffer(left: left, right: right, frameCount: frameCount, pts: pts)
+    }
+
+    /// 实测验证通过的 AAC 编码输入格式：48kHz / 2ch / Float32 / Interleaved + CMBlockBuffer 直接拷贝。
+    private func makeInterleavedStereoSampleBuffer(
+        left: UnsafePointer<Float>,
+        right: UnsafePointer<Float>,
+        frameCount: Int,
+        pts: CMTime
+    ) -> CMSampleBuffer? {
         guard frameCount > 0 else { return nil }
-        let formatDesc = pcmBuffer.format.formatDescription
+        if interleavedFormat == nil {
+            interleavedFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: true)
+        }
+        guard let fmt = interleavedFormat else { return nil }
+
+        var interleaved = [Float](repeating: 0, count: frameCount * 2)
+        for i in 0..<frameCount {
+            let l = left[i].isFinite ? max(-1.0, min(1.0, left[i])) : 0
+            let r = right[i].isFinite ? max(-1.0, min(1.0, right[i])) : 0
+            interleaved[i * 2] = l
+            interleaved[i * 2 + 1] = r
+        }
+
+        let byteCount = frameCount * 2 * MemoryLayout<Float>.size
+        var blockBuffer: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: byteCount,
+            blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: byteCount,
+            flags: 0,
+            blockBufferOut: &blockBuffer
+        ) == kCMBlockBufferNoErr, let bb = blockBuffer else {
+            return nil
+        }
+
+        let replaceSt = interleaved.withUnsafeBytes { raw -> OSStatus in
+            guard let base = raw.baseAddress else { return -1 }
+            return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: bb, offsetIntoDestination: 0, dataLength: byteCount)
+        }
+        guard replaceSt == kCMBlockBufferNoErr else { return nil }
+
         var timing = CMSampleTimingInfo(
-            duration: CMTime(value: Int64(frameCount), timescale: CMTimeScale(pcmBuffer.format.sampleRate)),
+            duration: CMTime(value: Int64(frameCount), timescale: 48_000),
             presentationTimeStamp: pts,
             decodeTimeStamp: .invalid
         )
         var sb: CMSampleBuffer?
         let createSt = CMSampleBufferCreate(
             allocator: kCFAllocatorDefault,
-            dataBuffer: nil,
-            dataReady: false,
+            dataBuffer: bb,
+            dataReady: true,
             makeDataReadyCallback: nil,
             refcon: nil,
-            formatDescription: formatDesc,
+            formatDescription: fmt.formatDescription,
             sampleCount: frameCount,
             sampleTimingEntryCount: 1,
             sampleTimingArray: &timing,
@@ -792,17 +925,7 @@ final class ScreenRecordingService: @unchecked Sendable {
             sampleSizeArray: nil,
             sampleBufferOut: &sb
         )
-        guard createSt == noErr, let outSB = sb else { return nil }
-        let setSt = CMSampleBufferSetDataBufferFromAudioBufferList(
-            outSB,
-            blockBufferAllocator: kCFAllocatorDefault,
-            blockBufferMemoryAllocator: kCFAllocatorDefault,
-            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
-            bufferList: pcmBuffer.audioBufferList
-        )
-        guard setSt == noErr else { return nil }
-        CMSampleBufferSetDataReady(outSB)
-        return outSB
+        return createSt == noErr ? sb : nil
     }
 
     /// 正确读取 Non-Interleaved 双声道 Float32 峰值（避免只测单声道）
@@ -855,33 +978,6 @@ final class ScreenRecordingService: @unchecked Sendable {
             }
         }
         return peak
-    }
-
-    /// 将麦克风 FIFO 实时叠加到系统音频 Non-Interleaved Float32 立体声缓冲并输出新 CMSampleBuffer
-    private static func mixStereoFloatNonInterleaved(sampleBuffer: CMSampleBuffer, fifo: inout StereoFloatFIFO) -> CMSampleBuffer? {
-        guard let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
-              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc)?.pointee,
-              asbd.mChannelsPerFrame == 2,
-              (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0,
-              (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0,
-              let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: asbd.mSampleRate, channels: 2, interleaved: false) else {
-            return nil
-        }
-        let frames = CMSampleBufferGetNumSamples(sampleBuffer)
-        guard frames > 0, let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)) else {
-            return nil
-        }
-        pcm.frameLength = AVAudioFrameCount(frames)
-        let copySt = CMSampleBufferCopyPCMDataIntoAudioBufferList(
-            sampleBuffer,
-            at: 0,
-            frameCount: Int32(frames),
-            into: pcm.mutableAudioBufferList
-        )
-        guard copySt == noErr, let channels = pcm.floatChannelData else { return nil }
-        fifo.pop(into: channels[0], right: channels[1], count: frames)
-        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        return makeSampleBuffer(from: pcm, pts: pts)
     }
 
     private static func retimeSampleBuffer(_ sampleBuffer: CMSampleBuffer, newPTS: CMTime) -> CMSampleBuffer? {
@@ -1003,6 +1099,9 @@ final class ScreenRecordingService: @unchecked Sendable {
             self.micConverter = nil
             self.micInputFormat = nil
             self.micOutputFormat = nil
+            self.interleavedFormat = nil
+            self.sysConverter = nil
+            self.sysInputFormat = nil
             self.micFIFO.clear()
             self.assetWriter = nil
             self.videoInput = nil

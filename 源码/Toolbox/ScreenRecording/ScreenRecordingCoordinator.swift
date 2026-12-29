@@ -121,7 +121,8 @@ final class ScreenRecordingCoordinator {
     private var regionPicker: ScreenRecordingRegionPicker?
     private var borderPanel: ScreenRecordingBorderPanel?
     private var countdownPanel: ScreenRecordingCountdownPanel?
-    private var controlPanel: ScreenRecordingControlPanel?
+    private var statusBarControl: ScreenRecordingStatusBarController?
+    private var recordingHotkeys: ScreenRecordingHotkeys?
     private var previewPanel: ScreenRecordingPreviewPanel?
     private var settingsWindow: ScreenRecordingSettingsWindowController?
     private var timer: Timer?
@@ -392,7 +393,7 @@ final class ScreenRecordingCoordinator {
         borderRect: CGRect?,
         badgeTitle: String?
     ) {
-        // 先创建穿透边框与悬浮控制条（拿到 windowNumber，供排除自身窗口列表使用）
+        // 区域录制仅显示鼠标穿透虚线边框（hasShadow = false），不再在屏幕上放置悬浮控制窗
         var excludedWinNums: [Int] = []
         if let rect = borderRect {
             let border = ScreenRecordingBorderPanel(globalRect: rect)
@@ -403,16 +404,23 @@ final class ScreenRecordingCoordinator {
             }
         }
 
-        let control = ScreenRecordingControlPanel(near: hostScreen, badgeTitle: badgeTitle)
-        control.onTogglePause = { [weak self] in self?.togglePause() }
-        control.onStop = { [weak self] in self?.stopAndSave() }
-        control.onCancel = { [weak self] in self?.cancelAndDiscard() }
-        control.update(elapsed: 0, paused: false)
-        control.orderFront(nil)
-        controlPanel = control
-        if control.windowNumber > 0 {
-            excludedWinNums.append(control.windowNumber)
-        }
+        // 时间、暂停/继续、结束按钮全部放到顶部菜单栏（导航栏）临时状态项中，结束即销毁
+        let stopCombo = settings?.screenRecordStopHotkey ?? HotkeyCombo(keyCode: 18, modifiers: HotkeyCombo.command)
+        let pauseCombo = settings?.screenRecordPauseHotkey ?? HotkeyCombo(keyCode: 19, modifiers: HotkeyCombo.command)
+
+        let barCtrl = ScreenRecordingStatusBarController()
+        barCtrl.onTogglePause = { [weak self] in self?.togglePause() }
+        barCtrl.onStop = { [weak self] in self?.stopAndSave() }
+        barCtrl.onCancel = { [weak self] in self?.cancelAndDiscard() }
+        barCtrl.show(stopHint: stopCombo.displayFull, pauseHint: pauseCombo.displayFull)
+        statusBarControl = barCtrl
+
+        // 仅在录制期间注册全局快捷键（默认 ⌘1 停止保存 / ⌘2 暂停继续），平时 0 监听
+        let hotkeys = ScreenRecordingHotkeys()
+        hotkeys.onStop = { [weak self] in self?.stopAndSave() }
+        hotkeys.onTogglePause = { [weak self] in self?.togglePause() }
+        hotkeys.register(stopCombo: stopCombo, pauseCombo: pauseCombo)
+        recordingHotkeys = hotkeys
 
         // 防睡眠断言（仅录屏会话期持有，停止即释放）
         sleepAssertion = ProcessInfo.processInfo.beginActivity(
@@ -461,12 +469,12 @@ final class ScreenRecordingCoordinator {
             svc.pause()
             state = .paused
             stopDurationTimer()
-            controlPanel?.update(elapsed: svc.currentElapsedSeconds, paused: true)
+            statusBarControl?.update(elapsed: svc.currentElapsedSeconds, paused: true)
         } else if state == .paused {
             svc.resume()
             state = .recording
             startDurationTimer()
-            controlPanel?.update(elapsed: svc.currentElapsedSeconds, paused: false)
+            statusBarControl?.update(elapsed: svc.currentElapsedSeconds, paused: false)
         }
     }
 
@@ -545,7 +553,7 @@ final class ScreenRecordingCoordinator {
                     t.invalidate()
                     return
                 }
-                self.controlPanel?.update(elapsed: svc.currentElapsedSeconds, paused: false)
+                self.statusBarControl?.update(elapsed: svc.currentElapsedSeconds, paused: false)
             }
         }
     }
@@ -564,9 +572,10 @@ final class ScreenRecordingCoordinator {
         borderPanel?.orderOut(nil)
         borderPanel?.close()
         borderPanel = nil
-        controlPanel?.orderOut(nil)
-        controlPanel?.close()
-        controlPanel = nil
+        recordingHotkeys?.unregister()
+        recordingHotkeys = nil
+        statusBarControl?.hideAndDestroy()
+        statusBarControl = nil
     }
 
     private func releaseSleepHooks() {

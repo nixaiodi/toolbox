@@ -61,6 +61,10 @@ enum AppSettings {
   static let screenRecordHideOtherApps = "screenRecordHideOtherApps"
   static let screenRecordOutputDir = "screenRecordOutputDir"
   static let screenRecordExcludedApps = "screenRecordExcludedApps"
+  static let screenRecordStopKeyCode = "screenRecordStopKeyCode"
+  static let screenRecordStopModifiers = "screenRecordStopModifiers"
+  static let screenRecordPauseKeyCode = "screenRecordPauseKeyCode"
+  static let screenRecordPauseModifiers = "screenRecordPauseModifiers"
 
   // MARK: - 调度中心关窗特效（实验）
 

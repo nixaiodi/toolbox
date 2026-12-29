@@ -29,7 +29,7 @@ final class ScreenRecordingSettingsWindowController: NSObject, NSWindowDelegate 
         win.isReleasedWhenClosed = false
         win.appearance = NSAppearance(named: .darkAqua)
         win.backgroundColor = NSColor(white: 0.1, alpha: 0.96)
-        win.setContentSize(NSSize(width: 480, height: 610))
+        win.setContentSize(NSSize(width: 480, height: 650))
         win.center()
         win.level = .floating
         win.delegate = self
@@ -56,6 +56,8 @@ private struct ScreenRecordingSettingsView: View {
 
     @ObservedObject var settingsService: SettingsService
     @State private var runningApps: [RecordingAppItem] = []
+    @State private var recordingHotkeyTarget: String? // "stop" | "pause"
+    @State private var hotkeyMonitor: Any?
 
     private var currentOutputPath: String {
         let moviesDir = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
@@ -84,6 +86,7 @@ private struct ScreenRecordingSettingsView: View {
                 ScrollView {
                     VStack(spacing: 10) {
                         encodingCard
+                        hotkeyCard
                         captureCard
                         outputCard
                         blocklistCard
@@ -95,6 +98,9 @@ private struct ScreenRecordingSettingsView: View {
         }
         .onAppear {
             runningApps = ScreenRecordingService.fetchRunningAppsForBlocklist()
+        }
+        .onDisappear {
+            stopHotkeyRecording()
         }
     }
 
@@ -158,6 +164,103 @@ private struct ScreenRecordingSettingsView: View {
                     .foregroundColor(.white.opacity(0.48))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+        }
+    }
+
+    private var hotkeyCard: some View {
+        card("录制期快捷键") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    hotkeyCell(
+                        title: "结束并保存",
+                        combo: settingsService.screenRecordStopHotkey,
+                        isRecording: recordingHotkeyTarget == "stop"
+                    ) {
+                        toggleHotkeyRecording("stop")
+                    }
+                    hotkeyCell(
+                        title: "暂停 / 继续",
+                        combo: settingsService.screenRecordPauseHotkey,
+                        isRecording: recordingHotkeyTarget == "pause"
+                    ) {
+                        toggleHotkeyRecording("pause")
+                    }
+                }
+                HStack {
+                    Text("仅在录屏进行期间监听生效，平时 0 占用且不冲突。")
+                        .font(.system(size: 10))
+                        .foregroundColor(.white.opacity(0.48))
+                    Spacer()
+                    Button("恢复默认") {
+                        stopHotkeyRecording()
+                        settingsService.screenRecordStopHotkey = HotkeyCombo(keyCode: 18, modifiers: HotkeyCombo.command)
+                        settingsService.screenRecordPauseHotkey = HotkeyCombo(keyCode: 19, modifiers: HotkeyCombo.command)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1.0))
+                }
+            }
+        }
+    }
+
+    private func hotkeyCell(title: String, combo: HotkeyCombo, isRecording: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Text(isRecording ? "请按键…" : title)
+                    .font(.system(size: 10.5))
+                    .foregroundColor(.white.opacity(isRecording ? 1.0 : 0.7))
+                Text(isRecording ? "Esc 取消" : combo.displayFull)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(isRecording ? Color.red.opacity(0.95) : .white)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 9)
+                    .fill(isRecording ? Color.red.opacity(0.18) : Color.white.opacity(0.08))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9)
+                            .stroke(Color.white.opacity(isRecording ? 0.3 : 0.1), lineWidth: 0.5)
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func toggleHotkeyRecording(_ target: String) {
+        if recordingHotkeyTarget == target {
+            stopHotkeyRecording()
+            return
+        }
+        stopHotkeyRecording()
+        recordingHotkeyTarget = target
+        HotkeyRecordingHelper.isRecording = true
+        hotkeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 {
+                stopHotkeyRecording()
+                return nil
+            }
+            let mods = HotkeyRecordingHelper.carbonModifiers(from: event.modifierFlags)
+            let hasMod = (mods & (HotkeyCombo.control | HotkeyCombo.option | HotkeyCombo.command)) != 0
+            let combo = HotkeyCombo(keyCode: UInt32(event.keyCode), modifiers: mods)
+            guard hasMod || combo.isAllowedSingleKey else { return nil }
+            if target == "stop" {
+                settingsService.screenRecordStopHotkey = combo
+            } else {
+                settingsService.screenRecordPauseHotkey = combo
+            }
+            stopHotkeyRecording()
+            return nil
+        }
+    }
+
+    private func stopHotkeyRecording() {
+        recordingHotkeyTarget = nil
+        HotkeyRecordingHelper.isRecording = false
+        if let m = hotkeyMonitor {
+            NSEvent.removeMonitor(m)
+            hotkeyMonitor = nil
         }
     }
 

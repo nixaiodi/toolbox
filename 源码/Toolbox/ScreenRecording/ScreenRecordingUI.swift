@@ -31,6 +31,8 @@ private struct ScreenRecordingLauncherView: View {
     @State private var appIcons: [pid_t: NSImage] = [:]
     @State private var searchText: String = ""
     @State private var isLoadingWindows = false
+    @State private var selectedDisplayID: CGDirectDisplayID?
+    @State private var selectedWindowID: CGWindowID?
 
     let onSelectDisplay: (RecordingDisplayInfo) -> Void
     let onSelectRegion: () -> Void
@@ -68,14 +70,18 @@ private struct ScreenRecordingLauncherView: View {
             case .modes:
                 displayThumbs.removeAll()
                 windowThumbs.removeAll()
+                selectedDisplayID = nil
+                selectedWindowID = nil
                 onStepResize(NSSize(width: 520, height: 320))
             case .displays:
                 windowThumbs.removeAll()
-                onStepResize(NSSize(width: 620, height: 420))
+                selectedWindowID = nil
+                onStepResize(NSSize(width: 620, height: 460))
                 loadDisplaysAndThumbs()
             case .windows:
                 displayThumbs.removeAll()
-                onStepResize(NSSize(width: 720, height: 540))
+                selectedDisplayID = nil
+                onStepResize(NSSize(width: 720, height: 580))
                 loadWindowsAndThumbs()
             }
         }
@@ -298,82 +304,123 @@ private struct ScreenRecordingLauncherView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: 二级：选择全屏显示器
+    // MARK: 二级：选择全屏显示器（单击高亮选中，必须点击「开始录制」才启动）
 
     private var displaysSection: some View {
-        ScrollView {
-            let columns = [GridItem(.adaptive(minimum: 250, maximum: 300), spacing: 12)]
-            LazyVGrid(columns: columns, spacing: 12) {
-                ForEach(displays) { info in
-                    Button {
-                        onSelectDisplay(info)
-                    } label: {
-                        GlassCard {
-                            VStack(alignment: .leading, spacing: 8) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 9)
-                                        .fill(Color.black.opacity(0.35))
-                                        .frame(height: 128)
-                                    if let img = displayThumbs[info.id] {
-                                        Image(nsImage: img)
-                                            .resizable()
-                                            .aspectRatio(contentMode: .fit)
-                                            .frame(height: 124)
-                                            .clipShape(RoundedRectangle(cornerRadius: 7))
-                                    } else {
-                                        Image(systemName: "display")
-                                            .font(.system(size: 32))
-                                            .foregroundColor(.white.opacity(0.35))
-                                    }
-                                    VStack {
-                                        HStack {
-                                            Text(info.isMain ? "主屏" : "外接屏")
-                                                .font(.system(size: 10, weight: .semibold))
-                                                .foregroundColor(.white)
-                                                .padding(.horizontal, 7)
-                                                .padding(.vertical, 3)
-                                                .background(Capsule().fill(info.isMain ? Color(red: 0.16, green: 0.56, blue: 1.0).opacity(0.9) : Color.black.opacity(0.6)))
+        let selectedDisplay = displays.first(where: { $0.id == selectedDisplayID })
+        return VStack(spacing: 0) {
+            ScrollView {
+                let columns = [GridItem(.adaptive(minimum: 250, maximum: 300), spacing: 12)]
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(displays) { info in
+                        let isSelected = selectedDisplayID == info.id
+                        Button {
+                            selectedDisplayID = info.id
+                        } label: {
+                            GlassCard {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 9)
+                                            .fill(Color.black.opacity(0.35))
+                                            .frame(height: 128)
+                                        if let img = displayThumbs[info.id] {
+                                            Image(nsImage: img)
+                                                .resizable()
+                                                .aspectRatio(contentMode: .fit)
+                                                .frame(height: 124)
+                                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                                        } else {
+                                            Image(systemName: "display")
+                                                .font(.system(size: 32))
+                                                .foregroundColor(.white.opacity(0.35))
+                                        }
+                                        VStack {
+                                            HStack {
+                                                Text(info.isMain ? "主屏" : "外接屏")
+                                                    .font(.system(size: 10, weight: .semibold))
+                                                    .foregroundColor(.white)
+                                                    .padding(.horizontal, 7)
+                                                    .padding(.vertical, 3)
+                                                    .background(Capsule().fill(info.isMain ? Color(red: 0.16, green: 0.56, blue: 1.0).opacity(0.9) : Color.black.opacity(0.6)))
+                                                Spacer()
+                                                if isSelected {
+                                                    Image(systemName: "checkmark.circle.fill")
+                                                        .font(.system(size: 18))
+                                                        .foregroundColor(Color(red: 0.35, green: 0.78, blue: 1.0))
+                                                        .background(Circle().fill(Color.black.opacity(0.6)))
+                                                }
+                                            }
                                             Spacer()
                                         }
-                                        Spacer()
+                                        .padding(8)
                                     }
-                                    .padding(8)
-                                }
 
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(info.name)
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundColor(.white)
-                                            .lineLimit(1)
-                                        Text("\(info.pixelWidth)×\(info.pixelHeight) · \(Int(info.scaleFactor))x")
-                                            .font(.system(size: 10.5))
-                                            .foregroundColor(.white.opacity(0.55))
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(info.name)
+                                                .font(.system(size: 13, weight: .semibold))
+                                                .foregroundColor(.white)
+                                                .lineLimit(1)
+                                            Text("\(info.pixelWidth)×\(info.pixelHeight) · \(Int(info.scaleFactor))x")
+                                                .font(.system(size: 10.5))
+                                                .foregroundColor(.white.opacity(0.55))
+                                        }
+                                        Spacer()
+                                        if isSelected {
+                                            Text("已选中")
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .foregroundColor(Color(red: 0.4, green: 0.82, blue: 1.0))
+                                        }
                                     }
-                                    Spacer()
-                                    Text("开始")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundColor(.white)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 4)
-                                        .background(Capsule().fill(Color(red: 0.94, green: 0.27, blue: 0.27).opacity(0.9)))
                                 }
+                                .padding(10)
                             }
-                            .padding(10)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14)
+                                    .stroke(isSelected ? Color(red: 0.35, green: 0.78, blue: 1.0) : Color.clear, lineWidth: 2)
+                            )
                         }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            }
+
+            HStack {
+                Text(selectedDisplay.map { "已选择：\($0.name)（\($0.pixelWidth)×\($0.pixelHeight)）" } ?? "请先点击选择一块要录制的显示器")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.white.opacity(selectedDisplay == nil ? 0.5 : 0.88))
+                    .lineLimit(1)
+                Spacer()
+                Button {
+                    if let target = selectedDisplay {
+                        onSelectDisplay(target)
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "record.circle.fill")
+                        Text("开始录制")
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(selectedDisplay == nil ? Color.white.opacity(0.14) : Color(red: 0.94, green: 0.27, blue: 0.27)))
+                }
+                .buttonStyle(.plain)
+                .disabled(selectedDisplay == nil)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
         }
     }
 
-    // MARK: 二级：选择窗口（真实缩略图 + 自动隐藏其他应用）
+    // MARK: 二级：选择窗口（单击高亮选中，必须点击「开始录制」才启动）
 
     private var windowsSection: some View {
-        VStack(spacing: 10) {
+        let selectedWindow = windows.first(where: { $0.windowID == selectedWindowID })
+        return VStack(spacing: 8) {
             HStack(spacing: 10) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
@@ -417,10 +464,11 @@ private struct ScreenRecordingLauncherView: View {
                     let columns = [GridItem(.adaptive(minimum: 205, maximum: 240), spacing: 10)]
                     LazyVGrid(columns: columns, spacing: 10) {
                         ForEach(filteredWindows) { cand in
+                            let isSelected = selectedWindowID == cand.windowID
                             Button {
-                                onSelectWindow(cand)
+                                selectedWindowID = cand.windowID
                             } label: {
-                                windowCard(cand)
+                                windowCard(cand, isSelected: isSelected)
                             }
                             .buttonStyle(.plain)
                         }
@@ -430,14 +478,37 @@ private struct ScreenRecordingLauncherView: View {
                 }
             }
 
-            Text("单窗口隔离模式：覆盖其他窗口也只会录到所选窗口；声音默认仅录该窗口所属应用。")
-                .font(.system(size: 10))
-                .foregroundColor(.white.opacity(0.45))
-                .padding(.bottom, 8)
+            HStack {
+                Text(selectedWindow.map { "已选择：\($0.appName)\($0.title.isEmpty ? "" : " · \($0.title)")" } ?? "请先点击选择一个窗口（单窗隔离：覆盖其他窗口也录不到）")
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(selectedWindow == nil ? 0.5 : 0.88))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer()
+                Button {
+                    if let target = selectedWindow {
+                        onSelectWindow(target)
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "record.circle.fill")
+                        Text("开始录制")
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(selectedWindow == nil ? Color.white.opacity(0.14) : Color(red: 0.94, green: 0.27, blue: 0.27)))
+                }
+                .buttonStyle(.plain)
+                .disabled(selectedWindow == nil)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
         }
     }
 
-    private func windowCard(_ cand: RecordingWindowCandidate) -> some View {
+    private func windowCard(_ cand: RecordingWindowCandidate, isSelected: Bool) -> some View {
         let dims = ScreenRecordingPolicy.pixelDimensions(
             pointSize: cand.globalRect.size,
             scaleFactor: cand.scaleFactor,
@@ -460,10 +531,16 @@ private struct ScreenRecordingLauncherView: View {
                             .font(.system(size: 26))
                             .foregroundColor(.white.opacity(0.28))
                     }
-                    if !cand.isOnScreen {
-                        VStack {
-                            HStack {
-                                Spacer()
+                    VStack {
+                        HStack {
+                            if isSelected {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 17))
+                                    .foregroundColor(Color(red: 0.35, green: 0.78, blue: 1.0))
+                                    .background(Circle().fill(Color.black.opacity(0.6)))
+                            }
+                            Spacer()
+                            if !cand.isOnScreen {
                                 Text("后台")
                                     .font(.system(size: 9.5, weight: .semibold))
                                     .foregroundColor(.white)
@@ -471,10 +548,10 @@ private struct ScreenRecordingLauncherView: View {
                                     .padding(.vertical, 2)
                                     .background(Capsule().fill(Color.black.opacity(0.65)))
                             }
-                            Spacer()
                         }
-                        .padding(6)
+                        Spacer()
                     }
+                    .padding(6)
                 }
 
                 HStack(spacing: 6) {
@@ -503,6 +580,10 @@ private struct ScreenRecordingLauncherView: View {
             }
             .padding(8)
         }
+        .overlay(
+            RoundedRectangle(cornerRadius: 14)
+                .stroke(isSelected ? Color(red: 0.35, green: 0.78, blue: 1.0) : Color.clear, lineWidth: 2)
+        )
     }
 
     // MARK: 底栏
@@ -1020,143 +1101,7 @@ final class ScreenRecordingCountdownPanel: NSPanel {
     }
 }
 
-// MARK: - 5. 录制中悬浮控制条（可拖拽胶囊，统一工具箱深色玻璃风格）
-
-@MainActor
-final class ScreenRecordingControlPanel: NSPanel {
-    private let dotView = NSView()
-    private let timeLabel = NSTextField(labelWithString: "00:00")
-    private let pauseButton = NSButton()
-    private var isPausedState = false
-
-    var onTogglePause: (() -> Void)?
-    var onStop: (() -> Void)?
-    var onCancel: (() -> Void)?
-
-    init(near screen: NSScreen, badgeTitle: String? = nil) {
-        let hasBadge = (badgeTitle?.isEmpty == false)
-        let size = NSSize(width: hasBadge ? 320 : 252, height: 42)
-        let origin = CGPoint(x: screen.visibleFrame.midX - size.width / 2, y: screen.visibleFrame.maxY - size.height - 20)
-        super.init(
-            contentRect: NSRect(origin: origin, size: size),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        self.level = .screenSaver + 1
-        self.isOpaque = false
-        self.backgroundColor = .clear
-        self.hasShadow = true
-        self.isMovable = true
-        self.isMovableByWindowBackground = true
-        self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-
-        let root = NSView(frame: NSRect(origin: .zero, size: size))
-        root.wantsLayer = true
-        root.layer?.backgroundColor = NSColor(white: 0.09, alpha: 0.90).cgColor
-        root.layer?.cornerRadius = size.height / 2
-        root.layer?.borderWidth = 0.6
-        root.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
-
-        dotView.wantsLayer = true
-        dotView.layer?.backgroundColor = NSColor(srgbRed: 1.0, green: 0.27, blue: 0.27, alpha: 1.0).cgColor
-        dotView.layer?.cornerRadius = 5
-        dotView.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            dotView.widthAnchor.constraint(equalToConstant: 10),
-            dotView.heightAnchor.constraint(equalToConstant: 10),
-        ])
-
-        timeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
-        timeLabel.textColor = .white
-        timeLabel.setContentHuggingPriority(.required, for: .horizontal)
-
-        var views: [NSView] = [dotView, timeLabel]
-        if let badgeTitle, !badgeTitle.isEmpty {
-            let titleLbl = NSTextField(labelWithString: badgeTitle)
-            titleLbl.font = NSFont.systemFont(ofSize: 11)
-            titleLbl.textColor = NSColor.white.withAlphaComponent(0.65)
-            titleLbl.lineBreakMode = .byTruncatingTail
-            titleLbl.maximumNumberOfLines = 1
-            titleLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            views.append(titleLbl)
-        }
-
-        pauseButton.bezelStyle = .inline
-        pauseButton.isBordered = false
-        pauseButton.target = self
-        pauseButton.action = #selector(pauseTapped)
-        pauseButton.toolTip = "暂停 / 继续"
-        pauseButton.contentTintColor = .white
-        pauseButton.image = NSImage(systemSymbolName: "pause.fill", accessibilityDescription: "暂停")
-        pauseButton.wantsLayer = true
-        pauseButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
-        pauseButton.layer?.cornerRadius = 13
-        pauseButton.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            pauseButton.widthAnchor.constraint(equalToConstant: 26),
-            pauseButton.heightAnchor.constraint(equalToConstant: 26),
-        ])
-
-        let stopBtn = NSButton(title: "停止", target: self, action: #selector(stopTapped))
-        stopBtn.isBordered = false
-        stopBtn.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        stopBtn.contentTintColor = .white
-        stopBtn.wantsLayer = true
-        stopBtn.layer?.backgroundColor = NSColor(srgbRed: 0.94, green: 0.27, blue: 0.27, alpha: 1.0).cgColor
-        stopBtn.layer?.cornerRadius = 13
-        stopBtn.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            stopBtn.widthAnchor.constraint(equalToConstant: 52),
-            stopBtn.heightAnchor.constraint(equalToConstant: 26),
-        ])
-
-        let cancelBtn = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "取消") ?? NSImage(), target: self, action: #selector(cancelTapped))
-        cancelBtn.isBordered = false
-        cancelBtn.toolTip = "取消并丢弃本次录制"
-        cancelBtn.contentTintColor = NSColor.white.withAlphaComponent(0.65)
-        cancelBtn.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            cancelBtn.widthAnchor.constraint(equalToConstant: 22),
-            cancelBtn.heightAnchor.constraint(equalToConstant: 22),
-        ])
-
-        views.append(contentsOf: [pauseButton, stopBtn, cancelBtn])
-        let stack = NSStackView(views: views)
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 10
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
-            stack.centerYAnchor.constraint(equalTo: root.centerYAnchor),
-        ])
-
-        self.contentView = root
-    }
-
-    override var canBecomeKey: Bool { false }
-    override var canBecomeMain: Bool { false }
-
-    func update(elapsed: TimeInterval, paused: Bool) {
-        timeLabel.stringValue = ScreenRecordingPolicy.formatDuration(elapsed)
-        if paused != isPausedState {
-            isPausedState = paused
-            dotView.layer?.backgroundColor = paused
-                ? NSColor(srgbRed: 1.0, green: 0.72, blue: 0.16, alpha: 1.0).cgColor
-                : NSColor(srgbRed: 1.0, green: 0.27, blue: 0.27, alpha: 1.0).cgColor
-            pauseButton.image = NSImage(systemSymbolName: paused ? "play.fill" : "pause.fill", accessibilityDescription: paused ? "继续" : "暂停")
-        }
-    }
-
-    @objc private func pauseTapped() { onTogglePause?() }
-    @objc private func stopTapped() { onStop?() }
-    @objc private func cancelTapped() { onCancel?() }
-}
-
-// MARK: - 6. 录制完成轻量预览浮窗（统一工具箱深色毛玻璃 + 静音提醒）
+// MARK: - 5. 录制完成轻量预览浮窗（统一工具箱深色毛玻璃 + 静音提醒）
 
 @MainActor
 final class ScreenRecordingPreviewPanel: NSPanel {

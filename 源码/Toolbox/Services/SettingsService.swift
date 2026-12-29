@@ -157,6 +157,20 @@ class SettingsService: ObservableObject {
   @Published var screenRecordExcludedApps: [String] {
     didSet { UserDefaults.standard.set(screenRecordExcludedApps, forKey: AppSettings.screenRecordExcludedApps) }
   }
+  /// 录屏停止热键（仅录制期监听，默认 ⌘1）
+  @Published var screenRecordStopHotkey: HotkeyCombo {
+    didSet {
+      UserDefaults.standard.set(Int(screenRecordStopHotkey.keyCode), forKey: AppSettings.screenRecordStopKeyCode)
+      UserDefaults.standard.set(Int(screenRecordStopHotkey.modifiers), forKey: AppSettings.screenRecordStopModifiers)
+    }
+  }
+  /// 录屏暂停/继续热键（仅录制期监听，默认 ⌘2）
+  @Published var screenRecordPauseHotkey: HotkeyCombo {
+    didSet {
+      UserDefaults.standard.set(Int(screenRecordPauseHotkey.keyCode), forKey: AppSettings.screenRecordPauseKeyCode)
+      UserDefaults.standard.set(Int(screenRecordPauseHotkey.modifiers), forKey: AppSettings.screenRecordPauseModifiers)
+    }
+  }
 
   // MARK: - 剪贴板（晾衣绳版）
 
@@ -305,6 +319,12 @@ class SettingsService: ObservableObject {
     self.screenRecordHideOtherApps = UserDefaults.standard.object(forKey: AppSettings.screenRecordHideOtherApps) as? Bool ?? true
     self.screenRecordOutputDir = UserDefaults.standard.string(forKey: AppSettings.screenRecordOutputDir) ?? ""
     self.screenRecordExcludedApps = UserDefaults.standard.stringArray(forKey: AppSettings.screenRecordExcludedApps) ?? []
+    let stopKC = UserDefaults.standard.object(forKey: AppSettings.screenRecordStopKeyCode) as? Int ?? 18 // '1'
+    let stopMods = UserDefaults.standard.object(forKey: AppSettings.screenRecordStopModifiers) as? Int ?? Int(HotkeyCombo.command)
+    self.screenRecordStopHotkey = HotkeyCombo(keyCode: UInt32(stopKC), modifiers: UInt32(stopMods))
+    let pauseKC = UserDefaults.standard.object(forKey: AppSettings.screenRecordPauseKeyCode) as? Int ?? 19 // '2'
+    let pauseMods = UserDefaults.standard.object(forKey: AppSettings.screenRecordPauseModifiers) as? Int ?? Int(HotkeyCombo.command)
+    self.screenRecordPauseHotkey = HotkeyCombo(keyCode: UInt32(pauseKC), modifiers: UInt32(pauseMods))
     self.enableClipboard = UserDefaults.standard.object(forKey: AppSettings.enableClipboard) as? Bool ?? true
     self.enableClipboardText = UserDefaults.standard.object(forKey: AppSettings.enableClipboardText) as? Bool ?? true
     self.enableClipboardLinks = UserDefaults.standard.object(forKey: AppSettings.enableClipboardLinks) as? Bool ?? true

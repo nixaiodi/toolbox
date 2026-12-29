@@ -1,0 +1,231 @@
+// Copyright 2026 Toolbox. All rights reserved.
+//
+// ScreenRecordingSessionControls.swift
+// 仅在录屏进行期间存在的两个轻量控制器（平时 0 对象 / 0 状态栏项 / 0 热键监听）：
+// 1. ScreenRecordingStatusBarController：顶部菜单栏紧凑显示「🔴 00:12 ⏸ ⏹」（不遮挡屏幕内容）
+// 2. ScreenRecordingHotkeys：仅录制期注册的 Carbon 全局热键（默认 ⌘1 停止、⌘2 暂停/继续），停止即注销
+
+import AppKit
+import Carbon.HIToolbox
+import Foundation
+
+// MARK: - 1. 菜单栏临时录制控制项
+
+@MainActor
+final class ScreenRecordingStatusBarController {
+
+    private var statusItem: NSStatusItem?
+    private let dotView = NSView()
+    private let timeLabel = NSTextField(labelWithString: "00:00")
+    private let pauseButton = NSButton()
+    private let stopButton = NSButton()
+    private var isPausedState = false
+
+    var onTogglePause: (() -> Void)?
+    var onStop: (() -> Void)?
+    var onCancel: (() -> Void)?
+
+    func show(stopHint: String, pauseHint: String) {
+        guard statusItem == nil else { return }
+        let width: CGFloat = 112
+        let item = NSStatusBar.system.statusItem(withLength: width)
+        guard let host = item.button else {
+            NSStatusBar.system.removeStatusItem(item)
+            return
+        }
+        host.title = ""
+        host.image = nil
+        host.isBordered = false
+        host.bezelStyle = .inline
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 22))
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        dotView.wantsLayer = true
+        dotView.layer?.backgroundColor = NSColor(srgbRed: 1.0, green: 0.27, blue: 0.27, alpha: 1.0).cgColor
+        dotView.layer?.cornerRadius = 4
+        dotView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            dotView.widthAnchor.constraint(equalToConstant: 8),
+            dotView.heightAnchor.constraint(equalToConstant: 8),
+        ])
+
+        timeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        timeLabel.textColor = .labelColor
+        timeLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        pauseButton.bezelStyle = .inline
+        pauseButton.isBordered = false
+        pauseButton.target = self
+        pauseButton.action = #selector(pauseTapped)
+        pauseButton.image = NSImage(systemSymbolName: "pause.fill", accessibilityDescription: "暂停")
+        pauseButton.contentTintColor = .labelColor
+        pauseButton.toolTip = "暂停 / 继续（\(pauseHint)）"
+        pauseButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            pauseButton.widthAnchor.constraint(equalToConstant: 20),
+            pauseButton.heightAnchor.constraint(equalToConstant: 20),
+        ])
+
+        stopButton.bezelStyle = .inline
+        stopButton.isBordered = false
+        stopButton.target = self
+        stopButton.action = #selector(stopTapped)
+        stopButton.image = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: "结束")
+        stopButton.contentTintColor = NSColor(srgbRed: 0.96, green: 0.28, blue: 0.28, alpha: 1.0)
+        stopButton.toolTip = "结束并保存（\(stopHint)）"
+        stopButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            stopButton.widthAnchor.constraint(equalToConstant: 20),
+            stopButton.heightAnchor.constraint(equalToConstant: 20),
+        ])
+
+        let stack = NSStackView(views: [dotView, timeLabel, pauseButton, stopButton])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 4
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        container.addSubview(stack)
+        host.addSubview(container)
+
+        NSLayoutConstraint.activate([
+            container.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            container.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            container.topAnchor.constraint(equalTo: host.topAnchor),
+            container.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+            stack.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+        ])
+
+        // 右键菜单提供「取消并丢弃」逃生通道
+        let menu = NSMenu()
+        let pauseItem = NSMenuItem(title: "暂停 / 继续（\(pauseHint)）", action: #selector(pauseTapped), keyEquivalent: "")
+        pauseItem.target = self
+        menu.addItem(pauseItem)
+        let stopItem = NSMenuItem(title: "结束并保存（\(stopHint)）", action: #selector(stopTapped), keyEquivalent: "")
+        stopItem.target = self
+        menu.addItem(stopItem)
+        menu.addItem(NSMenuItem.separator())
+        let cancelItem = NSMenuItem(title: "取消并丢弃本次录制", action: #selector(cancelTapped), keyEquivalent: "")
+        cancelItem.target = self
+        menu.addItem(cancelItem)
+        host.menu = nil
+        // 允许左键点各自按钮，右键弹菜单（使用右键监听器绑定在 container 上）
+        let rightClick = NSClickGestureRecognizer(target: self, action: #selector(handleRightClick(_:)))
+        rightClick.buttonMask = 0x2
+        container.addGestureRecognizer(rightClick)
+        self.contextMenu = menu
+
+        self.statusItem = item
+    }
+
+    private var contextMenu: NSMenu?
+
+    func update(elapsed: TimeInterval, paused: Bool) {
+        timeLabel.stringValue = ScreenRecordingPolicy.formatDuration(elapsed)
+        if paused != isPausedState {
+            isPausedState = paused
+            dotView.layer?.backgroundColor = paused
+                ? NSColor(srgbRed: 1.0, green: 0.72, blue: 0.16, alpha: 1.0).cgColor
+                : NSColor(srgbRed: 1.0, green: 0.27, blue: 0.27, alpha: 1.0).cgColor
+            pauseButton.image = NSImage(systemSymbolName: paused ? "play.fill" : "pause.fill", accessibilityDescription: paused ? "继续" : "暂停")
+        }
+    }
+
+    func hideAndDestroy() {
+        if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
+        contextMenu = nil
+    }
+
+    @objc private func pauseTapped() { onTogglePause?() }
+    @objc private func stopTapped() { onStop?() }
+    @objc private func cancelTapped() { onCancel?() }
+
+    @objc private func handleRightClick(_ recognizer: NSClickGestureRecognizer) {
+        guard let view = recognizer.view, let menu = contextMenu else { return }
+        NSMenu.popUpContextMenu(menu, with: NSApp.currentEvent ?? NSEvent(), for: view)
+    }
+}
+
+// MARK: - 2. 仅录制期生效的 Carbon 全局热键（默认 ⌘1 停止 / ⌘2 暂停继续）
+
+final class ScreenRecordingHotkeys {
+
+    private static let signature: OSType = 0x5442_5243 // 'TBRC'
+    private static let stopID: UInt32 = 1
+    private static let pauseID: UInt32 = 2
+
+    private var stopRef: EventHotKeyRef?
+    private var pauseRef: EventHotKeyRef?
+    private var handlerRef: EventHandlerRef?
+    private static weak var activeInstance: ScreenRecordingHotkeys?
+
+    var onStop: (() -> Void)?
+    var onTogglePause: (() -> Void)?
+
+    func register(stopCombo: HotkeyCombo, pauseCombo: HotkeyCombo) {
+        unregister()
+        Self.activeInstance = self
+
+        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let status = InstallEventHandler(
+            GetApplicationEventTarget(),
+            { _, event, _ in
+                var hotKeyID = EventHotKeyID()
+                let err = GetEventParameter(
+                    event,
+                    EventParamName(kEventParamDirectObject),
+                    EventParamType(typeEventHotKeyID),
+                    nil,
+                    MemoryLayout<EventHotKeyID>.size,
+                    nil,
+                    &hotKeyID
+                )
+                guard err == noErr, hotKeyID.signature == ScreenRecordingHotkeys.signature else {
+                    return OSStatus(eventNotHandledErr)
+                }
+                let id = hotKeyID.id
+                DispatchQueue.main.async {
+                    guard let inst = ScreenRecordingHotkeys.activeInstance else { return }
+                    if id == ScreenRecordingHotkeys.stopID {
+                        inst.onStop?()
+                    } else if id == ScreenRecordingHotkeys.pauseID {
+                        inst.onTogglePause?()
+                    }
+                }
+                return noErr
+            },
+            1,
+            &eventType,
+            nil,
+            &handlerRef
+        )
+        guard status == noErr else {
+            handlerRef = nil
+            return
+        }
+
+        let stopKeyID = EventHotKeyID(signature: Self.signature, id: Self.stopID)
+        RegisterEventHotKey(stopCombo.keyCode, stopCombo.modifiers, stopKeyID, GetApplicationEventTarget(), 0, &stopRef)
+
+        let pauseKeyID = EventHotKeyID(signature: Self.signature, id: Self.pauseID)
+        RegisterEventHotKey(pauseCombo.keyCode, pauseCombo.modifiers, pauseKeyID, GetApplicationEventTarget(), 0, &pauseRef)
+    }
+
+    func unregister() {
+        if let r = stopRef { UnregisterEventHotKey(r); stopRef = nil }
+        if let r = pauseRef { UnregisterEventHotKey(r); pauseRef = nil }
+        if let h = handlerRef { RemoveEventHandler(h); handlerRef = nil }
+        if Self.activeInstance === self {
+            Self.activeInstance = nil
+        }
+    }
+
+    deinit {
+        unregister()
+    }
+}
