@@ -491,7 +491,7 @@ final class ScreenRecordingService: @unchecked Sendable {
 
     /// 停止并完整收尾写入文件；若没有有效视频帧则会清理空文件并抛出错误。
     func stopAndFinalize(unexpected: Bool = false, notice: String? = nil) async throws -> RecordingCompletedResult {
-        let snapshot: (SCStream?, AVCaptureSession?, URL?, Int, Int, Bool, TimeInterval) = writerQueue.sync {
+        let (scStream, recvRef, ms, url, w, h, hasFrames, elapsed): (SCStream?, RecordingStreamReceiver?, AVCaptureSession?, URL?, Int, Int, Bool, TimeInterval) = writerQueue.sync {
             self.streamStoppedByUser = true
             self.isStopping = true
             if let ps = self.pauseWallStart {
@@ -499,13 +499,16 @@ final class ScreenRecordingService: @unchecked Sendable {
                 self.pauseWallStart = nil
             }
             let elapsed = self.recordingStartWallTime.map { max(0, CFAbsoluteTimeGetCurrent() - $0 - self.pausedWallAccumulated) } ?? 0
-            return (self.stream, self.micSession, self.outputURL, self.pixelWidth, self.pixelHeight, self.hasWrittenVideoFrame, elapsed)
+            return (self.stream, self.receiver, self.micSession, self.outputURL, self.pixelWidth, self.pixelHeight, self.hasWrittenVideoFrame, elapsed)
         }
 
-        let (scStream, ms, url, w, h, hasFrames, elapsed) = snapshot
         ms?.stopRunning()
         if let scStream {
             try? await scStream.stopCapture()
+            if let recvRef {
+                try? scStream.removeStreamOutput(recvRef, type: .screen)
+                try? scStream.removeStreamOutput(recvRef, type: .audio)
+            }
         }
 
         guard let url else {
@@ -590,18 +593,22 @@ final class ScreenRecordingService: @unchecked Sendable {
 
     /// 取消录制并删除临时文件。
     func cancelAndDiscard() async {
-        let snapshot: (SCStream?, AVCaptureSession?, AVAssetWriter?, URL?) = writerQueue.sync {
+        let snapshot: (SCStream?, RecordingStreamReceiver?, AVCaptureSession?, AVAssetWriter?, URL?) = writerQueue.sync {
             self.streamStoppedByUser = true
             self.isStopping = true
             self.didFinishWriting = true
-            return (self.stream, self.micSession, self.assetWriter, self.outputURL)
+            return (self.stream, self.receiver, self.micSession, self.assetWriter, self.outputURL)
         }
-        snapshot.1?.stopRunning()
+        snapshot.2?.stopRunning()
         if let scStream = snapshot.0 {
             try? await scStream.stopCapture()
+            if let r = snapshot.1 {
+                try? scStream.removeStreamOutput(r, type: .screen)
+                try? scStream.removeStreamOutput(r, type: .audio)
+            }
         }
-        snapshot.2?.cancelWriting()
-        if let url = snapshot.3 {
+        snapshot.3?.cancelWriting()
+        if let url = snapshot.4 {
             try? FileManager.default.removeItem(at: url)
         }
         releaseResources()
@@ -1240,7 +1247,7 @@ final class ScreenRecordingService: @unchecked Sendable {
         streamConfig.excludesCurrentProcessAudio = true
         streamConfig.sampleRate = 48_000
         streamConfig.channelCount = 2
-        streamConfig.queueDepth = 6
+        streamConfig.queueDepth = 3 // 降低 50% IOSurface 帧缓冲占用，硬编实时录制足够
         streamConfig.scalesToFit = true
         streamConfig.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(config.frameRate.rawValue))
 
@@ -1314,6 +1321,10 @@ final class ScreenRecordingService: @unchecked Sendable {
             self.outputURL = nil
             self.lastRawVideoPTS = nil
             self.pauseClock.reset()
+            malloc_zone_pressure_relief(nil, 0)
+        }
+        // 延迟补释放：等待 VideoToolbox / SCStream 异步池退回后再还一次空闲页
+        writerQueue.asyncAfter(deadline: .now() + 0.35) {
             malloc_zone_pressure_relief(nil, 0)
         }
     }

@@ -1100,9 +1100,9 @@ final class ScreenRecordingCountdownPanel: NSPanel {
 final class ScreenRecordingCornerCardPanel: NSPanel {
 
     private let result: RecordingCompletedResult
-    private let posterImageView = NSImageView()
+    private let posterLayerView = NSView()
     private let closeButton = NSButton()
-    private let playBadge = NSImageView()
+    private let playBadgeBox = NSView()
     private let statusHintLabel = NSTextField(labelWithString: "")
     private var autoDismissWorkItem: DispatchWorkItem?
     private var isHovered = false
@@ -1114,7 +1114,7 @@ final class ScreenRecordingCornerCardPanel: NSPanel {
 
     init(result: RecordingCompletedResult, on screen: NSScreen) {
         self.result = result
-        let size = NSSize(width: 258, height: 174)
+        let size = NSSize(width: 262, height: 178)
         let vf = screen.visibleFrame
         let origin = CGPoint(x: vf.maxX - size.width - 18, y: vf.minY + 18)
         super.init(
@@ -1148,49 +1148,66 @@ final class ScreenRecordingCornerCardPanel: NSPanel {
             self?.showContextMenu(with: event, for: view)
         }
 
-        // 上半部缩略图容器
+        // 上半部缩略图容器（纯 CALayer 渲染，零 intrinsicContentSize 撑爆风险）
         let thumbBox = NSView()
         thumbBox.wantsLayer = true
-        thumbBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.42).cgColor
+        thumbBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.45).cgColor
         thumbBox.layer?.cornerRadius = 9
         thumbBox.layer?.masksToBounds = true
         thumbBox.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(thumbBox)
 
-        posterImageView.imageScaling = .scaleProportionallyUpOrDown
-        posterImageView.translatesAutoresizingMaskIntoConstraints = false
-        thumbBox.addSubview(posterImageView)
+        posterLayerView.wantsLayer = true
+        posterLayerView.layer?.contentsGravity = .resizeAspectFill
+        posterLayerView.layer?.masksToBounds = true
+        posterLayerView.translatesAutoresizingMaskIntoConstraints = false
+        thumbBox.addSubview(posterLayerView)
 
-        playBadge.image = NSImage(systemSymbolName: "play.circle.fill", accessibilityDescription: "预览")
-        playBadge.contentTintColor = NSColor.white.withAlphaComponent(0.88)
-        playBadge.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 28, weight: .regular)
-        playBadge.translatesAutoresizingMaskIntoConstraints = false
-        thumbBox.addSubview(playBadge)
+        // 居中半透明播放圆章（浅/深背景均清晰）
+        playBadgeBox.wantsLayer = true
+        playBadgeBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.45).cgColor
+        playBadgeBox.layer?.cornerRadius = 18
+        playBadgeBox.translatesAutoresizingMaskIntoConstraints = false
+        thumbBox.addSubview(playBadgeBox)
 
-        let durBadge = NSTextField(labelWithString: ScreenRecordingPolicy.formatDuration(result.duration))
-        durBadge.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
-        durBadge.textColor = .white
-        durBadge.backgroundColor = NSColor.black.withAlphaComponent(0.68)
-        durBadge.drawsBackground = true
-        durBadge.alignment = .center
-        durBadge.wantsLayer = true
-        durBadge.layer?.cornerRadius = 5
-        durBadge.layer?.masksToBounds = true
-        durBadge.translatesAutoresizingMaskIntoConstraints = false
-        thumbBox.addSubview(durBadge)
+        let playIcon = NSImageView()
+        playIcon.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: "预览")
+        playIcon.contentTintColor = .white
+        playIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+        playIcon.translatesAutoresizingMaskIntoConstraints = false
+        playBadgeBox.addSubview(playIcon)
 
-        // 悬停才显现的关闭按钮（只关预览卡片，不删除文件）
+        // 右下角圆角时长胶囊
+        let durPill = NSView()
+        durPill.wantsLayer = true
+        durPill.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.66).cgColor
+        durPill.layer?.cornerRadius = 5
+        durPill.translatesAutoresizingMaskIntoConstraints = false
+        thumbBox.addSubview(durPill)
+
+        let durLabel = NSTextField(labelWithString: ScreenRecordingPolicy.formatDuration(result.duration))
+        durLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        durLabel.textColor = .white
+        durLabel.translatesAutoresizingMaskIntoConstraints = false
+        durPill.addSubview(durLabel)
+
+        // 左上角悬停关闭按钮（深底衬确保浅色首帧下依然清晰）
         closeButton.bezelStyle = .inline
         closeButton.isBordered = false
-        closeButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "关闭预览")
-        closeButton.contentTintColor = NSColor.white.withAlphaComponent(0.92)
-        closeButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 18, weight: .medium)
+        closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "关闭预览")
+        closeButton.contentTintColor = .white
+        closeButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 10, weight: .bold)
+        closeButton.wantsLayer = true
+        closeButton.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.62).cgColor
+        closeButton.layer?.cornerRadius = 11
+        closeButton.layer?.borderWidth = 0.5
+        closeButton.layer?.borderColor = NSColor.white.withAlphaComponent(0.28).cgColor
         closeButton.target = self
         closeButton.action = #selector(closeOnlyTapped)
         closeButton.toolTip = "关闭预览（不会删除视频文件）"
         closeButton.alphaValue = 0
         closeButton.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(closeButton)
+        thumbBox.addSubview(closeButton)
 
         let titleLabel = NSTextField(labelWithString: result.fileURL.lastPathComponent)
         titleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
@@ -1202,7 +1219,7 @@ final class ScreenRecordingCornerCardPanel: NSPanel {
         let metaText = "\(result.pixelWidth)×\(result.pixelHeight) · \(ScreenRecordingPolicy.formatFileSize(result.fileSizeBytes)) · 单击预览 / 右键更多"
         statusHintLabel.stringValue = metaText
         statusHintLabel.font = NSFont.systemFont(ofSize: 9.5)
-        statusHintLabel.textColor = NSColor.white.withAlphaComponent(0.58)
+        statusHintLabel.textColor = NSColor.white.withAlphaComponent(0.62)
         statusHintLabel.lineBreakMode = .byTruncatingTail
         statusHintLabel.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(statusHintLabel)
@@ -1211,22 +1228,29 @@ final class ScreenRecordingCornerCardPanel: NSPanel {
             thumbBox.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
             thumbBox.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 8),
             thumbBox.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -8),
-            thumbBox.heightAnchor.constraint(equalToConstant: 122),
+            thumbBox.heightAnchor.constraint(equalToConstant: 126),
 
-            posterImageView.topAnchor.constraint(equalTo: thumbBox.topAnchor),
-            posterImageView.bottomAnchor.constraint(equalTo: thumbBox.bottomAnchor),
-            posterImageView.leadingAnchor.constraint(equalTo: thumbBox.leadingAnchor),
-            posterImageView.trailingAnchor.constraint(equalTo: thumbBox.trailingAnchor),
+            posterLayerView.topAnchor.constraint(equalTo: thumbBox.topAnchor),
+            posterLayerView.bottomAnchor.constraint(equalTo: thumbBox.bottomAnchor),
+            posterLayerView.leadingAnchor.constraint(equalTo: thumbBox.leadingAnchor),
+            posterLayerView.trailingAnchor.constraint(equalTo: thumbBox.trailingAnchor),
 
-            playBadge.centerXAnchor.constraint(equalTo: thumbBox.centerXAnchor),
-            playBadge.centerYAnchor.constraint(equalTo: thumbBox.centerYAnchor),
+            playBadgeBox.centerXAnchor.constraint(equalTo: thumbBox.centerXAnchor),
+            playBadgeBox.centerYAnchor.constraint(equalTo: thumbBox.centerYAnchor),
+            playBadgeBox.widthAnchor.constraint(equalToConstant: 36),
+            playBadgeBox.heightAnchor.constraint(equalToConstant: 36),
+            playIcon.centerXAnchor.constraint(equalTo: playBadgeBox.centerXAnchor, constant: 1),
+            playIcon.centerYAnchor.constraint(equalTo: playBadgeBox.centerYAnchor),
 
-            durBadge.trailingAnchor.constraint(equalTo: thumbBox.trailingAnchor, constant: -6),
-            durBadge.bottomAnchor.constraint(equalTo: thumbBox.bottomAnchor, constant: -6),
-            durBadge.widthAnchor.constraint(greaterThanOrEqualToConstant: 36),
+            durPill.trailingAnchor.constraint(equalTo: thumbBox.trailingAnchor, constant: -6),
+            durPill.bottomAnchor.constraint(equalTo: thumbBox.bottomAnchor, constant: -6),
+            durLabel.topAnchor.constraint(equalTo: durPill.topAnchor, constant: 2),
+            durLabel.bottomAnchor.constraint(equalTo: durPill.bottomAnchor, constant: -2),
+            durLabel.leadingAnchor.constraint(equalTo: durPill.leadingAnchor, constant: 5),
+            durLabel.trailingAnchor.constraint(equalTo: durPill.trailingAnchor, constant: -5),
 
-            closeButton.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
-            closeButton.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+            closeButton.topAnchor.constraint(equalTo: thumbBox.topAnchor, constant: 6),
+            closeButton.leadingAnchor.constraint(equalTo: thumbBox.leadingAnchor, constant: 6),
             closeButton.widthAnchor.constraint(equalToConstant: 22),
             closeButton.heightAnchor.constraint(equalToConstant: 22),
 
@@ -1240,6 +1264,7 @@ final class ScreenRecordingCornerCardPanel: NSPanel {
         ])
 
         self.contentView = root
+        self.setFrame(NSRect(origin: origin, size: size), display: true)
         loadPosterAsync()
     }
 
@@ -1259,7 +1284,7 @@ final class ScreenRecordingCornerCardPanel: NSPanel {
     func tearDown() {
         autoDismissWorkItem?.cancel()
         autoDismissWorkItem = nil
-        posterImageView.image = nil
+        posterLayerView.layer?.contents = nil
         orderOut(nil)
         close()
     }
@@ -1269,7 +1294,12 @@ final class ScreenRecordingCornerCardPanel: NSPanel {
         Task { [weak self] in
             let cg = await ScreenRecordingGIFExporter.extractPosterFrame(from: url, maxWidth: 520)
             guard let cg else { return }
-            self?.posterImageView.image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+            guard let self else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.posterLayerView.layer?.contents = cg
+            self.posterLayerView.layer?.contentsScale = self.backingScaleFactor
+            CATransaction.commit()
         }
     }
 
@@ -1278,7 +1308,7 @@ final class ScreenRecordingCornerCardPanel: NSPanel {
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.16
             closeButton.animator().alphaValue = hovering ? 1.0 : 0.0
-            playBadge.animator().alphaValue = hovering ? 1.0 : 0.85
+            playBadgeBox.animator().alphaValue = hovering ? 1.0 : 0.85
         }
         if hovering {
             autoDismissWorkItem?.cancel()

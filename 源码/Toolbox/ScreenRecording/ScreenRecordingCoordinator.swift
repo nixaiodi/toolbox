@@ -316,6 +316,7 @@ final class ScreenRecordingCoordinator {
                     }
                 }
             }
+            cTimer.tolerance = 0.1
             countdownTimer = cTimer
         } else {
             startCapture(target: target, config: config, hostScreen: hostScreen, borderRect: borderRect, badgeTitle: badgeTitle)
@@ -546,6 +547,7 @@ final class ScreenRecordingCoordinator {
                 self.statusBarControl?.update(elapsed: svc.currentElapsedSeconds, paused: false)
             }
         }
+        timer?.tolerance = 0.2
     }
 
     private func stopDurationTimer() {
