@@ -284,6 +284,90 @@ enum ScreenRecordingPolicy {
         }
         return moviesDirectory.appendingPathComponent("Toolbox", isDirectory: true)
     }
+
+    /// 将目录绝对路径缩写为适合 UI 展示的形式（如 `/Users/chase/Movies/Toolbox` → `~/Movies/Toolbox`）。
+    static func compactDisplayPath(_ path: String, homePath: String) -> String {
+        let cleanHome = homePath.hasSuffix("/") ? String(homePath.dropLast()) : homePath
+        if path == cleanHome {
+            return "~"
+        }
+        if !cleanHome.isEmpty && path.hasPrefix(cleanHome + "/") {
+            return "~" + String(path.dropFirst(cleanHome.count))
+        }
+        return path
+    }
+
+    /// 将目标窗口 frame 钳制到指定屏幕可见安全区内（防止切二级页时顶出屏幕或被刘海/Dock 遮挡）。
+    static func clampedFrame(_ frame: CGRect, inside visibleFrame: CGRect, margin: CGFloat = 8) -> CGRect {
+        let availW = max(200, visibleFrame.width - margin * 2)
+        let availH = max(200, visibleFrame.height - margin * 2)
+        let w = min(frame.width, availW)
+        let h = min(frame.height, availH)
+        let minX = visibleFrame.minX + margin
+        let maxX = max(minX, visibleFrame.maxX - margin - w)
+        let minY = visibleFrame.minY + margin
+        let maxY = max(minY, visibleFrame.maxY - margin - h)
+        let x = max(minX, min(frame.origin.x, maxX))
+        let y = max(minY, min(frame.origin.y, maxY))
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
+    /// 根据录制时长返回紧凑菜单栏状态项宽度（避免在刘海屏被系统挤没）。
+    static func statusBarWidth(for elapsed: TimeInterval) -> CGFloat {
+        let total = max(0, Int(elapsed.rounded(.down)))
+        return total >= 3600 ? 116 : 98
+    }
+
+    /// 窗口卡片副标：有标题时保留精简分辨率，方便区分同一应用的多窗口。
+    static func windowSubtitle(title: String, width: Int, height: Int) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dimsText = "\(width)×\(height)"
+        if trimmed.isEmpty {
+            return dimsText
+        }
+        return "\(trimmed) · \(dimsText)"
+    }
+
+    /// 录制期快捷键冲突校验（纯 Carbon 参数，无 AppKit 依赖）。
+    /// - Parameters:
+    ///   - keyCode: 新按键虚拟键码
+    ///   - modifiers: 新修饰键位掩码（Carbon `cmdKey` = 256 等）
+    ///   - otherRecordingKey: 另一项录制快捷键（结束/暂停互查）
+    ///   - otherAppHotkeys: 应用内其他已占用快捷键 `(名称, keyCode, modifiers)`
+    /// - Returns: 冲突说明文案；无冲突返回 `nil`。
+    static func hotkeyConflictMessage(
+        keyCode: UInt32,
+        modifiers: UInt32,
+        otherRecordingKey: (label: String, keyCode: UInt32, modifiers: UInt32),
+        otherAppHotkeys: [(label: String, keyCode: UInt32, modifiers: UInt32)] = []
+    ) -> String? {
+        if keyCode == otherRecordingKey.keyCode && modifiers == otherRecordingKey.modifiers {
+            return "不能与「\(otherRecordingKey.label)」使用相同快捷键"
+        }
+        // 纯 Command（cmdKey = 0x0100）组合的系统高频保留键
+        let cmdOnly: UInt32 = 0x0100
+        let reservedCmdKeys: [UInt32: String] = [
+            12: "⌘Q（退出应用）",
+            13: "⌘W（关闭窗口）",
+            4:  "⌘H（隐藏应用）",
+            46: "⌘M（最小化）",
+            8:  "⌘C（拷贝）",
+            9:  "⌘V（粘贴）",
+            7:  "⌘X（剪切）",
+            6:  "⌘Z（撤销）",
+            1:  "⌘S（保存）",
+            0:  "⌘A（全选）",
+        ]
+        if modifiers == cmdOnly, let desc = reservedCmdKeys[keyCode] {
+            return "与系统常用快捷键 \(desc) 冲突，录制时将被拦截"
+        }
+        for item in otherAppHotkeys {
+            if keyCode == item.keyCode && modifiers == item.modifiers {
+                return "与「\(item.label)」快捷键冲突"
+            }
+        }
+        return nil
+    }
 }
 
 /// 暂停/恢复时间戳偏移状态机（音视频双轨共用，保证 PTS 连续单调递增、音画不漂移）。

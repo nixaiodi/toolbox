@@ -29,7 +29,15 @@ final class ScreenRecordingSettingsWindowController: NSObject, NSWindowDelegate 
         win.isReleasedWhenClosed = false
         win.appearance = NSAppearance(named: .darkAqua)
         win.backgroundColor = NSColor(white: 0.1, alpha: 0.96)
-        win.setContentSize(NSSize(width: 480, height: 650))
+        let desiredSize = NSSize(width: 480, height: 650)
+        let targetScreen = NSScreen.main ?? NSScreen.screens.first
+        let finalSize: NSSize
+        if let vf = targetScreen?.visibleFrame {
+            finalSize = NSSize(width: min(desiredSize.width, max(400, vf.width - 40)), height: min(desiredSize.height, max(420, vf.height - 60)))
+        } else {
+            finalSize = desiredSize
+        }
+        win.setContentSize(finalSize)
         win.center()
         win.level = .floating
         win.delegate = self
@@ -42,11 +50,15 @@ final class ScreenRecordingSettingsWindowController: NSObject, NSWindowDelegate 
         guard let win = window else { return }
         win.delegate = nil
         win.orderOut(nil)
+        win.contentViewController = nil
         win.close()
         window = nil
     }
 
     func windowWillClose(_ notification: Notification) {
+        if let win = notification.object as? NSWindow {
+            win.contentViewController = nil
+        }
         window = nil
         onClose?()
     }
@@ -56,8 +68,19 @@ private struct ScreenRecordingSettingsView: View {
 
     @ObservedObject var settingsService: SettingsService
     @State private var runningApps: [RecordingAppItem] = []
+    @State private var appIcons: [String: NSImage] = [:]
+    @State private var blocklistSearch: String = ""
+    @State private var hotkeyConflictText: String?
     @State private var recordingHotkeyTarget: String? // "stop" | "pause"
     @State private var hotkeyMonitor: Any?
+
+    private var filteredRunningApps: [RecordingAppItem] {
+        let q = blocklistSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return runningApps }
+        return runningApps.filter {
+            $0.name.lowercased().contains(q) || $0.bundleID.lowercased().contains(q)
+        }
+    }
 
     private var currentOutputPath: String {
         let moviesDir = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
@@ -80,7 +103,7 @@ private struct ScreenRecordingSettingsView: View {
                     Spacer()
                 }
                 .padding(.horizontal, 20)
-                .padding(.top, 34)
+                .padding(.top, 30)
                 .padding(.bottom, 10)
 
                 ScrollView {
@@ -97,11 +120,23 @@ private struct ScreenRecordingSettingsView: View {
             }
         }
         .onAppear {
-            runningApps = ScreenRecordingService.fetchRunningAppsForBlocklist()
+            reloadRunningApps()
         }
         .onDisappear {
             stopHotkeyRecording()
+            appIcons.removeAll()
         }
+    }
+
+    private func reloadRunningApps() {
+        let apps = ScreenRecordingService.fetchRunningAppsForBlocklist()
+        runningApps = apps
+        var iconMap: [String: NSImage] = [:]
+        for running in NSWorkspace.shared.runningApplications where running.activationPolicy == .regular {
+            guard let bid = running.bundleIdentifier, let icon = running.icon else { continue }
+            iconMap[bid.lowercased()] = icon
+        }
+        appIcons = iconMap
     }
 
     private var encodingCard: some View {
@@ -186,6 +221,15 @@ private struct ScreenRecordingSettingsView: View {
                         toggleHotkeyRecording("pause")
                     }
                 }
+                if let conflict = hotkeyConflictText {
+                    HStack(spacing: 4) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10))
+                        Text(conflict)
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .foregroundColor(Color(red: 1.0, green: 0.78, blue: 0.30))
+                }
                 HStack {
                     Text("仅在录屏进行期间监听生效，平时 0 占用且不冲突。")
                         .font(.system(size: 10))
@@ -193,6 +237,7 @@ private struct ScreenRecordingSettingsView: View {
                     Spacer()
                     Button("恢复默认") {
                         stopHotkeyRecording()
+                        hotkeyConflictText = nil
                         settingsService.screenRecordStopHotkey = HotkeyCombo(keyCode: 18, modifiers: HotkeyCombo.command)
                         settingsService.screenRecordPauseHotkey = HotkeyCombo(keyCode: 19, modifiers: HotkeyCombo.command)
                     }
@@ -245,6 +290,27 @@ private struct ScreenRecordingSettingsView: View {
             let hasMod = (mods & (HotkeyCombo.control | HotkeyCombo.option | HotkeyCombo.command)) != 0
             let combo = HotkeyCombo(keyCode: UInt32(event.keyCode), modifiers: mods)
             guard hasMod || combo.isAllowedSingleKey else { return nil }
+            let other = target == "stop"
+                ? (label: "暂停 / 继续", keyCode: settingsService.screenRecordPauseHotkey.keyCode, modifiers: settingsService.screenRecordPauseHotkey.modifiers)
+                : (label: "结束并保存", keyCode: settingsService.screenRecordStopHotkey.keyCode, modifiers: settingsService.screenRecordStopHotkey.modifiers)
+            let appHotkeys: [(label: String, keyCode: UInt32, modifiers: UInt32)] = [
+                (label: "剪贴板晾衣绳", keyCode: settingsService.clipboardHotkey.keyCode, modifiers: settingsService.clipboardHotkey.modifiers)
+            ]
+            if let conflict = ScreenRecordingPolicy.hotkeyConflictMessage(
+                keyCode: combo.keyCode,
+                modifiers: combo.modifiers,
+                otherRecordingKey: other,
+                otherAppHotkeys: appHotkeys
+            ) {
+                hotkeyConflictText = conflict
+                if combo.keyCode == other.keyCode && combo.modifiers == other.modifiers {
+                    // 结束与暂停完全相同时拦截保存
+                    stopHotkeyRecording()
+                    return nil
+                }
+            } else {
+                hotkeyConflictText = nil
+            }
             if target == "stop" {
                 settingsService.screenRecordStopHotkey = combo
             } else {
@@ -327,7 +393,7 @@ private struct ScreenRecordingSettingsView: View {
                         .foregroundColor(.white.opacity(0.5))
                     Spacer()
                     Button("刷新") {
-                        runningApps = ScreenRecordingService.fetchRunningAppsForBlocklist()
+                        reloadRunningApps()
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 10, weight: .medium))
@@ -337,7 +403,17 @@ private struct ScreenRecordingSettingsView: View {
                 if !settingsService.screenRecordExcludedApps.isEmpty {
                     VStack(spacing: 4) {
                         ForEach(settingsService.screenRecordExcludedApps, id: \.self) { bid in
-                            HStack {
+                            HStack(spacing: 6) {
+                                if let icon = appIcons[bid.lowercased()] {
+                                    Image(nsImage: icon)
+                                        .resizable()
+                                        .frame(width: 16, height: 16)
+                                } else {
+                                    Image(systemName: "app")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(.white.opacity(0.45))
+                                        .frame(width: 16, height: 16)
+                                }
                                 Text(displayName(for: bid))
                                     .font(.system(size: 11))
                                     .foregroundColor(.white.opacity(0.9))
@@ -367,12 +443,35 @@ private struct ScreenRecordingSettingsView: View {
                 }
 
                 if !runningApps.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 10.5))
+                            .foregroundColor(.white.opacity(0.42))
+                        TextField("搜索运行中的应用…", text: $blocklistSearch)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 11))
+                            .foregroundColor(.white)
+                        if !blocklistSearch.isEmpty {
+                            Button {
+                                blocklistSearch = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.white.opacity(0.42))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.black.opacity(0.28)))
+                    .padding(.top, 2)
+
                     Text("从当前运行应用中快速添加：")
                         .font(.system(size: 10))
                         .foregroundColor(.white.opacity(0.5))
-                        .padding(.top, 2)
                     VStack(spacing: 4) {
-                        ForEach(runningApps) { app in
+                        ForEach(filteredRunningApps) { app in
                             let isExcluded = containsExcluded(app.bundleID)
                             Button {
                                 if isExcluded {
@@ -381,9 +480,19 @@ private struct ScreenRecordingSettingsView: View {
                                     addExcluded(app.bundleID)
                                 }
                             } label: {
-                                HStack {
+                                HStack(spacing: 6) {
                                     Image(systemName: isExcluded ? "checkmark.square.fill" : "square")
                                         .foregroundColor(isExcluded ? Color(red: 0.4, green: 0.8, blue: 1.0) : .white.opacity(0.4))
+                                    if let icon = appIcons[app.bundleID.lowercased()] {
+                                        Image(nsImage: icon)
+                                            .resizable()
+                                            .frame(width: 16, height: 16)
+                                    } else {
+                                        Image(systemName: "app")
+                                            .font(.system(size: 11))
+                                            .foregroundColor(.white.opacity(0.45))
+                                            .frame(width: 16, height: 16)
+                                    }
                                     Text(app.name)
                                         .font(.system(size: 11))
                                         .foregroundColor(.white.opacity(0.88))

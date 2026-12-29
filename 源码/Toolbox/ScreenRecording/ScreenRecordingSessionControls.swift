@@ -20,6 +20,10 @@ final class ScreenRecordingStatusBarController {
     private let pauseButton = NSButton()
     private let stopButton = NSButton()
     private var isPausedState = false
+    private var lastTimeText = "00:00"
+    private var lastElapsedSeconds: TimeInterval = 0
+    private var currentLength: CGFloat = 98
+    private var contextMenu: NSMenu?
 
     var onTogglePause: (() -> Void)?
     var onStop: (() -> Void)?
@@ -27,7 +31,11 @@ final class ScreenRecordingStatusBarController {
 
     func show(stopHint: String, pauseHint: String) {
         guard statusItem == nil else { return }
-        let width: CGFloat = 112
+        lastTimeText = "00:00"
+        lastElapsedSeconds = 0
+        isPausedState = false
+        let width = ScreenRecordingPolicy.statusBarWidth(for: 0)
+        currentLength = width
         let item = NSStatusBar.system.statusItem(withLength: width)
         guard let host = item.button else {
             NSStatusBar.system.removeStatusItem(item)
@@ -43,14 +51,15 @@ final class ScreenRecordingStatusBarController {
 
         dotView.wantsLayer = true
         dotView.layer?.backgroundColor = NSColor(srgbRed: 1.0, green: 0.27, blue: 0.27, alpha: 1.0).cgColor
-        dotView.layer?.cornerRadius = 4
+        dotView.layer?.cornerRadius = 3.5
         dotView.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            dotView.widthAnchor.constraint(equalToConstant: 8),
-            dotView.heightAnchor.constraint(equalToConstant: 8),
+            dotView.widthAnchor.constraint(equalToConstant: 7),
+            dotView.heightAnchor.constraint(equalToConstant: 7),
         ])
 
-        timeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        timeLabel.stringValue = "00:00"
+        timeLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
         timeLabel.textColor = .labelColor
         timeLabel.setContentHuggingPriority(.required, for: .horizontal)
 
@@ -63,8 +72,8 @@ final class ScreenRecordingStatusBarController {
         pauseButton.toolTip = "暂停 / 继续（\(pauseHint)）"
         pauseButton.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            pauseButton.widthAnchor.constraint(equalToConstant: 20),
-            pauseButton.heightAnchor.constraint(equalToConstant: 20),
+            pauseButton.widthAnchor.constraint(equalToConstant: 18),
+            pauseButton.heightAnchor.constraint(equalToConstant: 18),
         ])
 
         stopButton.bezelStyle = .inline
@@ -76,14 +85,14 @@ final class ScreenRecordingStatusBarController {
         stopButton.toolTip = "结束并保存（\(stopHint)）"
         stopButton.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            stopButton.widthAnchor.constraint(equalToConstant: 20),
-            stopButton.heightAnchor.constraint(equalToConstant: 20),
+            stopButton.widthAnchor.constraint(equalToConstant: 18),
+            stopButton.heightAnchor.constraint(equalToConstant: 18),
         ])
 
         let stack = NSStackView(views: [dotView, timeLabel, pauseButton, stopButton])
         stack.orientation = .horizontal
         stack.alignment = .centerY
-        stack.spacing = 4
+        stack.spacing = 3.5
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         container.addSubview(stack)
@@ -101,13 +110,16 @@ final class ScreenRecordingStatusBarController {
         // 右键菜单提供「取消并丢弃」逃生通道
         let menu = NSMenu()
         let pauseItem = NSMenuItem(title: "暂停 / 继续（\(pauseHint)）", action: #selector(pauseTapped), keyEquivalent: "")
+        pauseItem.image = NSImage(systemSymbolName: "pause.fill", accessibilityDescription: nil)
         pauseItem.target = self
         menu.addItem(pauseItem)
         let stopItem = NSMenuItem(title: "结束并保存（\(stopHint)）", action: #selector(stopTapped), keyEquivalent: "")
+        stopItem.image = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: nil)
         stopItem.target = self
         menu.addItem(stopItem)
         menu.addItem(NSMenuItem.separator())
-        let cancelItem = NSMenuItem(title: "取消并丢弃本次录制", action: #selector(cancelTapped), keyEquivalent: "")
+        let cancelItem = NSMenuItem(title: "取消并丢弃本次录制…", action: #selector(cancelTapped), keyEquivalent: "")
+        cancelItem.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
         cancelItem.target = self
         menu.addItem(cancelItem)
         host.menu = nil
@@ -120,10 +132,18 @@ final class ScreenRecordingStatusBarController {
         self.statusItem = item
     }
 
-    private var contextMenu: NSMenu?
-
     func update(elapsed: TimeInterval, paused: Bool) {
-        timeLabel.stringValue = ScreenRecordingPolicy.formatDuration(elapsed)
+        lastElapsedSeconds = elapsed
+        let formatted = ScreenRecordingPolicy.formatDuration(elapsed)
+        if formatted != lastTimeText {
+            lastTimeText = formatted
+            timeLabel.stringValue = formatted
+            let desiredLength = ScreenRecordingPolicy.statusBarWidth(for: elapsed)
+            if desiredLength != currentLength, let item = statusItem {
+                currentLength = desiredLength
+                item.length = desiredLength
+            }
+        }
         if paused != isPausedState {
             isPausedState = paused
             dotView.layer?.backgroundColor = paused
@@ -143,7 +163,24 @@ final class ScreenRecordingStatusBarController {
 
     @objc private func pauseTapped() { onTogglePause?() }
     @objc private func stopTapped() { onStop?() }
-    @objc private func cancelTapped() { onCancel?() }
+    @objc private func cancelTapped() {
+        // 超过 5 秒的录制轻确认防误触（默认聚焦「继续录制」，按 Enter 不会误删）
+        if lastElapsedSeconds >= 5.0 {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "确定丢弃本次录屏吗？"
+            alert.informativeText = "已录制 \(ScreenRecordingPolicy.formatDuration(lastElapsedSeconds))，丢弃后无法恢复。"
+            let keepBtn = alert.addButton(withTitle: "继续录制")
+            keepBtn.keyEquivalent = "\r"
+            let discardBtn = alert.addButton(withTitle: "取消并丢弃")
+            discardBtn.hasDestructiveAction = true
+            NSApp.activate(ignoringOtherApps: true)
+            if alert.runModal() != .alertSecondButtonReturn {
+                return
+            }
+        }
+        onCancel?()
+    }
 
     @objc private func handleRightClick(_ recognizer: NSClickGestureRecognizer) {
         guard let view = recognizer.view, let menu = contextMenu else { return }
@@ -167,7 +204,8 @@ final class ScreenRecordingHotkeys {
     var onStop: (() -> Void)?
     var onTogglePause: (() -> Void)?
 
-    func register(stopCombo: HotkeyCombo, pauseCombo: HotkeyCombo) {
+    @discardableResult
+    func register(stopCombo: HotkeyCombo, pauseCombo: HotkeyCombo) -> (stopOK: Bool, pauseOK: Bool) {
         unregister()
         Self.activeInstance = self
 
@@ -206,14 +244,15 @@ final class ScreenRecordingHotkeys {
         )
         guard status == noErr else {
             handlerRef = nil
-            return
+            return (false, false)
         }
 
         let stopKeyID = EventHotKeyID(signature: Self.signature, id: Self.stopID)
-        RegisterEventHotKey(stopCombo.keyCode, stopCombo.modifiers, stopKeyID, GetApplicationEventTarget(), 0, &stopRef)
+        let stopStatus = RegisterEventHotKey(stopCombo.keyCode, stopCombo.modifiers, stopKeyID, GetApplicationEventTarget(), 0, &stopRef)
 
         let pauseKeyID = EventHotKeyID(signature: Self.signature, id: Self.pauseID)
-        RegisterEventHotKey(pauseCombo.keyCode, pauseCombo.modifiers, pauseKeyID, GetApplicationEventTarget(), 0, &pauseRef)
+        let pauseStatus = RegisterEventHotKey(pauseCombo.keyCode, pauseCombo.modifiers, pauseKeyID, GetApplicationEventTarget(), 0, &pauseRef)
+        return (stopStatus == noErr, pauseStatus == noErr)
     }
 
     func unregister() {

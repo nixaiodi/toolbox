@@ -1,15 +1,16 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
 // ScreenRecordingUI.swift
-// 录屏会话期 UI 组件集合（全面统一工具箱 BlurView + GlassCard + GlassToggle 深色毛玻璃风格）：
-// - ScreenRecordingLauncherPanel：原生可拖拽窗口，含一级「全屏 / 区域 / 窗口」与二级「选择显示器」「选择窗口（缩略图网格 + 搜索 + 隐藏其他应用）」
-// - ScreenRecordingRegionPicker：跨屏暗幕拖拽选区 + 实时偶数像素尺寸 + 开始/重选/取消确认条
+// 录屏会话期 UI 组件集合（统一工具箱 BlurView + GlassCard + GlassToggle 深色毛玻璃风格）：
+// - ScreenRecordingLauncherPanel：原生可拖拽窗口，含一级「全屏 / 区域 / 窗口」与二级「选择显示器」「选择窗口（缩略图网格 + 搜索）」
+// - ScreenRecordingRegionPicker：跨屏暗幕拖拽选区（双屏联动清空）+ 刘海安全避让尺寸/确认条
 // - ScreenRecordingBorderPanel：鼠标穿透的录制边框（hasShadow = false）
-// - ScreenRecordingCountdownPanel：居中大数字倒数浮层
-// - ScreenRecordingControlPanel：可拖拽悬浮控制胶囊（红点、计时、窗口名、暂停/继续、停止、取消）
-// - ScreenRecordingPreviewPanel：录制完成轻量预览浮窗（播放 / 访达 / 拷贝 / 删除 / 关闭）
+// - ScreenRecordingCountdownPanel：居中大数字倒数浮层（支持 Esc 取消）
+// - ScreenRecordingCornerCardPanel：右下角完成缩略卡片（单击预览 / 右键访达・转GIF・删除 / 10s自隐 / 悬停关闭）
+// - ScreenRecordingPreviewPanel：录制完成轻量预览浮窗（自动播放 / 访达 / 转为 GIF / 拷贝 / 删除 / 关闭）
 
 import AppKit
+import AVFoundation
 import AVKit
 import SwiftUI
 
@@ -21,9 +22,15 @@ private enum LauncherStep: Equatable {
     case windows
 }
 
+@MainActor
+private final class LauncherNavState: ObservableObject {
+    @Published var step: LauncherStep = .modes
+    var onConfirmKey: (() -> Void)?
+}
+
 private struct ScreenRecordingLauncherView: View {
     @ObservedObject var settingsService: SettingsService
-    @State private var step: LauncherStep = .modes
+    @ObservedObject var nav: LauncherNavState
     @State private var displays: [RecordingDisplayInfo] = []
     @State private var displayThumbs: [CGDirectDisplayID: NSImage] = [:]
     @State private var windows: [RecordingWindowCandidate] = []
@@ -33,6 +40,10 @@ private struct ScreenRecordingLauncherView: View {
     @State private var isLoadingWindows = false
     @State private var selectedDisplayID: CGDirectDisplayID?
     @State private var selectedWindowID: CGWindowID?
+    @State private var micAuthDenied = false
+    @State private var displayLoadTask: Task<Void, Never>?
+    @State private var windowLoadTask: Task<Void, Never>?
+    @FocusState private var isSearchFocused: Bool
 
     let onSelectDisplay: (RecordingDisplayInfo) -> Void
     let onSelectRegion: () -> Void
@@ -46,6 +57,19 @@ private struct ScreenRecordingLauncherView: View {
         return windows.filter {
             $0.appName.lowercased().contains(q) || $0.title.lowercased().contains(q)
         }
+    }
+
+    private var displayOutputPath: String {
+        let moviesDir = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies", isDirectory: true)
+        let full = ScreenRecordingPolicy.resolveOutputDirectory(
+            customPath: settingsService.screenRecordOutputDir,
+            moviesDirectory: moviesDir
+        ).path
+        return ScreenRecordingPolicy.compactDisplayPath(
+            full,
+            homePath: FileManager.default.homeDirectoryForCurrentUser.path
+        )
     }
 
     var body: some View {
@@ -63,18 +87,24 @@ private struct ScreenRecordingLauncherView: View {
         .preferredColorScheme(.dark)
         .onAppear {
             displays = ScreenRecordingService.fetchDisplays()
-            onStepResize(NSSize(width: 520, height: 320))
+            refreshMicAuthStatus()
+            installConfirmKeyHook()
+            onStepResize(NSSize(width: 520, height: 326))
         }
-        .onChange(of: step) { _, newStep in
+        .onChange(of: nav.step) { _, newStep in
+            cancelLoadingTasks()
             switch newStep {
             case .modes:
                 displayThumbs.removeAll()
                 windowThumbs.removeAll()
+                appIcons.removeAll()
                 selectedDisplayID = nil
                 selectedWindowID = nil
-                onStepResize(NSSize(width: 520, height: 320))
+                refreshMicAuthStatus()
+                onStepResize(NSSize(width: 520, height: 326))
             case .displays:
                 windowThumbs.removeAll()
+                appIcons.removeAll()
                 selectedWindowID = nil
                 onStepResize(NSSize(width: 620, height: 460))
                 loadDisplaysAndThumbs()
@@ -83,22 +113,58 @@ private struct ScreenRecordingLauncherView: View {
                 selectedDisplayID = nil
                 onStepResize(NSSize(width: 720, height: 580))
                 loadWindowsAndThumbs()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                    isSearchFocused = true
+                }
             }
         }
+        .onChange(of: selectedDisplayID) { _, _ in installConfirmKeyHook() }
+        .onChange(of: selectedWindowID) { _, _ in installConfirmKeyHook() }
         .onDisappear {
+            cancelLoadingTasks()
+            nav.onConfirmKey = nil
             displayThumbs.removeAll()
             windowThumbs.removeAll()
             appIcons.removeAll()
         }
     }
 
-    // MARK: 顶栏（与 PopoverView 同款排版，空白处可丝滑拖动窗口）
+    private func cancelLoadingTasks() {
+        displayLoadTask?.cancel()
+        displayLoadTask = nil
+        windowLoadTask?.cancel()
+        windowLoadTask = nil
+    }
+
+    private func refreshMicAuthStatus() {
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        micAuthDenied = (status == .denied || status == .restricted)
+    }
+
+    private func installConfirmKeyHook() {
+        nav.onConfirmKey = {
+            switch nav.step {
+            case .modes:
+                break
+            case .displays:
+                if let target = displays.first(where: { $0.id == selectedDisplayID }) {
+                    onSelectDisplay(target)
+                }
+            case .windows:
+                if let target = filteredWindows.first(where: { $0.windowID == selectedWindowID }) {
+                    onSelectWindow(target)
+                }
+            }
+        }
+    }
+
+    // MARK: 顶栏（与设置窗视觉高度和对齐方式统一）
 
     private var headerBar: some View {
         HStack(spacing: 10) {
-            if step != .modes {
+            if nav.step != .modes {
                 Button {
-                    step = .modes
+                    nav.step = .modes
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "chevron.left")
@@ -120,9 +186,9 @@ private struct ScreenRecordingLauncherView: View {
 
             Spacer()
 
-            if step == .displays || step == .windows {
+            if nav.step == .displays || nav.step == .windows {
                 Button {
-                    if step == .displays {
+                    if nav.step == .displays {
                         loadDisplaysAndThumbs()
                     } else {
                         loadWindowsAndThumbs()
@@ -151,15 +217,14 @@ private struct ScreenRecordingLauncherView: View {
             }
             .buttonStyle(.plain)
         }
-        // 左侧留出原生红绿灯位置
-        .padding(.leading, 74)
+        .padding(.leading, 20)
         .padding(.trailing, 18)
-        .padding(.top, 12)
-        .padding(.bottom, 12)
+        .padding(.top, 30)
+        .padding(.bottom, 10)
     }
 
     private var headerTitle: String {
-        switch step {
+        switch nav.step {
         case .modes: return "屏幕录制"
         case .displays: return "选择显示器"
         case .windows: return "选择要录制的窗口"
@@ -170,7 +235,7 @@ private struct ScreenRecordingLauncherView: View {
 
     @ViewBuilder
     private var contentBody: some View {
-        switch step {
+        switch nav.step {
         case .modes:
             modesSection
         case .displays:
@@ -189,7 +254,7 @@ private struct ScreenRecordingLauncherView: View {
                     symbol: "display",
                     tint: Color(red: 0.4, green: 0.8, blue: 1.0)
                 ) {
-                    step = .displays
+                    nav.step = .displays
                 }
 
                 modeCard(
@@ -207,15 +272,15 @@ private struct ScreenRecordingLauncherView: View {
                     symbol: "macwindow",
                     tint: Color(red: 0.75, green: 0.45, blue: 1.0)
                 ) {
-                    step = .windows
+                    nav.step = .windows
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 14)
+            .padding(.top, 6)
+            .padding(.bottom, 12)
 
             GlassCard {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     HStack(spacing: 5) {
                         Image(systemName: settingsService.screenRecordSystemAudio ? "speaker.wave.2.fill" : "speaker.slash")
                             .font(.system(size: 11.5))
@@ -229,13 +294,29 @@ private struct ScreenRecordingLauncherView: View {
                     Spacer(minLength: 4)
 
                     HStack(spacing: 5) {
-                        Image(systemName: settingsService.screenRecordMicrophone ? "mic.fill" : "mic.slash")
+                        let micActive = settingsService.screenRecordMicrophone && !micAuthDenied
+                        Image(systemName: micActive ? "mic.fill" : "mic.slash")
                             .font(.system(size: 11.5))
-                            .foregroundColor(settingsService.screenRecordMicrophone ? Color(red: 0.4, green: 0.8, blue: 1.0) : .white.opacity(0.4))
+                            .foregroundColor(micActive ? Color(red: 0.4, green: 0.8, blue: 1.0) : (micAuthDenied && settingsService.screenRecordMicrophone ? Color.orange : .white.opacity(0.4)))
                         Text("麦克风")
                             .font(.system(size: 11.5))
                             .foregroundColor(.white.opacity(0.9))
-                        GlassToggle(isOn: $settingsService.screenRecordMicrophone)
+                        if micAuthDenied {
+                            Button("未授权") {
+                                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(Color(red: 1.0, green: 0.78, blue: 0.30))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.orange.opacity(0.18)))
+                            .help("点击打开系统设置授予麦克风权限")
+                        } else {
+                            GlassToggle(isOn: $settingsService.screenRecordMicrophone)
+                        }
                     }
 
                     Spacer(minLength: 4)
@@ -273,7 +354,7 @@ private struct ScreenRecordingLauncherView: View {
                 .padding(.vertical, 10)
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 16)
+            .padding(.bottom, 14)
         }
     }
 
@@ -381,6 +462,10 @@ private struct ScreenRecordingLauncherView: View {
                             )
                         }
                         .buttonStyle(.plain)
+                        .simultaneousGesture(TapGesture(count: 2).onEnded {
+                            selectedDisplayID = info.id
+                            onSelectDisplay(info)
+                        })
                     }
                 }
                 .padding(.horizontal, 16)
@@ -388,7 +473,7 @@ private struct ScreenRecordingLauncherView: View {
             }
 
             HStack {
-                Text(selectedDisplay.map { "已选择：\($0.name)（\($0.pixelWidth)×\($0.pixelHeight)）" } ?? "请先点击选择一块要录制的显示器")
+                Text(selectedDisplay.map { "已选择：\($0.name)（\($0.pixelWidth)×\($0.pixelHeight)）· 双击或按回车直接开始" } ?? "请先点击选择一块要录制的显示器")
                     .font(.system(size: 11.5))
                     .foregroundColor(.white.opacity(selectedDisplay == nil ? 0.5 : 0.88))
                     .lineLimit(1)
@@ -416,7 +501,7 @@ private struct ScreenRecordingLauncherView: View {
         }
     }
 
-    // MARK: 二级：选择窗口（单击高亮选中，必须点击「开始录制」才启动）
+    // MARK: 二级：选择窗口（单击高亮选中，双击/回车/点击「开始录制」启动）
 
     private var windowsSection: some View {
         let selectedWindow = windows.first(where: { $0.windowID == selectedWindowID })
@@ -430,6 +515,18 @@ private struct ScreenRecordingLauncherView: View {
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
                         .foregroundColor(.white)
+                        .focused($isSearchFocused)
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundColor(.white.opacity(0.45))
+                        }
+                        .buttonStyle(.plain)
+                        .help("清空搜索")
+                    }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
@@ -448,7 +545,7 @@ private struct ScreenRecordingLauncherView: View {
                 Spacer()
             } else if filteredWindows.isEmpty {
                 Spacer()
-                Text("未找到可录制的窗口")
+                Text(searchText.isEmpty ? "未找到可录制的窗口" : "没有匹配「\(searchText)」的窗口")
                     .font(.system(size: 12))
                     .foregroundColor(.white.opacity(0.5))
                 Spacer()
@@ -464,6 +561,10 @@ private struct ScreenRecordingLauncherView: View {
                                 windowCard(cand, isSelected: isSelected)
                             }
                             .buttonStyle(.plain)
+                            .simultaneousGesture(TapGesture(count: 2).onEnded {
+                                selectedWindowID = cand.windowID
+                                onSelectWindow(cand)
+                            })
                         }
                     }
                     .padding(.horizontal, 16)
@@ -472,7 +573,7 @@ private struct ScreenRecordingLauncherView: View {
             }
 
             HStack {
-                Text(selectedWindow.map { "已选择：\($0.appName)\($0.title.isEmpty ? "" : " · \($0.title)")" } ?? "请先点击选择一个窗口（单窗隔离：覆盖其他窗口也录不到）")
+                Text(selectedWindow.map { "已选择：\($0.appName)\($0.title.isEmpty ? "" : " · \($0.title)") · 双击或按回车开始" } ?? "请先点击选择一个窗口（单窗隔离：覆盖其他窗口也录不到）")
                     .font(.system(size: 11))
                     .foregroundColor(.white.opacity(selectedWindow == nil ? 0.5 : 0.88))
                     .lineLimit(1)
@@ -563,10 +664,11 @@ private struct ScreenRecordingLauncherView: View {
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundColor(.white)
                             .lineLimit(1)
-                        Text(cand.title.isEmpty ? "\(dims.width)×\(dims.height)" : cand.title)
+                        Text(ScreenRecordingPolicy.windowSubtitle(title: cand.title, width: dims.width, height: dims.height))
                             .font(.system(size: 10))
                             .foregroundColor(.white.opacity(0.55))
                             .lineLimit(1)
+                            .truncationMode(.middle)
                     }
                     Spacer()
                 }
@@ -584,32 +686,44 @@ private struct ScreenRecordingLauncherView: View {
     private var footerBar: some View {
         let codecName = (RecordingCodec(rawValue: settingsService.screenRecordCodec) ?? .hevc).shortName
         let containerName = (RecordingContainer(rawValue: settingsService.screenRecordContainer) ?? .mp4).displayName
-        return HStack {
-            Text("\(codecName) · \(settingsService.screenRecordFPS)fps · \(containerName)  ·  保存至 ~/Movies/Toolbox")
+        let stopHint = settingsService.screenRecordStopHotkey.displayFull
+        let pauseHint = settingsService.screenRecordPauseHotkey.displayFull
+        return HStack(spacing: 8) {
+            Text("\(codecName) · \(settingsService.screenRecordFPS)fps · \(containerName) · \(displayOutputPath)")
                 .font(.system(size: 10.5))
                 .foregroundColor(.white.opacity(0.5))
                 .lineLimit(1)
+                .truncationMode(.middle)
             Spacer()
-            Text("按住顶栏可拖动 · Esc 关闭")
+            Text("\(stopHint) 结束 · \(pauseHint) 暂停 · Esc \(nav.step == .modes ? "关闭" : "返回")")
                 .font(.system(size: 10))
-                .foregroundColor(.white.opacity(0.38))
+                .foregroundColor(.white.opacity(0.42))
+                .lineLimit(1)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 9)
     }
 
-    // MARK: 按需抓缩略图（离开或关闭即释放）
+    // MARK: 按需抓缩略图（离开或关闭即取消并释放）
 
     private func loadDisplaysAndThumbs() {
+        displayLoadTask?.cancel()
         let list = ScreenRecordingService.fetchDisplays()
         displays = list
-        Task.detached(priority: .userInitiated) {
+        if selectedDisplayID == nil || !list.contains(where: { $0.id == selectedDisplayID }) {
+            let mouseLoc = NSEvent.mouseLocation
+            let mouseScreenID = NSScreen.screens.first(where: { NSMouseInRect(mouseLoc, $0.frame, false) })?.displayID
+            selectedDisplayID = mouseScreenID ?? list.first(where: { $0.isMain })?.id ?? list.first?.id
+        }
+        displayLoadTask = Task.detached(priority: .userInitiated) {
             var images: [CGDirectDisplayID: CGImage] = [:]
             for info in list {
+                if Task.isCancelled { return }
                 if let cg = ScreenRecordingService.captureDisplayThumbnail(displayID: info.id, maxWidth: 360) {
                     images[info.id] = cg
                 }
             }
+            if Task.isCancelled { return }
             let snapshot = images
             await MainActor.run {
                 var nsMap: [CGDirectDisplayID: NSImage] = [:]
@@ -622,9 +736,11 @@ private struct ScreenRecordingLauncherView: View {
     }
 
     private func loadWindowsAndThumbs() {
+        windowLoadTask?.cancel()
         isLoadingWindows = true
-        Task.detached(priority: .userInitiated) {
+        windowLoadTask = Task.detached(priority: .userInitiated) {
             let fetched = await ScreenRecordingService.fetchAllWindowsAndThumbnails(maxWidth: 320)
+            if Task.isCancelled { return }
             let cands = fetched.candidates
             let thumbs = fetched.thumbnails
             await MainActor.run {
@@ -650,7 +766,8 @@ private struct ScreenRecordingLauncherView: View {
 @MainActor
 final class ScreenRecordingLauncherPanel: NSWindow, NSWindowDelegate {
 
-    private var escMonitor: Any?
+    private var keyMonitor: Any?
+    private let navState = LauncherNavState()
     var onCancel: (() -> Void)?
 
     init(
@@ -661,7 +778,7 @@ final class ScreenRecordingLauncherPanel: NSWindow, NSWindowDelegate {
         onOpenSettings: @escaping () -> Void,
         onClose: @escaping () -> Void
     ) {
-        let initialSize = NSSize(width: 520, height: 320)
+        let initialSize = NSSize(width: 520, height: 326)
         super.init(
             contentRect: NSRect(origin: .zero, size: initialSize),
             styleMask: [.titled, .closable, .fullSizeContentView],
@@ -687,6 +804,7 @@ final class ScreenRecordingLauncherPanel: NSWindow, NSWindowDelegate {
 
         let root = ScreenRecordingLauncherView(
             settingsService: settingsService,
+            nav: navState,
             onSelectDisplay: onSelectDisplay,
             onSelectRegion: onSelectRegion,
             onSelectWindow: onSelectWindow,
@@ -702,23 +820,42 @@ final class ScreenRecordingLauncherPanel: NSWindow, NSWindowDelegate {
 
     private func resizeKeepingCenter(to newSize: NSSize) {
         let oldFrame = frame
-        let targetFrame = frameRect(forContentRect: NSRect(origin: .zero, size: newSize))
-        let newOrigin = CGPoint(
-            x: oldFrame.midX - targetFrame.width / 2,
-            y: oldFrame.midY - targetFrame.height / 2
+        let rawFrame = frameRect(forContentRect: NSRect(origin: .zero, size: newSize))
+        let desired = NSRect(
+            x: oldFrame.midX - rawFrame.width / 2,
+            y: oldFrame.midY - rawFrame.height / 2,
+            width: rawFrame.width,
+            height: rawFrame.height
         )
-        setFrame(NSRect(origin: newOrigin, size: targetFrame.size), display: true, animate: true)
+        let targetScreen = screen ?? NSScreen.main ?? NSScreen.screens.first
+        let clamped: NSRect
+        if let vf = targetScreen?.visibleFrame {
+            clamped = ScreenRecordingPolicy.clampedFrame(desired, inside: vf)
+        } else {
+            clamped = desired
+        }
+        setFrame(clamped, display: true, animate: true)
     }
 
     func present() {
         NSApp.activate(ignoringOtherApps: true)
         makeKeyAndOrderFront(nil)
-        if escMonitor == nil {
-            escMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        if keyMonitor == nil {
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, self.isKeyWindow else { return event }
                 if event.keyCode == 53 {
-                    self.onCancel?()
+                    if self.navState.step != .modes {
+                        self.navState.step = .modes
+                    } else {
+                        self.onCancel?()
+                    }
                     return nil
+                }
+                if event.keyCode == 36 || event.keyCode == 76 { // Return / Numpad Enter
+                    if self.navState.step != .modes {
+                        self.navState.onConfirmKey?()
+                        return nil
+                    }
                 }
                 return event
             }
@@ -726,20 +863,24 @@ final class ScreenRecordingLauncherPanel: NSWindow, NSWindowDelegate {
     }
 
     func dismiss() {
-        if let m = escMonitor {
+        if let m = keyMonitor {
             NSEvent.removeMonitor(m)
-            escMonitor = nil
+            keyMonitor = nil
         }
+        navState.onConfirmKey = nil
         delegate = nil
         orderOut(nil)
+        contentViewController = nil
         close()
     }
 
     func windowWillClose(_ notification: Notification) {
-        if let m = escMonitor {
+        if let m = keyMonitor {
             NSEvent.removeMonitor(m)
-            escMonitor = nil
+            keyMonitor = nil
         }
+        navState.onConfirmKey = nil
+        contentViewController = nil
         onCancel?()
     }
 }
@@ -753,6 +894,7 @@ final class ScreenRecordingRegionPicker {
     var onCancel: (() -> Void)?
 
     private var panels: [NSPanel] = []
+    private var views: [RegionPickerCanvasView] = []
     private var escMonitor: Any?
 
     func start() {
@@ -770,6 +912,12 @@ final class ScreenRecordingRegionPicker {
             panel.hasShadow = false
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
             let view = RegionPickerCanvasView(frame: NSRect(origin: .zero, size: screen.frame.size), screen: screen)
+            view.onBeginDrag = { [weak self, weak view] in
+                guard let self, let activeView = view else { return }
+                for other in self.views where other !== activeView {
+                    other.clearSelection()
+                }
+            }
             view.onConfirm = { [weak self] globalRect, scr in
                 guard let self else { return }
                 let did = scr.displayID
@@ -785,6 +933,7 @@ final class ScreenRecordingRegionPicker {
             panel.contentView = view
             panel.makeKeyAndOrderFront(nil)
             panels.append(panel)
+            views.append(view)
         }
         NSCursor.crosshair.push()
         escMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -805,14 +954,17 @@ final class ScreenRecordingRegionPicker {
         }
         for p in panels {
             p.orderOut(nil)
+            p.contentView = nil
             p.close()
         }
         panels.removeAll()
+        views.removeAll()
     }
 }
 
 private final class RegionPickerCanvasView: NSView {
     private let screen: NSScreen
+    var onBeginDrag: (() -> Void)?
     var onConfirm: ((CGRect, NSScreen) -> Void)?
     var onCancel: (() -> Void)?
 
@@ -896,10 +1048,19 @@ private final class RegionPickerCanvasView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        onBeginDrag?()
         hideActionBar()
         let p = convert(event.locationInWindow, from: nil)
         dragStart = p
         selectionRect = CGRect(origin: p, size: .zero)
+        needsDisplay = true
+    }
+
+    func clearSelection() {
+        guard selectionRect != nil || actionBar != nil else { return }
+        hideActionBar()
+        dragStart = nil
+        selectionRect = nil
         needsDisplay = true
     }
 
@@ -928,7 +1089,7 @@ private final class RegionPickerCanvasView: NSView {
 
     private func showActionBar(for sel: CGRect) {
         hideActionBar()
-        let startBtn = makeActionButton("开始录屏", color: NSColor(srgbRed: 0.94, green: 0.27, blue: 0.27, alpha: 1.0), action: #selector(confirmTapped))
+        let startBtn = makeActionButton("开始录制", color: NSColor(srgbRed: 0.94, green: 0.27, blue: 0.27, alpha: 1.0), action: #selector(confirmTapped))
         let reselectBtn = makeActionButton("重选", color: NSColor.white.withAlphaComponent(0.16), action: #selector(reselectTapped))
         let cancelBtn = makeActionButton("取消", color: NSColor.white.withAlphaComponent(0.12), action: #selector(cancelTapped))
 
@@ -1114,7 +1275,8 @@ final class ScreenRecordingCornerCardPanel: NSPanel {
 
     init(result: RecordingCompletedResult, on screen: NSScreen) {
         self.result = result
-        let size = NSSize(width: 262, height: 178)
+        let hasNotice = (result.notice?.isEmpty == false)
+        let size = NSSize(width: 268, height: hasNotice ? 210 : 192)
         let vf = screen.visibleFrame
         let origin = CGPoint(x: vf.maxX - size.width - 18, y: vf.minY + 18)
         super.init(
@@ -1216,15 +1378,34 @@ final class ScreenRecordingCornerCardPanel: NSPanel {
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(titleLabel)
 
-        let metaText = "\(result.pixelWidth)×\(result.pixelHeight) · \(ScreenRecordingPolicy.formatFileSize(result.fileSizeBytes)) · 单击预览 / 右键更多"
+        let metaText = "\(result.pixelWidth)×\(result.pixelHeight) · \(ScreenRecordingPolicy.formatFileSize(result.fileSizeBytes))"
         statusHintLabel.stringValue = metaText
-        statusHintLabel.font = NSFont.systemFont(ofSize: 9.5)
-        statusHintLabel.textColor = NSColor.white.withAlphaComponent(0.62)
+        statusHintLabel.font = NSFont.systemFont(ofSize: 10)
+        statusHintLabel.textColor = NSColor.white.withAlphaComponent(0.70)
         statusHintLabel.lineBreakMode = .byTruncatingTail
         statusHintLabel.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(statusHintLabel)
 
-        NSLayoutConstraint.activate([
+        let actionHintLabel = NSTextField(labelWithString: "单击预览 · 右键更多")
+        actionHintLabel.font = NSFont.systemFont(ofSize: 9.5)
+        actionHintLabel.textColor = NSColor.white.withAlphaComponent(0.46)
+        actionHintLabel.lineBreakMode = .byTruncatingTail
+        actionHintLabel.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(actionHintLabel)
+
+        var noticeLabel: NSTextField?
+        if let notice = result.notice, !notice.isEmpty {
+            let nl = NSTextField(labelWithString: notice)
+            nl.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+            nl.textColor = NSColor(srgbRed: 1.0, green: 0.78, blue: 0.30, alpha: 0.96)
+            nl.lineBreakMode = .byTruncatingTail
+            nl.toolTip = notice
+            nl.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(nl)
+            noticeLabel = nl
+        }
+
+        var constraints: [NSLayoutConstraint] = [
             thumbBox.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
             thumbBox.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 8),
             thumbBox.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -8),
@@ -1261,7 +1442,19 @@ final class ScreenRecordingCornerCardPanel: NSPanel {
             statusHintLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
             statusHintLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
             statusHintLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
-        ])
+
+            actionHintLabel.topAnchor.constraint(equalTo: statusHintLabel.bottomAnchor, constant: 1),
+            actionHintLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
+            actionHintLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+        ]
+        if let nl = noticeLabel {
+            constraints.append(contentsOf: [
+                nl.topAnchor.constraint(equalTo: actionHintLabel.bottomAnchor, constant: 2),
+                nl.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
+                nl.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+            ])
+        }
+        NSLayoutConstraint.activate(constraints)
 
         self.contentView = root
         self.setFrame(NSRect(origin: origin, size: size), display: true)
@@ -1286,6 +1479,7 @@ final class ScreenRecordingCornerCardPanel: NSPanel {
         autoDismissWorkItem = nil
         posterLayerView.layer?.contents = nil
         orderOut(nil)
+        contentView = nil
         close()
     }
 
@@ -1353,24 +1547,33 @@ final class ScreenRecordingCornerCardPanel: NSPanel {
 
         let menu = NSMenu()
         let previewItem = NSMenuItem(title: "打开播放预览", action: #selector(openPreviewTapped), keyEquivalent: "")
+        previewItem.image = NSImage(systemSymbolName: "play.circle", accessibilityDescription: nil)
         previewItem.target = self
         menu.addItem(previewItem)
 
         let revealItem = NSMenuItem(title: "在访达中显示", action: #selector(revealTapped), keyEquivalent: "")
+        revealItem.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
         revealItem.target = self
         menu.addItem(revealItem)
 
         let gifItem = NSMenuItem(title: "转为 GIF 动图（无声音）", action: #selector(exportGIFTapped), keyEquivalent: "")
+        gifItem.image = NSImage(systemSymbolName: "photo.on.rectangle.angled", accessibilityDescription: nil)
         gifItem.target = self
         menu.addItem(gifItem)
 
         let copyItem = NSMenuItem(title: "拷贝文件", action: #selector(copyTapped), keyEquivalent: "")
+        copyItem.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
         copyItem.target = self
         menu.addItem(copyItem)
 
         menu.addItem(NSMenuItem.separator())
 
         let deleteItem = NSMenuItem(title: "移入废纸篓（删除）", action: #selector(deleteTapped), keyEquivalent: "")
+        deleteItem.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
+        deleteItem.attributedTitle = NSAttributedString(
+            string: "移入废纸篓（删除）",
+            attributes: [.foregroundColor: NSColor.systemRed]
+        )
         deleteItem.target = self
         menu.addItem(deleteItem)
 
@@ -1408,18 +1611,18 @@ final class ScreenRecordingCornerCardPanel: NSPanel {
 
     @objc private func exportGIFTapped() {
         let url = result.fileURL
-        ToastHUD.show("正在转为 GIF 动图…", duration: 2.0)
+        ToastHUD.show("正在转为 GIF 动图，请稍候…", duration: 30.0)
         dismissWithFade()
         Task.detached(priority: .utility) {
             do {
                 let gifURL = try await ScreenRecordingGIFExporter.exportGIF(from: url)
                 await MainActor.run {
-                    ToastHUD.show("✓ GIF 已导出：\(gifURL.lastPathComponent)", duration: 2.8)
+                    ToastHUD.show("✓ GIF 已导出：\(gifURL.lastPathComponent)", duration: 3.0)
                     NSWorkspace.shared.activateFileViewerSelecting([gifURL])
                 }
             } catch {
                 await MainActor.run {
-                    ToastHUD.show("GIF 导出失败：\(error.localizedDescription)", duration: 3.0)
+                    ToastHUD.show("GIF 导出失败：\(error.localizedDescription)", duration: 3.2)
                 }
             }
         }
@@ -1441,6 +1644,11 @@ private final class CornerCardHostView: NSVisualEffectView {
     var onLeftClick: (() -> Void)?
     var onRightClick: ((NSEvent, NSView) -> Void)?
     private var tracking: NSTrackingArea?
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -1533,7 +1741,7 @@ final class ScreenRecordingPreviewPanel: NSPanel {
         }
 
         let revealBtn = makeBtn("在访达显示", primary: true, action: #selector(revealTapped))
-        let gifBtn = makeBtn("转 GIF", primary: false, action: #selector(exportGIFTapped))
+        let gifBtn = makeBtn("转为 GIF", primary: false, action: #selector(exportGIFTapped))
         let copyBtn = makeBtn("拷贝文件", primary: false, action: #selector(copyTapped))
         let trashBtn = makeBtn("移入废纸篓", primary: false, action: #selector(trashTapped))
         let closeBtn = makeBtn("关闭", primary: false, action: #selector(closeTapped))
@@ -1599,14 +1807,17 @@ final class ScreenRecordingPreviewPanel: NSPanel {
     func present() {
         NSApp.activate(ignoringOtherApps: true)
         makeKeyAndOrderFront(nil)
+        player?.play()
     }
 
     func tearDown() {
         player?.pause()
+        player?.replaceCurrentItem(with: nil)
         playerView.player = nil
         player = nil
         delegate = nil
         orderOut(nil)
+        contentView = nil
         close()
     }
 
@@ -1616,17 +1827,17 @@ final class ScreenRecordingPreviewPanel: NSPanel {
 
     @objc private func exportGIFTapped() {
         let url = result.fileURL
-        ToastHUD.show("正在转为 GIF 动图…", duration: 2.0)
+        ToastHUD.show("正在转为 GIF 动图，请稍候…", duration: 30.0)
         Task.detached(priority: .utility) {
             do {
                 let gifURL = try await ScreenRecordingGIFExporter.exportGIF(from: url)
                 await MainActor.run {
-                    ToastHUD.show("✓ GIF 已导出：\(gifURL.lastPathComponent)", duration: 2.8)
+                    ToastHUD.show("✓ GIF 已导出：\(gifURL.lastPathComponent)", duration: 3.0)
                     NSWorkspace.shared.activateFileViewerSelecting([gifURL])
                 }
             } catch {
                 await MainActor.run {
-                    ToastHUD.show("GIF 导出失败：\(error.localizedDescription)", duration: 3.0)
+                    ToastHUD.show("GIF 导出失败：\(error.localizedDescription)", duration: 3.2)
                 }
             }
         }
@@ -1658,8 +1869,10 @@ final class ScreenRecordingPreviewPanel: NSPanel {
 extension ScreenRecordingPreviewPanel: NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         player?.pause()
+        player?.replaceCurrentItem(with: nil)
         playerView.player = nil
         player = nil
+        contentView = nil
         onClose?()
     }
 }

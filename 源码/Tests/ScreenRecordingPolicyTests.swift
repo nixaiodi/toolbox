@@ -170,6 +170,69 @@ struct ScreenRecordingPolicyTests {
             "支持自定义输出目录"
         )
 
+        // 9. 路径缩写、窗口边界钳制、状态栏紧凑宽度、窗口副标与热键冲突校验
+        check(
+            ScreenRecordingPolicy.compactDisplayPath("/Users/test/Movies/Toolbox", homePath: "/Users/test") == "~/Movies/Toolbox",
+            "家目录路径应缩写为 ~/"
+        )
+        check(
+            ScreenRecordingPolicy.compactDisplayPath("/Volumes/SSD/Clips", homePath: "/Users/test") == "/Volumes/SSD/Clips",
+            "非家目录路径保持原样"
+        )
+
+        let vf = CGRect(x: 0, y: 70, width: 1440, height: 830)
+        let overflow = CGRect(x: -50, y: 600, width: 720, height: 580)
+        let clamped = ScreenRecordingPolicy.clampedFrame(overflow, inside: vf)
+        check(clamped.minX >= vf.minX && clamped.maxX <= vf.maxX, "窗口左右不越界")
+        check(clamped.minY >= vf.minY && clamped.maxY <= vf.maxY, "窗口上下不顶进刘海/Dock")
+
+        check(ScreenRecordingPolicy.statusBarWidth(for: 12) == 98, "1小时内菜单栏使用紧凑宽度 98")
+        check(ScreenRecordingPolicy.statusBarWidth(for: 3700) == 116, "超过1小时自动扩宽至 116")
+
+        check(
+            ScreenRecordingPolicy.windowSubtitle(title: "", width: 1440, height: 900) == "1440×900",
+            "无标题窗口显示分辨率"
+        )
+        check(
+            ScreenRecordingPolicy.windowSubtitle(title: "文档", width: 1440, height: 900) == "文档 · 1440×900",
+            "有标题窗口保留分辨率"
+        )
+
+        check(
+            ScreenRecordingPolicy.hotkeyConflictMessage(
+                keyCode: 19,
+                modifiers: 0x0100,
+                otherRecordingKey: (label: "暂停 / 继续", keyCode: 19, modifiers: 0x0100)
+            ) != nil,
+            "结束与暂停快捷键相同应报错"
+        )
+        check(
+            ScreenRecordingPolicy.hotkeyConflictMessage(
+                keyCode: 12,
+                modifiers: 0x0100,
+                otherRecordingKey: (label: "暂停 / 继续", keyCode: 19, modifiers: 0x0100)
+            ) != nil,
+            "⌘Q 系统保留键应提示冲突"
+        )
+        check(
+            ScreenRecordingPolicy.hotkeyConflictMessage(
+                keyCode: 9,
+                modifiers: 0x0800,
+                otherRecordingKey: (label: "暂停 / 继续", keyCode: 19, modifiers: 0x0100),
+                otherAppHotkeys: [(label: "剪贴板晾衣绳", keyCode: 9, modifiers: 0x0800)]
+            ) != nil,
+            "与剪贴板快捷键相同应提示冲突"
+        )
+        check(
+            ScreenRecordingPolicy.hotkeyConflictMessage(
+                keyCode: 18,
+                modifiers: 0x0100,
+                otherRecordingKey: (label: "暂停 / 继续", keyCode: 19, modifiers: 0x0100),
+                otherAppHotkeys: [(label: "剪贴板晾衣绳", keyCode: 9, modifiers: 0x0800)]
+            ) == nil,
+            "默认 ⌘1 不应存在冲突"
+        )
+
         print("ScreenRecordingPolicyTests: PASS (\(passedCount) checks)")
     }
 }

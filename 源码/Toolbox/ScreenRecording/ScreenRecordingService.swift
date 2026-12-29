@@ -109,42 +109,79 @@ private struct MicAudioCleaner {
     }
 }
 
-/// 极简 48kHz 立体声 Float32 环形 FIFO（仅双源混音期间存在，最大缓冲 1 秒 ≈ 384KB）
+/// 极简 48kHz 立体声 Float32 固定容量环形 FIFO（O(1) 读写零搬移，仅双源混音期间存在，按需分配，最大 1 秒 ≈ 384KB）
 private struct StereoFloatFIFO {
-    private let maxFrames = 48_000
+    private let capacity = 48_000
     private var left: [Float] = []
     private var right: [Float] = []
+    private var readIndex = 0
+    private var writeIndex = 0
+    private var count = 0
     private var lastL: Float = 0
     private var lastR: Float = 0
 
-    var availableFrames: Int { left.count }
+    var availableFrames: Int { count }
 
-    mutating func append(left srcL: UnsafePointer<Float>, right srcR: UnsafePointer<Float>, count: Int) {
-        guard count > 0 else { return }
-        left.append(contentsOf: UnsafeBufferPointer(start: srcL, count: count))
-        right.append(contentsOf: UnsafeBufferPointer(start: srcR, count: count))
-        if left.count > maxFrames {
-            let drop = left.count - maxFrames
-            left.removeFirst(drop)
-            right.removeFirst(drop)
+    private mutating func ensureAllocated() {
+        if left.count != capacity {
+            left = [Float](repeating: 0, count: capacity)
+            right = [Float](repeating: 0, count: capacity)
+            readIndex = 0
+            writeIndex = 0
+            count = 0
         }
     }
 
-    mutating func pop(into dstL: UnsafeMutablePointer<Float>, right dstR: UnsafeMutablePointer<Float>, count: Int) {
-        let take = min(count, left.count)
+    mutating func append(left srcL: UnsafePointer<Float>, right srcR: UnsafePointer<Float>, count n: Int) {
+        guard n > 0 else { return }
+        ensureAllocated()
+        var srcOffset = 0
+        var remaining = n
+        if remaining >= capacity {
+            srcOffset = remaining - capacity
+            remaining = capacity
+            readIndex = 0
+            writeIndex = 0
+            count = 0
+        } else if count + remaining > capacity {
+            let drop = (count + remaining) - capacity
+            readIndex = (readIndex + drop) % capacity
+            count -= drop
+        }
+        for i in 0..<remaining {
+            let idx = srcOffset + i
+            left[writeIndex] = srcL[idx]
+            right[writeIndex] = srcR[idx]
+            writeIndex += 1
+            if writeIndex == capacity { writeIndex = 0 }
+        }
+        count += remaining
+    }
+
+    mutating func pop(into dstL: UnsafeMutablePointer<Float>, right dstR: UnsafeMutablePointer<Float>, count n: Int) {
+        let take = min(n, count)
         if take > 0 {
+            var r = readIndex
+            var lastTakenL: Float = 0
+            var lastTakenR: Float = 0
             for i in 0..<take {
-                let mixL = dstL[i] + left[i]
-                let mixR = dstR[i] + right[i]
+                let lVal = left[r]
+                let rVal = right[r]
+                let mixL = dstL[i] + lVal
+                let mixR = dstR[i] + rVal
                 dstL[i] = abs(mixL) > 0.85 ? tanh(mixL) : mixL
                 dstR[i] = abs(mixR) > 0.85 ? tanh(mixR) : mixR
+                lastTakenL = lVal
+                lastTakenR = rVal
+                r += 1
+                if r == capacity { r = 0 }
             }
-            lastL = left[take - 1]
-            lastR = right[take - 1]
-            left.removeFirst(take)
-            right.removeFirst(take)
+            readIndex = r
+            count -= take
+            lastL = lastTakenL
+            lastR = lastTakenR
         }
-        let remain = count - take
+        let remain = n - take
         if remain > 0 && (abs(lastL) > 0.0001 || abs(lastR) > 0.0001) {
             let fadeLen = min(remain, 24)
             for j in 0..<fadeLen {
@@ -160,6 +197,9 @@ private struct StereoFloatFIFO {
     mutating func clear() {
         left.removeAll(keepingCapacity: false)
         right.removeAll(keepingCapacity: false)
+        readIndex = 0
+        writeIndex = 0
+        count = 0
         lastL = 0
         lastR = 0
     }
@@ -187,6 +227,13 @@ final class ScreenRecordingService: @unchecked Sendable {
     private var sysInputFormat: AVAudioFormat?
     private var micFIFO = StereoFloatFIFO()
     private var micCleaner = MicAudioCleaner()
+    // 音频热路径复用临时缓冲（仅 writerQueue 读写，避免每秒数十次堆分配造成 Malloc Small 碎片）
+    private var scratchMono: [Float] = []
+    private var scratchLeft: [Float] = []
+    private var scratchRight: [Float] = []
+    private var scratchInterleaved: [Float] = []
+    private var scratchABLStorage: UnsafeMutableRawPointer?
+    private var scratchABLCapacity: Int = 0
 
     private var assetWriter: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
@@ -749,7 +796,7 @@ final class ScreenRecordingService: @unchecked Sendable {
         }
 
         // 统计并净化麦克风：对 48kHz 单声道 Float32 绕过有状态重采样器，经过 85Hz 高通 + 平滑软噪声门 + 软限幅
-        var cleanedMono: [Float]?
+        var usedScratchMono = false
         var frameCount = 0
 
         if let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
@@ -760,59 +807,67 @@ final class ScreenRecordingService: @unchecked Sendable {
            asbd.mChannelsPerFrame == 1 {
             let n = CMSampleBufferGetNumSamples(sampleBuffer)
             if n > 0, let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) {
-                var mono = [Float](repeating: 0, count: n)
+                if scratchMono.count < n {
+                    scratchMono = [Float](repeating: 0, count: n)
+                }
                 let neededBytes = n * MemoryLayout<Float>.size
                 var available = 0
                 var dataPtr: UnsafeMutablePointer<Int8>?
                 if CMBlockBufferGetDataPointer(blockBuffer, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &available, dataPointerOut: &dataPtr) == kCMBlockBufferNoErr,
                    let ptr = dataPtr, available >= neededBytes {
-                    mono.withUnsafeMutableBytes { dst in
+                    scratchMono.withUnsafeMutableBytes { dst in
                         if let base = dst.baseAddress {
                             memcpy(base, ptr, neededBytes)
                         }
                     }
-                    mono.withUnsafeMutableBufferPointer { buf in
+                    scratchMono.withUnsafeMutableBufferPointer { buf in
                         if let base = buf.baseAddress {
                             micCleaner.processInPlace(base, count: n)
                         }
                     }
-                    cleanedMono = mono
+                    usedScratchMono = true
                     frameCount = n
                 }
             }
         }
 
-        if let mono = cleanedMono {
+        if usedScratchMono {
             var localMax = micPeak
             let step = max(1, frameCount / 128)
             var i = 0
             while i < frameCount {
-                let v = abs(mono[i])
+                let v = abs(scratchMono[i])
                 if v.isFinite, v > localMax { localMax = v }
                 i += step
             }
             micPeak = localMax
 
-            mono.withUnsafeBufferPointer { buf in
-                guard let base = buf.baseAddress else { return }
-                if sysAudioEnabled {
+            let rawPTS = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+            let isSysEnabled = sysAudioEnabled
+            let outSB: CMSampleBuffer? = scratchMono.withUnsafeBufferPointer { buf in
+                guard let base = buf.baseAddress else { return nil }
+                if isSysEnabled {
                     micFIFO.append(left: base, right: base, count: frameCount)
+                    return nil
+                }
+                guard let adjustedPTS = pauseClock.adjustTimestamp(rawPTS, isVideo: false),
+                      let input = audioInput, input.isReadyForMoreMediaData else {
+                    return nil
+                }
+                return makeInterleavedStereoSampleBuffer(left: base, right: base, frameCount: frameCount, pts: adjustedPTS)
+            }
+            if !isSysEnabled {
+                guard let sb = outSB, let input = audioInput else {
+                    audioDropped += 1
+                    return
+                }
+                if input.append(sb) {
+                    audioAppended += 1
                 } else {
-                    let rawPTS = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-                    guard let adjustedPTS = pauseClock.adjustTimestamp(rawPTS, isVideo: false),
-                          let input = audioInput, input.isReadyForMoreMediaData,
-                          let outSB = makeInterleavedStereoSampleBuffer(left: base, right: base, frameCount: frameCount, pts: adjustedPTS) else {
-                        audioDropped += 1
-                        return
-                    }
-                    if input.append(outSB) {
-                        audioAppended += 1
-                    } else {
-                        audioDropped += 1
-                        if !loggedFirstAppendFailure {
-                            loggedFirstAppendFailure = true
-                            onLog?("写入麦克风样本失败：status=\(writer.status.rawValue) err=\(writer.error?.localizedDescription ?? "none")")
-                        }
+                    audioDropped += 1
+                    if !loggedFirstAppendFailure {
+                        loggedFirstAppendFailure = true
+                        onLog?("写入麦克风样本失败：status=\(writer.status.rawValue) err=\(writer.error?.localizedDescription ?? "none")")
                     }
                 }
             }
@@ -965,8 +1020,12 @@ final class ScreenRecordingService: @unchecked Sendable {
             blockBufferOut: nil
         )
         guard sizeNeeded > 0 else { return nil }
-        let raw = UnsafeMutableRawPointer.allocate(byteCount: sizeNeeded, alignment: MemoryLayout<AudioBufferList>.alignment)
-        defer { raw.deallocate() }
+        if scratchABLCapacity < sizeNeeded || scratchABLStorage == nil {
+            scratchABLStorage?.deallocate()
+            scratchABLStorage = UnsafeMutableRawPointer.allocate(byteCount: sizeNeeded, alignment: MemoryLayout<AudioBufferList>.alignment)
+            scratchABLCapacity = sizeNeeded
+        }
+        guard let raw = scratchABLStorage else { return nil }
         let ablPtr = raw.bindMemory(to: AudioBufferList.self, capacity: 1)
         var retainedBlock: CMBlockBuffer?
         guard CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
@@ -986,15 +1045,15 @@ final class ScreenRecordingService: @unchecked Sendable {
               buffers[0].mDataByteSize >= UInt32(frameCount * 4),
               buffers[1].mDataByteSize >= UInt32(frameCount * 4) else { return nil }
 
-        var left = [Float](repeating: 0, count: frameCount)
-        var right = [Float](repeating: 0, count: frameCount)
+        if scratchLeft.count < frameCount { scratchLeft = [Float](repeating: 0, count: frameCount) }
+        if scratchRight.count < frameCount { scratchRight = [Float](repeating: 0, count: frameCount) }
         let bytes = frameCount * MemoryLayout<Float>.size
-        left.withUnsafeMutableBytes { if let base = $0.baseAddress { memcpy(base, lData, bytes) } }
-        right.withUnsafeMutableBytes { if let base = $0.baseAddress { memcpy(base, rData, bytes) } }
+        scratchLeft.withUnsafeMutableBytes { if let base = $0.baseAddress { memcpy(base, lData, bytes) } }
+        scratchRight.withUnsafeMutableBytes { if let base = $0.baseAddress { memcpy(base, rData, bytes) } }
 
         if mixMicFIFO && micFIFO.availableFrames > 0 {
-            left.withUnsafeMutableBufferPointer { lBuf in
-                right.withUnsafeMutableBufferPointer { rBuf in
+            scratchLeft.withUnsafeMutableBufferPointer { lBuf in
+                scratchRight.withUnsafeMutableBufferPointer { rBuf in
                     if let lb = lBuf.baseAddress, let rb = rBuf.baseAddress {
                         micFIFO.pop(into: lb, right: rb, count: frameCount)
                     }
@@ -1002,8 +1061,8 @@ final class ScreenRecordingService: @unchecked Sendable {
             }
         }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        return left.withUnsafeBufferPointer { lBuf in
-            right.withUnsafeBufferPointer { rBuf in
+        return scratchLeft.withUnsafeBufferPointer { lBuf in
+            scratchRight.withUnsafeBufferPointer { rBuf in
                 guard let lb = lBuf.baseAddress, let rb = rBuf.baseAddress else { return nil }
                 return makeInterleavedStereoSampleBuffer(left: lb, right: rb, frameCount: frameCount, pts: pts)
             }
@@ -1086,15 +1145,18 @@ final class ScreenRecordingService: @unchecked Sendable {
         }
         guard let fmt = interleavedFormat else { return nil }
 
-        var interleaved = [Float](repeating: 0, count: frameCount * 2)
+        let sampleCount = frameCount * 2
+        if scratchInterleaved.count < sampleCount {
+            scratchInterleaved = [Float](repeating: 0, count: sampleCount)
+        }
         for i in 0..<frameCount {
             let l = left[i].isFinite ? max(-1.0, min(1.0, left[i])) : 0
             let r = right[i].isFinite ? max(-1.0, min(1.0, right[i])) : 0
-            interleaved[i * 2] = l
-            interleaved[i * 2 + 1] = r
+            scratchInterleaved[i * 2] = l
+            scratchInterleaved[i * 2 + 1] = r
         }
 
-        let byteCount = frameCount * 2 * MemoryLayout<Float>.size
+        let byteCount = sampleCount * MemoryLayout<Float>.size
         var blockBuffer: CMBlockBuffer?
         guard CMBlockBufferCreateWithMemoryBlock(
             allocator: kCFAllocatorDefault,
@@ -1110,7 +1172,7 @@ final class ScreenRecordingService: @unchecked Sendable {
             return nil
         }
 
-        let replaceSt = interleaved.withUnsafeBytes { raw -> OSStatus in
+        let replaceSt = scratchInterleaved.withUnsafeBytes { raw -> OSStatus in
             guard let base = raw.baseAddress else { return -1 }
             return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: bb, offsetIntoDestination: 0, dataLength: byteCount)
         }
@@ -1303,6 +1365,15 @@ final class ScreenRecordingService: @unchecked Sendable {
 
     private func releaseResources() {
         writerQueue.async {
+            if let ms = self.micSession {
+                for input in ms.inputs { ms.removeInput(input) }
+                for output in ms.outputs {
+                    if let ao = output as? AVCaptureAudioDataOutput {
+                        ao.setSampleBufferDelegate(nil, queue: nil)
+                    }
+                    ms.removeOutput(output)
+                }
+            }
             self.stream = nil
             self.receiver = nil
             self.micSession = nil
@@ -1315,6 +1386,13 @@ final class ScreenRecordingService: @unchecked Sendable {
             self.sysInputFormat = nil
             self.micFIFO.clear()
             self.micCleaner.reset()
+            self.scratchMono.removeAll(keepingCapacity: false)
+            self.scratchLeft.removeAll(keepingCapacity: false)
+            self.scratchRight.removeAll(keepingCapacity: false)
+            self.scratchInterleaved.removeAll(keepingCapacity: false)
+            self.scratchABLStorage?.deallocate()
+            self.scratchABLStorage = nil
+            self.scratchABLCapacity = 0
             self.assetWriter = nil
             self.videoInput = nil
             self.audioInput = nil
@@ -1413,6 +1491,7 @@ final class ScreenRecordingService: @unchecked Sendable {
 
         var thumbMap: [CGWindowID: CGImage] = [:]
         for item in matchedWindows {
+            if Task.isCancelled { break }
             let scWin = item.scWindow
             let filter = SCContentFilter(desktopIndependentWindow: scWin)
             let cfg = SCStreamConfiguration()
@@ -1431,27 +1510,29 @@ final class ScreenRecordingService: @unchecked Sendable {
     }
 
     static func captureDisplayThumbnail(displayID: CGDirectDisplayID, maxWidth: Int = 360) -> CGImage? {
-        guard let img = CGDisplayCreateImage(displayID) else { return nil }
-        let w = img.width
-        let h = img.height
-        guard w > maxWidth, w > 0, h > 0 else { return img }
-        let ratio = CGFloat(maxWidth) / CGFloat(w)
-        let tw = max(1, Int((CGFloat(w) * ratio).rounded()))
-        let th = max(1, Int((CGFloat(h) * ratio).rounded()))
-        guard let ctx = CGContext(
-            data: nil,
-            width: tw,
-            height: th,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ) else {
-            return img
+        autoreleasepool {
+            guard let img = CGDisplayCreateImage(displayID) else { return nil }
+            let w = img.width
+            let h = img.height
+            guard w > maxWidth, w > 0, h > 0 else { return img }
+            let ratio = CGFloat(maxWidth) / CGFloat(w)
+            let tw = max(1, Int((CGFloat(w) * ratio).rounded()))
+            let th = max(1, Int((CGFloat(h) * ratio).rounded()))
+            guard let ctx = CGContext(
+                data: nil,
+                width: tw,
+                height: th,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            ) else {
+                return img
+            }
+            ctx.interpolationQuality = .medium
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: tw, height: th))
+            return ctx.makeImage() ?? img
         }
-        ctx.interpolationQuality = .medium
-        ctx.draw(img, in: CGRect(x: 0, y: 0, width: tw, height: th))
-        return ctx.makeImage() ?? img
     }
 
     static func fetchRunningAppsForBlocklist() -> [RecordingAppItem] {

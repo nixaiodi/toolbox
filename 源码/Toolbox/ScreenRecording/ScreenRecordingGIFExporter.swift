@@ -96,6 +96,7 @@ enum ScreenRecordingGIFExporter {
 
         var addedCount = 0
         for idx in 0..<plan.frameCount {
+            try Task.checkCancellation()
             let seconds = (Double(idx) / Double(max(1, plan.frameCount))) * duration
             let time = CMTime(seconds: seconds, preferredTimescale: 600)
             let frameImage: CGImage? = autoreleasepool {

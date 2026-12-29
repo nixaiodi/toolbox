@@ -118,6 +118,8 @@ final class ScreenRecordingCoordinator {
     private var settingsWindow: ScreenRecordingSettingsWindowController?
     private var timer: Timer?
     private var countdownTimer: Timer?
+    private var countdownLocalEscMonitor: Any?
+    private var countdownGlobalEscMonitor: Any?
     private var sleepObserver: NSObjectProtocol?
     private var sleepAssertion: NSObjectProtocol?
     private var permissionGate: PermissionGate?
@@ -195,8 +197,10 @@ final class ScreenRecordingCoordinator {
             self?.beginWithCountdownIfNeeded(target: target, hostScreen: screen, borderRect: globalRect, badgeTitle: nil)
         }
         picker.onCancel = { [weak self] in
-            self?.regionPicker = nil
-            self?.releaseIfIdle()
+            guard let self else { return }
+            self.regionPicker = nil
+            // 从启动面板进入区域框选时，按 Esc 退回启动面板便于改选全屏/窗口
+            self.showLauncher()
         }
         regionPicker = picker
         picker.start()
@@ -301,6 +305,7 @@ final class ScreenRecordingCoordinator {
                     if remaining <= 0 {
                         t.invalidate()
                         self.countdownTimer = nil
+                        self.removeCountdownEscMonitors()
                         self.countdownPanel?.orderOut(nil)
                         self.countdownPanel?.close()
                         self.countdownPanel = nil
@@ -316,11 +321,53 @@ final class ScreenRecordingCoordinator {
                     }
                 }
             }
-            cTimer.tolerance = 0.1
+            cTimer.tolerance = 0.15
             countdownTimer = cTimer
+            installCountdownEscMonitors()
         } else {
             startCapture(target: target, config: config, hostScreen: hostScreen, borderRect: borderRect, badgeTitle: badgeTitle)
         }
+    }
+
+    private func installCountdownEscMonitors() {
+        removeCountdownEscMonitors()
+        countdownLocalEscMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == 53 {
+                self?.cancelCountdown()
+                return nil
+            }
+            return event
+        }
+        countdownGlobalEscMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == 53 {
+                Task { @MainActor in
+                    self?.cancelCountdown()
+                }
+            }
+        }
+    }
+
+    private func removeCountdownEscMonitors() {
+        if let m = countdownLocalEscMonitor {
+            NSEvent.removeMonitor(m)
+            countdownLocalEscMonitor = nil
+        }
+        if let m = countdownGlobalEscMonitor {
+            NSEvent.removeMonitor(m)
+            countdownGlobalEscMonitor = nil
+        }
+    }
+
+    private func cancelCountdown() {
+        guard case .countdown = state else { return }
+        countdownTimer?.invalidate()
+        countdownTimer = nil
+        removeCountdownEscMonitors()
+        countdownPanel?.orderOut(nil)
+        countdownPanel?.close()
+        countdownPanel = nil
+        ToastHUD.show("已取消录屏", duration: 1.4)
+        releaseIfIdle()
     }
 
     private func focusWindow(ownerPID: pid_t, title: String) {
@@ -390,7 +437,13 @@ final class ScreenRecordingCoordinator {
         let hotkeys = ScreenRecordingHotkeys()
         hotkeys.onStop = { [weak self] in self?.stopAndSave() }
         hotkeys.onTogglePause = { [weak self] in self?.togglePause() }
-        hotkeys.register(stopCombo: stopCombo, pauseCombo: pauseCombo)
+        let regResult = hotkeys.register(stopCombo: stopCombo, pauseCombo: pauseCombo)
+        if !regResult.stopOK || !regResult.pauseOK {
+            var failed: [String] = []
+            if !regResult.stopOK { failed.append("结束(\(stopCombo.displayFull))") }
+            if !regResult.pauseOK { failed.append("暂停(\(pauseCombo.displayFull))") }
+            ToastHUD.show("快捷键被占用：\(failed.joined(separator: "、"))，请使用顶部菜单栏控制", duration: 3.2)
+        }
         recordingHotkeys = hotkeys
 
         // 防睡眠断言（仅录屏会话期持有，停止即释放）
@@ -547,7 +600,7 @@ final class ScreenRecordingCoordinator {
                 self.statusBarControl?.update(elapsed: svc.currentElapsedSeconds, paused: false)
             }
         }
-        timer?.tolerance = 0.2
+        timer?.tolerance = 0.25
     }
 
     private func stopDurationTimer() {
@@ -558,6 +611,7 @@ final class ScreenRecordingCoordinator {
     private func teardownCaptureUI() {
         countdownTimer?.invalidate()
         countdownTimer = nil
+        removeCountdownEscMonitors()
         countdownPanel?.orderOut(nil)
         countdownPanel?.close()
         countdownPanel = nil
@@ -610,6 +664,11 @@ final class ScreenRecordingCoordinator {
         if cornerCardPanel == nil, previewPanel == nil, launcherPanel == nil, regionPicker == nil, service == nil {
             if Self.active === self {
                 Self.active = nil
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                if Self.active == nil {
+                    malloc_zone_pressure_relief(nil, 0)
+                }
             }
         }
     }
