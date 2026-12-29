@@ -84,7 +84,25 @@ struct ScreenRecordingPolicyTests {
         let vAfter2 = clock.adjustTimestamp(t(21.0), isVideo: true)
         check(vAfter2 != nil && abs(vAfter2!.seconds - 13.0) < 0.001, "第二次暂停累计偏移 8s -> 13.0s")
 
-        // 6. 屏蔽列表匹配与规范化
+        // 6. 窗口候选过滤（排除迷你辅助窗与自身进程）
+        check(
+            ScreenRecordingPolicy.isValidWindowCandidate(layer: 0, width: 1200, height: 800, alpha: 1.0, isSelfProcess: false),
+            "正常应用窗口应通过过滤"
+        )
+        check(
+            !ScreenRecordingPolicy.isValidWindowCandidate(layer: 0, width: 178, height: 152, alpha: 1.0, isSelfProcess: false),
+            "178x152 迷你浮窗应被过滤"
+        )
+        check(
+            !ScreenRecordingPolicy.isValidWindowCandidate(layer: 25, width: 800, height: 600, alpha: 1.0, isSelfProcess: false),
+            "非 layer 0 系统覆盖窗应被过滤"
+        )
+        check(
+            !ScreenRecordingPolicy.isValidWindowCandidate(layer: 0, width: 800, height: 600, alpha: 1.0, isSelfProcess: true),
+            "工具箱自身窗口应被过滤"
+        )
+
+        // 7. 屏蔽列表匹配与规范化
         let normalized = ScreenRecordingPolicy.normalizedBlocklist([" com.apple.Notes ", "", "com.apple.notes", "com.tencent.xinWeChat"])
         check(normalized == ["com.apple.Notes", "com.tencent.xinWeChat"], "屏蔽列表去重去空且保序")
 

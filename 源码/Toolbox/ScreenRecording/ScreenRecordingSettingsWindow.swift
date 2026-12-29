@@ -1,7 +1,7 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
 // ScreenRecordingSettingsWindow.swift
-// 录屏设置与屏蔽列表弹窗（仅打开时创建，关闭即销毁，零常驻内存）。
+// 录屏设置与屏蔽列表弹窗（统一工具箱 BlurView + GlassCard + GlassToggle 风格；仅打开时创建，关闭即销毁）。
 
 import AppKit
 import SwiftUI
@@ -22,12 +22,14 @@ final class ScreenRecordingSettingsWindowController: NSObject, NSWindowDelegate 
             .preferredColorScheme(.dark)
         let host = NSHostingController(rootView: view)
         let win = NSWindow(contentViewController: host)
-        win.title = "录屏设置与屏蔽列表"
-        win.styleMask = [.titled, .closable, .miniaturizable]
+        win.title = "录屏设置 — 工具箱"
+        win.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
+        win.titlebarAppearsTransparent = true
+        win.isMovableByWindowBackground = true
         win.isReleasedWhenClosed = false
         win.appearance = NSAppearance(named: .darkAqua)
-        win.backgroundColor = NSColor(srgbRed: 0.10, green: 0.10, blue: 0.13, alpha: 1.0)
-        win.setContentSize(NSSize(width: 460, height: 590))
+        win.backgroundColor = NSColor(white: 0.1, alpha: 0.96)
+        win.setContentSize(NSSize(width: 480, height: 610))
         win.center()
         win.level = .floating
         win.delegate = self
@@ -65,16 +67,32 @@ private struct ScreenRecordingSettingsView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 12) {
-                encodingCard
-                captureCard
-                outputCard
-                blocklistCard
+        ZStack {
+            BlurView()
+                .ignoresSafeArea()
+            VStack(spacing: 0) {
+                HStack {
+                    Text("录屏设置")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.92))
+                    Spacer()
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 34)
+                .padding(.bottom, 10)
+
+                ScrollView {
+                    VStack(spacing: 10) {
+                        encodingCard
+                        captureCard
+                        outputCard
+                        blocklistCard
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 18)
+                }
             }
-            .padding(16)
         }
-        .background(Color(red: 0.09, green: 0.09, blue: 0.12))
         .onAppear {
             runningApps = ScreenRecordingService.fetchRunningAppsForBlocklist()
         }
@@ -95,9 +113,7 @@ private struct ScreenRecordingSettingsView: View {
                     .pickerStyle(.segmented)
                     .frame(width: 150)
                 }
-
                 divider
-
                 pickerRow("视频编码") {
                     Picker("", selection: Binding(
                         get: { RecordingCodec(rawValue: settingsService.screenRecordCodec) ?? .hevc },
@@ -110,9 +126,7 @@ private struct ScreenRecordingSettingsView: View {
                     .pickerStyle(.segmented)
                     .frame(width: 150)
                 }
-
                 divider
-
                 pickerRow("录制帧率") {
                     Picker("", selection: Binding(
                         get: { RecordingFrameRate(rawValue: settingsService.screenRecordFPS) ?? .fps60 },
@@ -125,9 +139,7 @@ private struct ScreenRecordingSettingsView: View {
                     .pickerStyle(.segmented)
                     .frame(width: 150)
                 }
-
                 divider
-
                 pickerRow("输出画质") {
                     Picker("", selection: Binding(
                         get: { RecordingQuality(rawValue: settingsService.screenRecordQuality) ?? .medium },
@@ -143,7 +155,7 @@ private struct ScreenRecordingSettingsView: View {
 
                 Text("默认 H.265（HEVC）硬件编码：画质清晰、文件更小、Apple Silicon 功耗更低。")
                     .font(.system(size: 10))
-                    .foregroundColor(.white.opacity(0.45))
+                    .foregroundColor(.white.opacity(0.48))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -155,6 +167,8 @@ private struct ScreenRecordingSettingsView: View {
                 toggleRow("录制系统声音（免驱动）", subtitle: "仅录应用播放声，不申请麦克风权限", isOn: $settingsService.screenRecordSystemAudio)
                 divider
                 toggleRow("录制鼠标光标", subtitle: "在画面中保留鼠标指针", isOn: $settingsService.screenRecordShowsCursor)
+                divider
+                toggleRow("单窗口录制时隐藏其他应用", subtitle: "选中目标窗口后自动置前并隐藏其他窗口，结束后恢复", isOn: $settingsService.screenRecordHideOtherApps)
                 divider
                 toggleRow("排除工具箱自身窗口", subtitle: "全屏/区域录制时不录到控制条与边框", isOn: $settingsService.screenRecordExcludeSelf)
                 divider
@@ -205,7 +219,7 @@ private struct ScreenRecordingSettingsView: View {
         card("屏蔽列表") {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("全屏/区域录制时排除以下应用画面（仅对开始录制前已运行的应用生效）。")
+                    Text("全屏/区域录制时排除以下应用（仅对开始录制前已运行的应用生效）。")
                         .font(.system(size: 10))
                         .foregroundColor(.white.opacity(0.5))
                     Spacer()
@@ -214,7 +228,7 @@ private struct ScreenRecordingSettingsView: View {
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundColor(Color(red: 0.39, green: 0.82, blue: 1.0))
+                    .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1.0))
                 }
 
                 if !settingsService.screenRecordExcludedApps.isEmpty {
@@ -266,18 +280,18 @@ private struct ScreenRecordingSettingsView: View {
                             } label: {
                                 HStack {
                                     Image(systemName: isExcluded ? "checkmark.square.fill" : "square")
-                                        .foregroundColor(isExcluded ? Color(red: 0.25, green: 0.72, blue: 1.0) : .white.opacity(0.4))
+                                        .foregroundColor(isExcluded ? Color(red: 0.4, green: 0.8, blue: 1.0) : .white.opacity(0.4))
                                     Text(app.name)
                                         .font(.system(size: 11))
                                         .foregroundColor(.white.opacity(0.88))
                                     Spacer()
                                     Text(isExcluded ? "已屏蔽" : "点击屏蔽")
                                         .font(.system(size: 10))
-                                        .foregroundColor(.white.opacity(isExcluded ? 0.8 : 0.35))
+                                        .foregroundColor(.white.opacity(isExcluded ? 0.82 : 0.38))
                                 }
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
-                                .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(isExcluded ? 0.09 : 0.03)))
+                                .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(isExcluded ? 0.1 : 0.03)))
                             }
                             .buttonStyle(.plain)
                         }
@@ -323,29 +337,25 @@ private struct ScreenRecordingSettingsView: View {
     }
 
     private func card<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(.white.opacity(0.82))
-            content()
+        GlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(.white)
+                    .textCase(.uppercase)
+                content()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color.white.opacity(0.06))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
-                )
-        )
     }
 
     private func pickerRow<Content: View>(_ title: String, @ViewBuilder picker: () -> Content) -> some View {
         HStack {
             Text(title)
-                .font(.system(size: 12))
-                .foregroundColor(.white.opacity(0.9))
+                .font(.system(size: 12.5))
+                .foregroundColor(.white.opacity(0.92))
             Spacer()
             picker()
         }
@@ -355,16 +365,14 @@ private struct ScreenRecordingSettingsView: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 12))
-                    .foregroundColor(.white.opacity(0.9))
+                    .font(.system(size: 12.5))
+                    .foregroundColor(.white.opacity(0.92))
                 Text(subtitle)
                     .font(.system(size: 10))
-                    .foregroundColor(.white.opacity(0.45))
+                    .foregroundColor(.white.opacity(0.5))
             }
             Spacer()
-            Toggle("", isOn: isOn)
-                .toggleStyle(.switch)
-                .labelsHidden()
+            GlassToggle(isOn: isOn)
         }
     }
 
@@ -373,8 +381,8 @@ private struct ScreenRecordingSettingsView: View {
             Text(title)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundColor(.white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5)
                 .background(Capsule().fill(Color.white.opacity(0.12)))
         }
         .buttonStyle(.plain)

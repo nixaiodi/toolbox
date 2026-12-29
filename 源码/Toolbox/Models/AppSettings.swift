@@ -57,6 +57,7 @@ enum AppSettings {
   static let screenRecordExcludeSelf = "screenRecordExcludeSelf"
   static let screenRecordCountdown = "screenRecordCountdown"
   static let screenRecordShowPreview = "screenRecordShowPreview"
+  static let screenRecordHideOtherApps = "screenRecordHideOtherApps"
   static let screenRecordOutputDir = "screenRecordOutputDir"
   static let screenRecordExcludedApps = "screenRecordExcludedApps"
 

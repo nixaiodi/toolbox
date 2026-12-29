@@ -3,9 +3,11 @@
 // ScreenRecordingCoordinator.swift
 // 录屏会话总编排器（严格 0 驻留设计）：
 // - 平时未打开录屏时 `active` 恒为 nil，无常驻对象 / Stream / Timer / EventTap / 热键 / 缓存
-// - 打开后才创建会话实例，结束/取消/休眠/退出/关闭预览窗后彻底销毁归零
+// - 支持一级「全屏 / 区域 / 窗口」与二级「选择显示器」「选择窗口（缩略图网格）」
+// - 单窗口录制时自动激活并前置目标窗口，按用户开关自动隐藏其他可见应用并在结束/取消/异常退出时恢复
 
 import AppKit
+import ApplicationServices
 import Darwin
 import Foundation
 
@@ -16,6 +18,8 @@ final class ScreenRecordingCoordinator {
     nonisolated(unsafe) static private(set) var active: ScreenRecordingCoordinator?
     /// 仅在录制期间指向当前引擎，供 SIGTERM / applicationWillTerminate 无锁安全同步收尾
     nonisolated(unsafe) static private(set) var activeService: ScreenRecordingService?
+    /// 仅在单窗口录制期间临时隐藏的其他应用 PID（退出/SIGTERM 时兜底恢复，绝不丢失用户窗口）
+    nonisolated(unsafe) static private(set) var activeHiddenPIDs: [pid_t] = []
 
     /// 供设置页在不启动录屏的情况下直接打开「录制设置与屏蔽列表」弹窗（关闭即释放）
     private static var standaloneSettingsWindow: ScreenRecordingSettingsWindowController?
@@ -79,7 +83,7 @@ final class ScreenRecordingCoordinator {
             screenFrame: screen.frame,
             scaleFactor: scaleFactor
         )
-        coord.beginWithCountdownIfNeeded(target: target, hostScreen: screen, borderRect: globalRect)
+        coord.beginWithCountdownIfNeeded(target: target, hostScreen: screen, borderRect: globalRect, badgeTitle: nil)
     }
 
     static func openSettings(settings: SettingsService) {
@@ -93,9 +97,18 @@ final class ScreenRecordingCoordinator {
         standaloneSettingsWindow?.show(settingsService: settings)
     }
 
-    /// 供 AppDelegate.applicationWillTerminate 与 SIGTERM 调用的有界同步收尾。
+    /// 供 AppDelegate.applicationWillTerminate 与 SIGTERM 调用的有界同步收尾与隐藏应用恢复。
     nonisolated static func stopSynchronouslyForTermination() {
+        restoreHiddenAppsStatic()
         activeService?.finishSynchronouslyForTermination(timeout: 1.8)
+    }
+
+    nonisolated private static func restoreHiddenAppsStatic() {
+        let pids = activeHiddenPIDs
+        activeHiddenPIDs = []
+        for pid in pids {
+            NSRunningApplication(processIdentifier: pid)?.unhide()
+        }
     }
 
     // MARK: - 实例状态（仅会话期存在）
@@ -105,7 +118,6 @@ final class ScreenRecordingCoordinator {
     private var service: ScreenRecordingService?
     private var launcherPanel: ScreenRecordingLauncherPanel?
     private var regionPicker: ScreenRecordingRegionPicker?
-    private var windowPicker: ScreenRecordingWindowPicker?
     private var borderPanel: ScreenRecordingBorderPanel?
     private var countdownPanel: ScreenRecordingCountdownPanel?
     private var controlPanel: ScreenRecordingControlPanel?
@@ -121,19 +133,12 @@ final class ScreenRecordingCoordinator {
         self.settings = settings
     }
 
-    // MARK: - 1. 启动选择面板
+    // MARK: - 1. 启动选择面板（一级模式 / 二级显示器 / 二级窗口）
 
     private func showLauncher() {
         guard let settings else { releaseIfIdle(); return }
         state = .selecting
-        let displays = ScreenRecordingService.fetchDisplays()
-        guard !displays.isEmpty else {
-            ToastHUD.show("未检测到可用显示器")
-            releaseIfIdle()
-            return
-        }
         let panel = ScreenRecordingLauncherPanel(
-            displays: displays,
             settingsService: settings,
             onSelectDisplay: { [weak self] info in
                 self?.handlePickDisplay(info)
@@ -141,8 +146,8 @@ final class ScreenRecordingCoordinator {
             onSelectRegion: { [weak self] in
                 self?.handlePickRegion()
             },
-            onSelectWindow: { [weak self] in
-                self?.handlePickWindow()
+            onSelectWindow: { [weak self] candidate in
+                self?.handlePickWindow(candidate)
             },
             onOpenSettings: { [weak self] in
                 self?.openSettingsInsideSession()
@@ -180,7 +185,7 @@ final class ScreenRecordingCoordinator {
             return
         }
         let target = RecordingTarget.display(displayID: info.id, frame: info.frame, scaleFactor: info.scaleFactor)
-        beginWithCountdownIfNeeded(target: target, hostScreen: screen, borderRect: nil)
+        beginWithCountdownIfNeeded(target: target, hostScreen: screen, borderRect: nil, badgeTitle: info.name)
     }
 
     private func handlePickRegion() {
@@ -194,7 +199,7 @@ final class ScreenRecordingCoordinator {
                 screenFrame: screen.frame,
                 scaleFactor: scale
             )
-            self?.beginWithCountdownIfNeeded(target: target, hostScreen: screen, borderRect: globalRect)
+            self?.beginWithCountdownIfNeeded(target: target, hostScreen: screen, borderRect: globalRect, badgeTitle: nil)
         }
         picker.onCancel = { [weak self] in
             self?.regionPicker = nil
@@ -204,35 +209,34 @@ final class ScreenRecordingCoordinator {
         picker.start()
     }
 
-    private func handlePickWindow() {
+    private func handlePickWindow(_ candidate: RecordingWindowCandidate) {
         dismissLauncher()
-        let picker = ScreenRecordingWindowPicker()
-        picker.onSelectWindow = { [weak self] candidate in
-            self?.windowPicker = nil
-            let screen = NSScreen.screens.first(where: { $0.frame.intersects(candidate.globalRect) }) ?? NSScreen.main ?? NSScreen.screens.first
-            guard let screen else {
-                self?.releaseIfIdle()
-                return
-            }
-            let target = RecordingTarget.window(
-                windowID: candidate.windowID,
-                frame: candidate.globalRect,
-                scaleFactor: candidate.scaleFactor,
-                title: candidate.title
-            )
-            self?.beginWithCountdownIfNeeded(target: target, hostScreen: screen, borderRect: candidate.globalRect)
+        let screen = NSScreen.screens.first(where: { $0.frame.intersects(candidate.globalRect) }) ?? NSScreen.main ?? NSScreen.screens.first
+        guard let screen else {
+            releaseIfIdle()
+            return
         }
-        picker.onCancel = { [weak self] in
-            self?.windowPicker = nil
-            self?.releaseIfIdle()
-        }
-        windowPicker = picker
-        picker.start()
+        let badge = candidate.title.isEmpty ? candidate.appName : "\(candidate.appName) · \(candidate.title)"
+        let target = RecordingTarget.window(
+            windowID: candidate.windowID,
+            ownerPID: candidate.ownerPID,
+            frame: candidate.globalRect,
+            scaleFactor: candidate.scaleFactor,
+            title: candidate.title
+        )
+        // 单窗口模式不画覆盖全屏的虚线红框（避免在用户切出其他窗口时穿帮/挡视线），
+        // 画面层由 SCContentFilter(desktopIndependentWindow:) 严格隔离。
+        beginWithCountdownIfNeeded(target: target, hostScreen: screen, borderRect: nil, badgeTitle: badge)
     }
 
-    // MARK: - 2. 权限检查 + 倒数 + 正式录屏
+    // MARK: - 2. 权限检查 + 目标窗口聚焦隐藏 + 倒数 + 正式录屏
 
-    private func beginWithCountdownIfNeeded(target: RecordingTarget, hostScreen: NSScreen, borderRect: CGRect?) {
+    private func beginWithCountdownIfNeeded(
+        target: RecordingTarget,
+        hostScreen: NSScreen,
+        borderRect: CGRect?,
+        badgeTitle: String?
+    ) {
         // 复用现有屏幕录制权限门禁，不新增任何 Info.plist 权限键
         if !CGPreflightScreenCaptureAccess() {
             let gate = PermissionGate()
@@ -243,10 +247,10 @@ final class ScreenRecordingCoordinator {
             self.permissionGate = gate
             _ = gate.ensure { [weak self] in
                 self?.permissionGate = nil
-                self?.beginWithCountdownIfNeeded(target: target, hostScreen: hostScreen, borderRect: borderRect)
+                self?.beginWithCountdownIfNeeded(target: target, hostScreen: hostScreen, borderRect: borderRect, badgeTitle: badgeTitle)
             } onGranted: { [weak self] in
                 self?.permissionGate = nil
-                self?.beginWithCountdownIfNeeded(target: target, hostScreen: hostScreen, borderRect: borderRect)
+                self?.beginWithCountdownIfNeeded(target: target, hostScreen: hostScreen, borderRect: borderRect, badgeTitle: badgeTitle)
             }
             return
         }
@@ -256,8 +260,13 @@ final class ScreenRecordingCoordinator {
 
         guard let settings else { releaseIfIdle(); return }
         let config = RecordingConfig.from(settings: settings)
-        let countdown = config.countdownSeconds
 
+        // 若为单窗口录制：立即置前目标窗口，并按设置自动隐藏其他应用
+        if case .window(_, let ownerPID, _, _, let winTitle) = target {
+            focusWindowAndOptionallyHideOthers(ownerPID: ownerPID, title: winTitle, hideOthers: config.hideOtherAppsForWindow)
+        }
+
+        let countdown = config.countdownSeconds
         if countdown > 0 {
             let hostScreenID = hostScreen.displayID
             let panel = ScreenRecordingCountdownPanel(screen: hostScreen)
@@ -278,10 +287,11 @@ final class ScreenRecordingCoordinator {
                         self.countdownPanel = nil
                         guard let resolvedScreen = NSScreen.screens.first(where: { $0.displayID == hostScreenID })
                                 ?? NSScreen.main ?? NSScreen.screens.first else {
+                            self.restoreHiddenApps()
                             self.releaseIfIdle()
                             return
                         }
-                        self.startCapture(target: target, config: config, hostScreen: resolvedScreen, borderRect: borderRect)
+                        self.startCapture(target: target, config: config, hostScreen: resolvedScreen, borderRect: borderRect, badgeTitle: badgeTitle)
                     } else {
                         self.state = .countdown(remaining: remaining)
                         self.countdownPanel?.update(seconds: remaining)
@@ -290,11 +300,71 @@ final class ScreenRecordingCoordinator {
             }
             countdownTimer = cTimer
         } else {
-            startCapture(target: target, config: config, hostScreen: hostScreen, borderRect: borderRect)
+            startCapture(target: target, config: config, hostScreen: hostScreen, borderRect: borderRect, badgeTitle: badgeTitle)
         }
     }
 
-    private func startCapture(target: RecordingTarget, config: RecordingConfig, hostScreen: NSScreen, borderRect: CGRect?) {
+    private func focusWindowAndOptionallyHideOthers(ownerPID: pid_t, title: String, hideOthers: Bool) {
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+        if hideOthers {
+            var hidden: [pid_t] = []
+            for app in NSWorkspace.shared.runningApplications {
+                guard app.activationPolicy == .regular,
+                      app.processIdentifier != ownerPID,
+                      app.processIdentifier != selfPID,
+                      app.bundleIdentifier != "com.apple.finder",
+                      !app.isHidden else {
+                    continue
+                }
+                if app.hide() {
+                    hidden.append(app.processIdentifier)
+                }
+            }
+            Self.activeHiddenPIDs = hidden
+            Logger.info("单窗口录屏：已前置目标窗口(pid=\(ownerPID))并临时隐藏 \(hidden.count) 个其他应用", module: "ScreenRecording")
+        }
+
+        if let targetApp = NSRunningApplication(processIdentifier: ownerPID) {
+            targetApp.unhide()
+            targetApp.activate(options: [])
+        }
+        // 通过辅助功能把匹配标题的具体窗口 raise 到最前（无权限时静默跳过）
+        if AXIsProcessTrusted() {
+            let axApp = AXUIElementCreateApplication(ownerPID)
+            var value: CFTypeRef?
+            if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &value) == .success,
+               let axWindows = value as? [AXUIElement] {
+                if !title.isEmpty,
+                   let match = axWindows.first(where: { win in
+                       var tRef: CFTypeRef?
+                       if AXUIElementCopyAttributeValue(win, kAXTitleAttribute as CFString, &tRef) == .success,
+                          let t = tRef as? String {
+                           return t == title
+                       }
+                       return false
+                   }) {
+                    AXUIElementPerformAction(match, kAXRaiseAction as CFString)
+                } else if let first = axWindows.first {
+                    AXUIElementPerformAction(first, kAXRaiseAction as CFString)
+                }
+            }
+        }
+    }
+
+    private func restoreHiddenApps() {
+        guard !Self.activeHiddenPIDs.isEmpty else { return }
+        let count = Self.activeHiddenPIDs.count
+        Self.restoreHiddenAppsStatic()
+        Logger.info("单窗口录屏结束：已恢复显示之前隐藏的 \(count) 个应用", module: "ScreenRecording")
+    }
+
+    private func startCapture(
+        target: RecordingTarget,
+        config: RecordingConfig,
+        hostScreen: NSScreen,
+        borderRect: CGRect?,
+        badgeTitle: String?
+    ) {
         // 先创建穿透边框与悬浮控制条（拿到 windowNumber，供排除自身窗口列表使用）
         var excludedWinNums: [Int] = []
         if let rect = borderRect {
@@ -306,7 +376,7 @@ final class ScreenRecordingCoordinator {
             }
         }
 
-        let control = ScreenRecordingControlPanel(near: hostScreen)
+        let control = ScreenRecordingControlPanel(near: hostScreen, badgeTitle: badgeTitle)
         control.onTogglePause = { [weak self] in self?.togglePause() }
         control.onStop = { [weak self] in self?.stopAndSave() }
         control.onCancel = { [weak self] in self?.cancelAndDiscard() }
@@ -382,14 +452,15 @@ final class ScreenRecordingCoordinator {
         let showPreview = settings?.screenRecordShowPreview ?? true
         teardownCaptureUI()
         releaseSleepHooks()
+        restoreHiddenApps()
 
         Task {
             do {
                 let result = try await svc.stopAndFinalize(unexpected: unexpected, notice: notice)
                 self.service = nil
                 Self.activeService = nil
-                if let notice, !notice.isEmpty {
-                    ToastHUD.show(notice, duration: 2.8)
+                if !showPreview, let finalNotice = result.notice, !finalNotice.isEmpty {
+                    ToastHUD.show(finalNotice, duration: 3.2)
                 } else if !showPreview {
                     ToastHUD.show("✓ 录屏已保存：\(result.fileURL.lastPathComponent)", duration: 2.6)
                 }
@@ -416,6 +487,7 @@ final class ScreenRecordingCoordinator {
         stopDurationTimer()
         teardownCaptureUI()
         releaseSleepHooks()
+        restoreHiddenApps()
         Task {
             await svc.cancelAndDiscard()
             self.service = nil
@@ -485,8 +557,6 @@ final class ScreenRecordingCoordinator {
         dismissLauncher()
         regionPicker?.stop()
         regionPicker = nil
-        windowPicker?.stop()
-        windowPicker = nil
         settingsWindow?.close()
         settingsWindow = nil
         permissionGate?.cancelOnboarding()
@@ -494,6 +564,7 @@ final class ScreenRecordingCoordinator {
         stopDurationTimer()
         teardownCaptureUI()
         releaseSleepHooks()
+        restoreHiddenApps()
         if let svc = service {
             service = nil
             Self.activeService = nil
@@ -507,7 +578,7 @@ final class ScreenRecordingCoordinator {
     private func releaseIfIdle() {
         state = .idle
         malloc_zone_pressure_relief(nil, 0)
-        if previewPanel == nil, launcherPanel == nil, regionPicker == nil, windowPicker == nil, service == nil {
+        if previewPanel == nil, launcherPanel == nil, regionPicker == nil, service == nil {
             if Self.active === self {
                 Self.active = nil
             }

@@ -101,6 +101,21 @@ enum ScreenRecordingPolicy {
         return matched
     }
 
+    /// 过滤可录制窗口候选：排除系统透明层、状态栏组件、输入法浮窗等迷你辅助窗（如 178×152）。
+    static func isValidWindowCandidate(
+        layer: Int,
+        width: CGFloat,
+        height: CGFloat,
+        alpha: Double,
+        isSelfProcess: Bool
+    ) -> Bool {
+        guard !isSelfProcess else { return false }
+        guard layer == 0 else { return false }
+        guard alpha > 0.1 else { return false }
+        guard width >= 240, height >= 180 else { return false }
+        return true
+    }
+
     /// 规范化屏蔽列表（去空白、去重、保序）。
     static func normalizedBlocklist(_ raw: [String]) -> [String] {
         var seen = Set<String>()

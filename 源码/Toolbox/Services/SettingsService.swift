@@ -145,6 +145,9 @@ class SettingsService: ObservableObject {
   @Published var screenRecordShowPreview: Bool {
     didSet { UserDefaults.standard.set(screenRecordShowPreview, forKey: AppSettings.screenRecordShowPreview) }
   }
+  @Published var screenRecordHideOtherApps: Bool {
+    didSet { UserDefaults.standard.set(screenRecordHideOtherApps, forKey: AppSettings.screenRecordHideOtherApps) }
+  }
   @Published var screenRecordOutputDir: String {
     didSet { UserDefaults.standard.set(screenRecordOutputDir, forKey: AppSettings.screenRecordOutputDir) }
   }
@@ -295,6 +298,7 @@ class SettingsService: ObservableObject {
     self.screenRecordExcludeSelf = UserDefaults.standard.object(forKey: AppSettings.screenRecordExcludeSelf) as? Bool ?? true
     self.screenRecordCountdown = UserDefaults.standard.object(forKey: AppSettings.screenRecordCountdown) as? Int ?? 0
     self.screenRecordShowPreview = UserDefaults.standard.object(forKey: AppSettings.screenRecordShowPreview) as? Bool ?? true
+    self.screenRecordHideOtherApps = UserDefaults.standard.object(forKey: AppSettings.screenRecordHideOtherApps) as? Bool ?? true
     self.screenRecordOutputDir = UserDefaults.standard.string(forKey: AppSettings.screenRecordOutputDir) ?? ""
     self.screenRecordExcludedApps = UserDefaults.standard.stringArray(forKey: AppSettings.screenRecordExcludedApps) ?? []
     self.enableClipboard = UserDefaults.standard.object(forKey: AppSettings.enableClipboard) as? Bool ?? true

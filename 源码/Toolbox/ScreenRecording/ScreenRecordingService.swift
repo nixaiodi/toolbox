@@ -56,11 +56,6 @@ private final class RecordingStreamReceiver: NSObject, SCStreamOutput, SCStreamD
     }
 }
 
-/// 跨队列传递 CMSampleBuffer 的零拷贝封装（仅用于 ScreenCaptureKit -> writerQueue 单向移交）
-private struct SendableSampleBuffer: @unchecked Sendable {
-    let buffer: CMSampleBuffer
-}
-
 /// 会话期录屏服务
 final class ScreenRecordingService: @unchecked Sendable {
 
@@ -69,7 +64,6 @@ final class ScreenRecordingService: @unchecked Sendable {
     var onLog: ((String) -> Void)?
 
     private let writerQueue = DispatchQueue(label: "com.toolbox.screenrecording.writer", qos: .userInitiated)
-    private let audioQueue = DispatchQueue(label: "com.toolbox.screenrecording.audio", qos: .userInitiated)
 
     // 以下状态仅在 writerQueue 上读写
     private var stream: SCStream?
@@ -90,6 +84,14 @@ final class ScreenRecordingService: @unchecked Sendable {
     private var recordingStartWallTime: CFAbsoluteTime?
     private var pausedWallAccumulated: TimeInterval = 0
     private var pauseWallStart: CFAbsoluteTime?
+    private var recordedAudioEnabled = false
+    private var isSingleWindowTarget = false
+    private var audioCallbacks = 0
+    private var audioAppended = 0
+    private var audioDropped = 0
+    private var audioPeak: Float = 0
+    private var audioFormatSummary: String = "none"
+    private var loggedFirstAppendFailure = false
 
     // MARK: - 启动与控制
 
@@ -168,10 +170,22 @@ final class ScreenRecordingService: @unchecked Sendable {
 
         var aInput: AVAssetWriterInput?
         if config.recordSystemAudio {
+            var stereoLayout = AudioChannelLayout(
+                mChannelLayoutTag: kAudioChannelLayoutTag_Stereo,
+                mChannelBitmap: AudioChannelBitmap(rawValue: 0),
+                mNumberChannelDescriptions: 0,
+                mChannelDescriptions: AudioChannelDescription(
+                    mChannelLabel: AudioChannelLabel(kAudioChannelLabel_Unknown),
+                    mChannelFlags: AudioChannelFlags(rawValue: 0),
+                    mCoordinates: (0, 0, 0)
+                )
+            )
+            let layoutData = Data(bytes: &stereoLayout, count: MemoryLayout<AudioChannelLayout>.size)
             let audioSettings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatMPEG4AAC,
                 AVSampleRateKey: 48_000,
                 AVNumberOfChannelsKey: 2,
+                AVChannelLayoutKey: layoutData,
                 AVEncoderBitRateKey: 192_000,
             ]
             let candidate = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
@@ -188,15 +202,12 @@ final class ScreenRecordingService: @unchecked Sendable {
             throw ScreenRecordingError.writerSetupFailed(msg)
         }
 
-        // 4. 创建并启动 SCStream
+        // 4. 创建并启动 SCStream（音视频共用 writerQueue 同步消费，避免跨队列异步传递导致底层缓冲失效）
         let recv = RecordingStreamReceiver()
         recv.onSampleBuffer = { [weak self] sampleBuffer, type in
             guard let self else { return }
-            let box = SendableSampleBuffer(buffer: sampleBuffer)
-            self.writerQueue.async {
-                autoreleasepool {
-                    self.handleSampleBufferLocked(box.buffer, type: type)
-                }
+            autoreleasepool {
+                self.handleSampleBufferLocked(sampleBuffer, type: type)
             }
         }
         recv.onStopWithError = { [weak self] error in
@@ -217,8 +228,11 @@ final class ScreenRecordingService: @unchecked Sendable {
         let scStream = SCStream(filter: filter, configuration: streamConfig, delegate: recv)
         try scStream.addStreamOutput(recv, type: .screen, sampleHandlerQueue: writerQueue)
         if config.recordSystemAudio {
-            try scStream.addStreamOutput(recv, type: .audio, sampleHandlerQueue: audioQueue)
+            try scStream.addStreamOutput(recv, type: .audio, sampleHandlerQueue: writerQueue)
         }
+
+        let singleWindow: Bool
+        if case .window = target { singleWindow = true } else { singleWindow = false }
 
         writerQueue.sync {
             self.stream = scStream
@@ -239,6 +253,14 @@ final class ScreenRecordingService: @unchecked Sendable {
             self.recordingStartWallTime = CFAbsoluteTimeGetCurrent()
             self.pausedWallAccumulated = 0
             self.pauseWallStart = nil
+            self.recordedAudioEnabled = config.recordSystemAudio
+            self.isSingleWindowTarget = singleWindow
+            self.audioCallbacks = 0
+            self.audioAppended = 0
+            self.audioDropped = 0
+            self.audioPeak = 0
+            self.audioFormatSummary = "none"
+            self.loggedFirstAppendFailure = false
         }
 
         do {
@@ -342,9 +364,23 @@ final class ScreenRecordingService: @unchecked Sendable {
 
         let attrs = (try? FileManager.default.attributesOfItem(atPath: url.path)) ?? [:]
         let fileSize = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        let audioDiag: (Bool, Bool, Int, Int, Int, Float, String) = writerQueue.sync {
+            (self.recordedAudioEnabled, self.isSingleWindowTarget, self.audioCallbacks, self.audioAppended, self.audioDropped, self.audioPeak, self.audioFormatSummary)
+        }
         releaseResources()
 
-        onLog?("录屏已保存：\(url.lastPathComponent) 时长=\(ScreenRecordingPolicy.formatDuration(elapsed)) 大小=\(ScreenRecordingPolicy.formatFileSize(fileSize))")
+        onLog?("录屏已保存：\(url.lastPathComponent) 时长=\(ScreenRecordingPolicy.formatDuration(elapsed)) 大小=\(ScreenRecordingPolicy.formatFileSize(fileSize)) | audio(on=\(audioDiag.0), cb=\(audioDiag.2), ok=\(audioDiag.3), drop=\(audioDiag.4), peak=\(String(format: "%.4f", audioDiag.5)), fmt=\(audioDiag.6))")
+
+        var finalNotice = notice
+        if finalNotice == nil, audioDiag.0 {
+            if audioDiag.2 == 0 {
+                finalNotice = "未收到系统音频流，请检查「系统设置 → 隐私与安全性 → 录屏与系统音频录制」"
+            } else if audioDiag.5 < 0.0005 {
+                finalNotice = audioDiag.1
+                    ? "提示：单窗口模式仅录该窗口声音，本次录到静音"
+                    : "提示：录制期间未检测到系统音频输出（静音）"
+            }
+        }
         return RecordingCompletedResult(
             fileURL: url,
             duration: elapsed,
@@ -352,7 +388,7 @@ final class ScreenRecordingService: @unchecked Sendable {
             pixelWidth: w,
             pixelHeight: h,
             stoppedUnexpectedly: unexpected,
-            notice: notice
+            notice: finalNotice
         )
     }
 
@@ -429,9 +465,18 @@ final class ScreenRecordingService: @unchecked Sendable {
                   ScreenRecordingPolicy.shouldProcessSampleFrame(statusRawValue: statusRaw) else {
                 return
             }
-        } else if !sessionStarted {
-            // 音频不能先于视频启动 session，避免无视频或静音死等
-            return
+        } else {
+            audioCallbacks += 1
+            if audioFormatSummary == "none", let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
+               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc)?.pointee {
+                audioFormatSummary = String(format: "%.0fHz/%dch/bits=%d/flags=0x%x", asbd.mSampleRate, asbd.mChannelsPerFrame, asbd.mBitsPerChannel, asbd.mFormatFlags)
+            }
+            updateAudioPeakLocked(sampleBuffer)
+            if !sessionStarted {
+                // 音频不能先于视频启动 session，避免无视频或静音死等
+                audioDropped += 1
+                return
+            }
         }
 
         let rawPTS = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
@@ -439,6 +484,7 @@ final class ScreenRecordingService: @unchecked Sendable {
             lastRawVideoPTS = rawPTS
         }
         guard let adjustedPTS = pauseClock.adjustTimestamp(rawPTS, isVideo: isVideo) else {
+            if !isVideo { audioDropped += 1 }
             return
         }
 
@@ -449,6 +495,7 @@ final class ScreenRecordingService: @unchecked Sendable {
 
         let targetInput = isVideo ? videoInput : audioInput
         guard let input = targetInput, input.isReadyForMoreMediaData else {
+            if !isVideo { audioDropped += 1 }
             return
         }
 
@@ -458,12 +505,51 @@ final class ScreenRecordingService: @unchecked Sendable {
         } else if let retimed = Self.retimeSampleBuffer(sampleBuffer, newPTS: adjustedPTS) {
             bufferToAppend = retimed
         } else {
+            if !isVideo { audioDropped += 1 }
             return
         }
 
-        if input.append(bufferToAppend), isVideo {
-            hasWrittenVideoFrame = true
+        if input.append(bufferToAppend) {
+            if isVideo {
+                hasWrittenVideoFrame = true
+            } else {
+                audioAppended += 1
+            }
+        } else {
+            if !isVideo { audioDropped += 1 }
+            if !loggedFirstAppendFailure {
+                loggedFirstAppendFailure = true
+                onLog?("写入样本失败(isVideo=\(isVideo))：status=\(writer.status.rawValue) err=\(writer.error?.localizedDescription ?? "none")")
+            }
         }
+    }
+
+    /// 轻量扫描音频缓冲峰值（仅用于排查系统音频是否静音，几乎零开销）
+    private func updateAudioPeakLocked(_ sampleBuffer: CMSampleBuffer) {
+        guard let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc)?.pointee,
+              (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0,
+              asbd.mBitsPerChannel == 32,
+              let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else {
+            return
+        }
+        var length = 0
+        var pointer: UnsafeMutablePointer<Int8>?
+        let status = CMBlockBufferGetDataPointer(blockBuffer, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &length, dataPointerOut: &pointer)
+        guard status == kCMBlockBufferNoErr, let ptr = pointer, length >= 4 else { return }
+        let count = length / 4
+        let step = max(1, count / 128) // 抽样 128 点，单次耗时 < 1 微秒
+        let floats = ptr.withMemoryRebound(to: Float.self, capacity: count) { $0 }
+        var localMax = audioPeak
+        var i = 0
+        while i < count {
+            let v = abs(floats[i])
+            if v.isFinite, v > localMax {
+                localMax = v
+            }
+            i += step
+        }
+        audioPeak = localMax
     }
 
     private static func retimeSampleBuffer(_ sampleBuffer: CMSampleBuffer, newPTS: CMTime) -> CMSampleBuffer? {
@@ -563,7 +649,7 @@ final class ScreenRecordingService: @unchecked Sendable {
             streamConfig.width = dims.width
             streamConfig.height = dims.height
 
-        case .window(let windowID, let frame, let scaleFactor, _):
+        case .window(let windowID, _, let frame, let scaleFactor, _):
             guard let scWindow = content.windows.first(where: { $0.windowID == windowID }) else {
                 throw ScreenRecordingError.windowNotFound(windowID)
             }
@@ -623,19 +709,30 @@ final class ScreenRecordingService: @unchecked Sendable {
         }
         var results: [RecordingWindowCandidate] = []
         for entry in list {
-            guard let layer = entry[kCGWindowLayer as String] as? Int, layer == 0,
-                  let pid = entry[kCGWindowOwnerPID as String] as? pid_t, pid != selfPID,
+            guard let layer = entry[kCGWindowLayer as String] as? Int,
+                  let pid = entry[kCGWindowOwnerPID as String] as? pid_t,
                   let wid = entry[kCGWindowNumber as String] as? CGWindowID,
                   let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
-                  let cgRect = CGRect(dictionaryRepresentation: boundsDict),
-                  cgRect.width >= 80, cgRect.height >= 60 else {
+                  let cgRect = CGRect(dictionaryRepresentation: boundsDict) else {
                 continue
             }
             let alpha = (entry[kCGWindowAlpha as String] as? Double) ?? 1.0
-            guard alpha > 0.05 else { continue }
+            guard ScreenRecordingPolicy.isValidWindowCandidate(
+                layer: layer,
+                width: cgRect.width,
+                height: cgRect.height,
+                alpha: alpha,
+                isSelfProcess: pid == selfPID
+            ) else {
+                continue
+            }
             let appName = (entry[kCGWindowOwnerName as String] as? String) ?? "未知应用"
             let title = (entry[kCGWindowName as String] as? String) ?? ""
             let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
+            // 排除系统后台非可见桌面容器（如 WindowManager/Dock 的透明全屏壳）
+            if bundleID == "com.apple.dock" || bundleID == "com.apple.WindowManager" {
+                continue
+            }
             // CGWindowBounds（左上角原点）-> AppKit 全局坐标（左下角原点）
             let appKitRect = CGRect(
                 x: cgRect.minX,
@@ -647,6 +744,7 @@ final class ScreenRecordingService: @unchecked Sendable {
             let scale = screen?.backingScaleFactor ?? 2.0
             results.append(RecordingWindowCandidate(
                 windowID: wid,
+                ownerPID: pid,
                 appName: appName,
                 bundleID: bundleID,
                 title: title,
@@ -655,6 +753,61 @@ final class ScreenRecordingService: @unchecked Sendable {
             ))
         }
         return results
+    }
+
+    /// 按需抓取单块显示器小缩略图（仅二级选择页展示期间持有，关闭即销毁）。
+    static func captureDisplayThumbnail(displayID: CGDirectDisplayID, maxWidth: Int = 360) -> CGImage? {
+        guard let img = CGDisplayCreateImage(displayID) else { return nil }
+        return downscaleImage(img, maxWidth: maxWidth)
+    }
+
+    /// 按需抓取单个窗口小缩略图（优先 SCScreenshotManager，可拿到被遮挡窗口；用完即丢）。
+    static func captureWindowThumbnails(for windowIDs: [CGWindowID], maxWidth: Int = 320) async -> [CGWindowID: CGImage] {
+        guard !windowIDs.isEmpty, CGPreflightScreenCaptureAccess() else { return [:] }
+        var map: [CGWindowID: CGImage] = [:]
+        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false) else {
+            return [:]
+        }
+        let byID = Dictionary(uniqueKeysWithValues: content.windows.map { ($0.windowID, $0) })
+        for wid in windowIDs {
+            guard let scWin = byID[wid] else { continue }
+            let filter = SCContentFilter(desktopIndependentWindow: scWin)
+            let cfg = SCStreamConfiguration()
+            let srcW = max(16, Int(scWin.frame.width))
+            let srcH = max(16, Int(scWin.frame.height))
+            let ratio = min(1.0, Double(maxWidth) / Double(srcW))
+            cfg.width = max(16, Int((Double(srcW) * ratio).rounded()))
+            cfg.height = max(16, Int((Double(srcH) * ratio).rounded()))
+            cfg.showsCursor = false
+            cfg.ignoreShadowsSingleWindow = true
+            if let img = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) {
+                map[wid] = img
+            }
+        }
+        return map
+    }
+
+    private static func downscaleImage(_ image: CGImage, maxWidth: Int) -> CGImage? {
+        let w = image.width
+        let h = image.height
+        guard w > maxWidth, w > 0, h > 0 else { return image }
+        let ratio = CGFloat(maxWidth) / CGFloat(w)
+        let tw = max(1, Int((CGFloat(w) * ratio).rounded()))
+        let th = max(1, Int((CGFloat(h) * ratio).rounded()))
+        guard let ctx = CGContext(
+            data: nil,
+            width: tw,
+            height: th,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else {
+            return image
+        }
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: tw, height: th))
+        return ctx.makeImage() ?? image
     }
 
     /// 获取当前运行的普通 GUI 应用（用于屏蔽列表勾选，不缓存图标）。

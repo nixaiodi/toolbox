@@ -121,6 +121,7 @@ struct RecordingConfig {
     var excludeSelf: Bool
     var countdownSeconds: Int
     var showPreviewAfterRecording: Bool
+    var hideOtherAppsForWindow: Bool
     var outputDirectoryPath: String
     var excludedBundleIDs: [String]
 
@@ -135,6 +136,7 @@ struct RecordingConfig {
             excludeSelf: settings.screenRecordExcludeSelf,
             countdownSeconds: max(0, min(5, settings.screenRecordCountdown)),
             showPreviewAfterRecording: settings.screenRecordShowPreview,
+            hideOtherAppsForWindow: settings.screenRecordHideOtherApps,
             outputDirectoryPath: settings.screenRecordOutputDir,
             excludedBundleIDs: ScreenRecordingPolicy.normalizedBlocklist(settings.screenRecordExcludedApps)
         )
@@ -145,7 +147,7 @@ struct RecordingConfig {
 enum RecordingTarget {
     case display(displayID: CGDirectDisplayID, frame: CGRect, scaleFactor: CGFloat)
     case region(displayID: CGDirectDisplayID, globalRect: CGRect, screenFrame: CGRect, scaleFactor: CGFloat)
-    case window(windowID: CGWindowID, frame: CGRect, scaleFactor: CGFloat, title: String)
+    case window(windowID: CGWindowID, ownerPID: pid_t, frame: CGRect, scaleFactor: CGFloat, title: String)
 }
 
 /// 录制完成结果
@@ -170,9 +172,11 @@ struct RecordingDisplayInfo: Identifiable, Hashable {
     let isMain: Bool
 }
 
-/// 供窗口直选覆盖层使用的窗口快照（纯值类型，会话结束即释放）
-struct RecordingWindowCandidate {
+/// 供窗口二级选择页使用的窗口快照（纯值类型，会话结束即释放）
+struct RecordingWindowCandidate: Identifiable {
+    var id: CGWindowID { windowID }
     let windowID: CGWindowID
+    let ownerPID: pid_t
     let appName: String
     let bundleID: String
     let title: String
