@@ -1,10 +1,10 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
 // ScreenRecordingService.swift
-// 会话期录屏引擎（纯 Apple 公开 API：ScreenCaptureKit + AVAssetWriter + CoreMedia）：
+// 会话期录屏引擎（纯 Apple 公开 API：ScreenCaptureKit + AVFoundation + CoreMedia）：
 // - 平时不实例化，启动录制时创建，结束/取消后立即销毁并主动释放空闲内存页
-// - 默认 H.265 (HEVC) 硬编 + MP4 + 60fps，免驱动系统内录音频（严守 R4，不触碰麦克风/摄像头权限）
-// - 音视频双轨共享 PauseOffsetClock，暂停/恢复后 PTS 连续单调递增、音画不漂移
+// - 支持：全屏 / 区域 / 单窗口（含后台/隐藏窗口枚举）
+// - 音频：免驱动系统内录 + 麦克风采集，双开时使用 48kHz Float32 实时软限幅混音写入单一 AAC 主音轨（100% 兼容 QuickTime/微信/浏览器）
 
 import AppKit
 import AVFoundation
@@ -56,6 +56,52 @@ private final class RecordingStreamReceiver: NSObject, SCStreamOutput, SCStreamD
     }
 }
 
+/// 麦克风采集代理
+private final class MicCaptureReceiver: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
+    var onMicSampleBuffer: ((CMSampleBuffer) -> Void)?
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        onMicSampleBuffer?(sampleBuffer)
+    }
+}
+
+/// 极简 48kHz 立体声 Float32 环形 FIFO（仅双源混音期间存在，最大缓冲 1 秒 ≈ 384KB）
+private struct StereoFloatFIFO {
+    private let maxFrames = 48_000
+    private var left: [Float] = []
+    private var right: [Float] = []
+
+    var availableFrames: Int { left.count }
+
+    mutating func append(left srcL: UnsafePointer<Float>, right srcR: UnsafePointer<Float>, count: Int) {
+        guard count > 0 else { return }
+        left.append(contentsOf: UnsafeBufferPointer(start: srcL, count: count))
+        right.append(contentsOf: UnsafeBufferPointer(start: srcR, count: count))
+        if left.count > maxFrames {
+            let drop = left.count - maxFrames
+            left.removeFirst(drop)
+            right.removeFirst(drop)
+        }
+    }
+
+    mutating func pop(into dstL: UnsafeMutablePointer<Float>, right dstR: UnsafeMutablePointer<Float>, count: Int) {
+        let take = min(count, left.count)
+        if take > 0 {
+            for i in 0..<take {
+                dstL[i] = max(-1.0, min(1.0, dstL[i] + left[i]))
+                dstR[i] = max(-1.0, min(1.0, dstR[i] + right[i]))
+            }
+            left.removeFirst(take)
+            right.removeFirst(take)
+        }
+    }
+
+    mutating func clear() {
+        left.removeAll(keepingCapacity: false)
+        right.removeAll(keepingCapacity: false)
+    }
+}
+
 /// 会话期录屏服务
 final class ScreenRecordingService: @unchecked Sendable {
 
@@ -68,6 +114,13 @@ final class ScreenRecordingService: @unchecked Sendable {
     // 以下状态仅在 writerQueue 上读写
     private var stream: SCStream?
     private var receiver: RecordingStreamReceiver?
+    private var micSession: AVCaptureSession?
+    private var micReceiver: MicCaptureReceiver?
+    private var micConverter: AVAudioConverter?
+    private var micInputFormat: AVAudioFormat?
+    private var micOutputFormat: AVAudioFormat?
+    private var micFIFO = StereoFloatFIFO()
+
     private var assetWriter: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
     private var audioInput: AVAssetWriterInput?
@@ -84,13 +137,19 @@ final class ScreenRecordingService: @unchecked Sendable {
     private var recordingStartWallTime: CFAbsoluteTime?
     private var pausedWallAccumulated: TimeInterval = 0
     private var pauseWallStart: CFAbsoluteTime?
-    private var recordedAudioEnabled = false
+
+    // 音频状态与诊断
+    private var sysAudioEnabled = false
+    private var micAudioEnabled = false
     private var isSingleWindowTarget = false
-    private var audioCallbacks = 0
+    private var sysCallbacks = 0
+    private var micCallbacks = 0
     private var audioAppended = 0
     private var audioDropped = 0
-    private var audioPeak: Float = 0
-    private var audioFormatSummary: String = "none"
+    private var sysPeak: Float = 0
+    private var micPeak: Float = 0
+    private var sysFormatSummary = "none"
+    private var micFormatSummary = "none"
     private var loggedFirstAppendFailure = false
 
     // MARK: - 启动与控制
@@ -121,8 +180,8 @@ final class ScreenRecordingService: @unchecked Sendable {
         )
         let destURL = dirURL.appendingPathComponent(fileName)
 
-        // 2. 按需拉取当前可共享内容（不缓存，随本会话结束释放）
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        // 2. 按需拉取当前可共享内容（不缓存，含后台/其他 Space 窗口）
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         let (filter, streamConfig, outW, outH) = try buildFilterAndConfig(
             content: content,
             target: target,
@@ -130,7 +189,7 @@ final class ScreenRecordingService: @unchecked Sendable {
             excludedOverlayWindowNumbers: excludedOverlayWindowNumbers
         )
 
-        // 3. 初始化 AVAssetWriter（仅视频 + 可选系统音频，0 麦克风）
+        // 3. 初始化 AVAssetWriter
         let fileType: AVFileType = config.container == .mp4 ? .mp4 : .mov
         let writer: AVAssetWriter
         do {
@@ -168,8 +227,9 @@ final class ScreenRecordingService: @unchecked Sendable {
         }
         writer.add(vInput)
 
+        let anyAudioEnabled = config.recordSystemAudio || config.recordMicrophone
         var aInput: AVAssetWriterInput?
-        if config.recordSystemAudio {
+        if anyAudioEnabled {
             var stereoLayout = AudioChannelLayout(
                 mChannelLayoutTag: kAudioChannelLayoutTag_Stereo,
                 mChannelBitmap: AudioChannelBitmap(rawValue: 0),
@@ -202,12 +262,12 @@ final class ScreenRecordingService: @unchecked Sendable {
             throw ScreenRecordingError.writerSetupFailed(msg)
         }
 
-        // 4. 创建并启动 SCStream（音视频共用 writerQueue 同步消费，避免跨队列异步传递导致底层缓冲失效）
+        // 4. 创建并启动 SCStream（音视频共用 writerQueue 同步消费）
         let recv = RecordingStreamReceiver()
         recv.onSampleBuffer = { [weak self] sampleBuffer, type in
             guard let self else { return }
             autoreleasepool {
-                self.handleSampleBufferLocked(sampleBuffer, type: type)
+                self.handleStreamSampleBufferLocked(sampleBuffer, type: type)
             }
         }
         recv.onStopWithError = { [weak self] error in
@@ -231,12 +291,29 @@ final class ScreenRecordingService: @unchecked Sendable {
             try scStream.addStreamOutput(recv, type: .audio, sampleHandlerQueue: writerQueue)
         }
 
+        // 5. 若开启麦克风：按需初始化 AVCaptureSession（统一重采样为 48kHz 2ch Float32 Non-Interleaved）
+        var newMicSession: AVCaptureSession?
+        var newMicReceiver: MicCaptureReceiver?
+        var micActuallyRunning = false
+        if config.recordMicrophone {
+            if let (ms, mr) = startMicrophoneCapture() {
+                newMicSession = ms
+                newMicReceiver = mr
+                micActuallyRunning = true
+            } else {
+                onLog?("麦克风采集未能启动（请检查默认输入设备或权限）")
+            }
+        }
+
         let singleWindow: Bool
         if case .window = target { singleWindow = true } else { singleWindow = false }
 
         writerQueue.sync {
             self.stream = scStream
             self.receiver = recv
+            self.micSession = newMicSession
+            self.micReceiver = newMicReceiver
+            self.micFIFO.clear()
             self.assetWriter = writer
             self.videoInput = vInput
             self.audioInput = aInput
@@ -253,13 +330,17 @@ final class ScreenRecordingService: @unchecked Sendable {
             self.recordingStartWallTime = CFAbsoluteTimeGetCurrent()
             self.pausedWallAccumulated = 0
             self.pauseWallStart = nil
-            self.recordedAudioEnabled = config.recordSystemAudio
+            self.sysAudioEnabled = config.recordSystemAudio
+            self.micAudioEnabled = micActuallyRunning
             self.isSingleWindowTarget = singleWindow
-            self.audioCallbacks = 0
+            self.sysCallbacks = 0
+            self.micCallbacks = 0
             self.audioAppended = 0
             self.audioDropped = 0
-            self.audioPeak = 0
-            self.audioFormatSummary = "none"
+            self.sysPeak = 0
+            self.micPeak = 0
+            self.sysFormatSummary = "none"
+            self.micFormatSummary = "none"
             self.loggedFirstAppendFailure = false
         }
 
@@ -270,20 +351,48 @@ final class ScreenRecordingService: @unchecked Sendable {
                 self.streamStoppedByUser = true
                 self.isStopping = true
             }
+            newMicSession?.stopRunning()
             writer.cancelWriting()
             try? FileManager.default.removeItem(at: destURL)
             releaseResources()
             throw ScreenRecordingError.streamFailed(error.localizedDescription)
         }
 
-        onLog?("录屏已开始：\(outW)x\(outH) \(config.codec.shortName) \(config.frameRate.rawValue)fps \(config.container.displayName) audio=\(config.recordSystemAudio) -> \(destURL.lastPathComponent)")
+        onLog?("录屏已开始：\(outW)x\(outH) \(config.codec.shortName) \(config.frameRate.rawValue)fps \(config.container.displayName) sysAudio=\(config.recordSystemAudio) mic=\(micActuallyRunning) -> \(destURL.lastPathComponent)")
         return destURL
+    }
+
+    private func startMicrophoneCapture() -> (AVCaptureSession, MicCaptureReceiver)? {
+        guard let device = AVCaptureDevice.default(for: .audio) else {
+            return nil
+        }
+        guard let input = try? AVCaptureDeviceInput(device: device) else {
+            return nil
+        }
+        let session = AVCaptureSession()
+        guard session.canAddInput(input) else { return nil }
+        session.addInput(input)
+
+        let output = AVCaptureAudioDataOutput()
+        let recv = MicCaptureReceiver()
+        recv.onMicSampleBuffer = { [weak self] sampleBuffer in
+            guard let self else { return }
+            autoreleasepool {
+                self.handleMicSampleBufferLocked(sampleBuffer)
+            }
+        }
+        output.setSampleBufferDelegate(recv, queue: writerQueue)
+        guard session.canAddOutput(output) else { return nil }
+        session.addOutput(output)
+        session.startRunning()
+        return (session, recv)
     }
 
     func pause() {
         writerQueue.async {
             guard !self.isStopping, !self.pauseClock.isPaused else { return }
             self.pauseClock.pause()
+            self.micFIFO.clear()
             if let last = self.lastRawVideoPTS {
                 self.pauseClock.recordPauseAnchorIfNeeded(last)
             }
@@ -294,6 +403,7 @@ final class ScreenRecordingService: @unchecked Sendable {
     func resume() {
         writerQueue.async {
             guard !self.isStopping, self.pauseClock.isPaused else { return }
+            self.micFIFO.clear()
             self.pauseClock.resume()
             if let start = self.pauseWallStart {
                 self.pausedWallAccumulated += max(0, CFAbsoluteTimeGetCurrent() - start)
@@ -312,7 +422,7 @@ final class ScreenRecordingService: @unchecked Sendable {
 
     /// 停止并完整收尾写入文件；若没有有效视频帧则会清理空文件并抛出错误。
     func stopAndFinalize(unexpected: Bool = false, notice: String? = nil) async throws -> RecordingCompletedResult {
-        let snapshot: (SCStream?, URL?, Int, Int, Bool, TimeInterval) = writerQueue.sync {
+        let snapshot: (SCStream?, AVCaptureSession?, URL?, Int, Int, Bool, TimeInterval) = writerQueue.sync {
             self.streamStoppedByUser = true
             self.isStopping = true
             if let ps = self.pauseWallStart {
@@ -320,10 +430,11 @@ final class ScreenRecordingService: @unchecked Sendable {
                 self.pauseWallStart = nil
             }
             let elapsed = self.recordingStartWallTime.map { max(0, CFAbsoluteTimeGetCurrent() - $0 - self.pausedWallAccumulated) } ?? 0
-            return (self.stream, self.outputURL, self.pixelWidth, self.pixelHeight, self.hasWrittenVideoFrame, elapsed)
+            return (self.stream, self.micSession, self.outputURL, self.pixelWidth, self.pixelHeight, self.hasWrittenVideoFrame, elapsed)
         }
 
-        let (scStream, url, w, h, hasFrames, elapsed) = snapshot
+        let (scStream, ms, url, w, h, hasFrames, elapsed) = snapshot
+        ms?.stopRunning()
         if let scStream {
             try? await scStream.stopCapture()
         }
@@ -333,7 +444,6 @@ final class ScreenRecordingService: @unchecked Sendable {
             throw ScreenRecordingError.noFramesCaptured
         }
 
-        // 确保未写过任何帧时不卡死在 finishWriting
         if !hasFrames {
             writerQueue.sync {
                 self.assetWriter?.cancelWriting()
@@ -364,23 +474,40 @@ final class ScreenRecordingService: @unchecked Sendable {
 
         let attrs = (try? FileManager.default.attributesOfItem(atPath: url.path)) ?? [:]
         let fileSize = (attrs[.size] as? NSNumber)?.int64Value ?? 0
-        let audioDiag: (Bool, Bool, Int, Int, Int, Float, String) = writerQueue.sync {
-            (self.recordedAudioEnabled, self.isSingleWindowTarget, self.audioCallbacks, self.audioAppended, self.audioDropped, self.audioPeak, self.audioFormatSummary)
+        let diag = writerQueue.sync {
+            (
+                sysOn: self.sysAudioEnabled,
+                micOn: self.micAudioEnabled,
+                singleWin: self.isSingleWindowTarget,
+                sysCb: self.sysCallbacks,
+                micCb: self.micCallbacks,
+                ok: self.audioAppended,
+                drop: self.audioDropped,
+                sysPeak: self.sysPeak,
+                micPeak: self.micPeak,
+                sysFmt: self.sysFormatSummary,
+                micFmt: self.micFormatSummary
+            )
         }
         releaseResources()
 
-        onLog?("录屏已保存：\(url.lastPathComponent) 时长=\(ScreenRecordingPolicy.formatDuration(elapsed)) 大小=\(ScreenRecordingPolicy.formatFileSize(fileSize)) | audio(on=\(audioDiag.0), cb=\(audioDiag.2), ok=\(audioDiag.3), drop=\(audioDiag.4), peak=\(String(format: "%.4f", audioDiag.5)), fmt=\(audioDiag.6))")
+        onLog?("录屏已保存：\(url.lastPathComponent) 时长=\(ScreenRecordingPolicy.formatDuration(elapsed)) 大小=\(ScreenRecordingPolicy.formatFileSize(fileSize)) | sys(on=\(diag.sysOn),cb=\(diag.sysCb),peak=\(String(format: "%.4f", diag.sysPeak)),fmt=\(diag.sysFmt)) mic(on=\(diag.micOn),cb=\(diag.micCb),peak=\(String(format: "%.4f", diag.micPeak)),fmt=\(diag.micFmt)) ok=\(diag.ok) drop=\(diag.drop)")
 
         var finalNotice = notice
-        if finalNotice == nil, audioDiag.0 {
-            if audioDiag.2 == 0 {
-                finalNotice = "未收到系统音频流，请检查「系统设置 → 隐私与安全性 → 录屏与系统音频录制」"
-            } else if audioDiag.5 < 0.0005 {
-                finalNotice = audioDiag.1
-                    ? "提示：单窗口模式仅录该窗口声音，本次录到静音"
-                    : "提示：录制期间未检测到系统音频输出（静音）"
+        if finalNotice == nil, (diag.sysOn || diag.micOn) {
+            if diag.sysPeak < 0.0005 && diag.micPeak < 0.0005 {
+                if diag.sysOn && !diag.micOn {
+                    finalNotice = diag.singleWin
+                        ? "未录到声音：单窗口仅录该窗口声音，且未开启麦克风"
+                        : "未检测到系统声音输出（可在录制面板开启「麦克风」）"
+                } else if diag.micOn && diag.micCb == 0 {
+                    finalNotice = "未收到麦克风音频，请检查系统设置中的麦克风权限与输入设备"
+                } else {
+                    finalNotice = "提示：录制期间系统音与麦克风均为静音"
+                }
             }
         }
+
         return RecordingCompletedResult(
             fileURL: url,
             duration: elapsed,
@@ -394,35 +521,37 @@ final class ScreenRecordingService: @unchecked Sendable {
 
     /// 取消录制并删除临时文件。
     func cancelAndDiscard() async {
-        let snapshot: (SCStream?, AVAssetWriter?, URL?) = writerQueue.sync {
+        let snapshot: (SCStream?, AVCaptureSession?, AVAssetWriter?, URL?) = writerQueue.sync {
             self.streamStoppedByUser = true
             self.isStopping = true
             self.didFinishWriting = true
-            return (self.stream, self.assetWriter, self.outputURL)
+            return (self.stream, self.micSession, self.assetWriter, self.outputURL)
         }
+        snapshot.1?.stopRunning()
         if let scStream = snapshot.0 {
             try? await scStream.stopCapture()
         }
-        snapshot.1?.cancelWriting()
-        if let url = snapshot.2 {
+        snapshot.2?.cancelWriting()
+        if let url = snapshot.3 {
             try? FileManager.default.removeItem(at: url)
         }
         releaseResources()
         onLog?("录屏已取消并清理临时文件")
     }
 
-    /// 进程退出或 SIGTERM 前的有界同步收尾，避免 MP4 缺失索引损坏。
+    /// 进程退出或 SIGTERM 前的有界同步收尾。
     func finishSynchronouslyForTermination(timeout: TimeInterval = 1.8) {
-        let snapshot: (SCStream?, AVAssetWriter?, AVAssetWriterInput?, AVAssetWriterInput?, URL?, Bool) = writerQueue.sync {
+        let snapshot: (SCStream?, AVCaptureSession?, AVAssetWriter?, AVAssetWriterInput?, AVAssetWriterInput?, URL?, Bool) = writerQueue.sync {
             self.streamStoppedByUser = true
             self.isStopping = true
             if self.didFinishWriting {
-                return (nil, nil, nil, nil, nil, false)
+                return (nil, nil, nil, nil, nil, nil, false)
             }
             self.didFinishWriting = true
-            return (self.stream, self.assetWriter, self.videoInput, self.audioInput, self.outputURL, self.hasWrittenVideoFrame)
+            return (self.stream, self.micSession, self.assetWriter, self.videoInput, self.audioInput, self.outputURL, self.hasWrittenVideoFrame)
         }
-        guard let writer = snapshot.1 else {
+        snapshot.1?.stopRunning()
+        guard let writer = snapshot.2 else {
             releaseResources()
             return
         }
@@ -434,15 +563,15 @@ final class ScreenRecordingService: @unchecked Sendable {
             }
             _ = stopSem.wait(timeout: .now() + 0.5)
         }
-        if !snapshot.5 {
+        if !snapshot.6 {
             writer.cancelWriting()
-            if let url = snapshot.4 { try? FileManager.default.removeItem(at: url) }
+            if let url = snapshot.5 { try? FileManager.default.removeItem(at: url) }
             releaseResources()
             return
         }
         let sem = DispatchSemaphore(value: 0)
-        snapshot.2?.markAsFinished()
         snapshot.3?.markAsFinished()
+        snapshot.4?.markAsFinished()
         writer.finishWriting {
             sem.signal()
         }
@@ -450,30 +579,27 @@ final class ScreenRecordingService: @unchecked Sendable {
         releaseResources()
     }
 
-    // MARK: - 内部采样与资源构建
+    // MARK: - 音频/视频采样（严格运行于 writerQueue）
 
-    private func handleSampleBufferLocked(_ sampleBuffer: CMSampleBuffer, type: SCStreamOutputType) {
+    private func handleStreamSampleBufferLocked(_ sampleBuffer: CMSampleBuffer, type: SCStreamOutputType) {
         guard !isStopping, CMSampleBufferDataIsReady(sampleBuffer),
-              let writer = assetWriter else { return }
-        if writer.status != .writing { return }
+              let writer = assetWriter, writer.status == .writing else { return }
 
         let isVideo = (type == .screen)
         if isVideo {
-            // 严格过滤非 .complete 帧（防止 idle/blank/suspended 帧破坏画面）
             guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
                   let statusRaw = attachments.first?[.status] as? Int,
                   ScreenRecordingPolicy.shouldProcessSampleFrame(statusRawValue: statusRaw) else {
                 return
             }
         } else {
-            audioCallbacks += 1
-            if audioFormatSummary == "none", let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
+            sysCallbacks += 1
+            if sysFormatSummary == "none", let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
                let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc)?.pointee {
-                audioFormatSummary = String(format: "%.0fHz/%dch/bits=%d/flags=0x%x", asbd.mSampleRate, asbd.mChannelsPerFrame, asbd.mBitsPerChannel, asbd.mFormatFlags)
+                sysFormatSummary = String(format: "%.0fHz/%dch/bits=%d/flags=0x%x", asbd.mSampleRate, asbd.mChannelsPerFrame, asbd.mBitsPerChannel, asbd.mFormatFlags)
             }
-            updateAudioPeakLocked(sampleBuffer)
+            sysPeak = max(sysPeak, Self.measureFloatPeak(sampleBuffer))
             if !sessionStarted {
-                // 音频不能先于视频启动 session，避免无视频或静音死等
                 audioDropped += 1
                 return
             }
@@ -499,14 +625,20 @@ final class ScreenRecordingService: @unchecked Sendable {
             return
         }
 
-        let bufferToAppend: CMSampleBuffer
-        if CMTimeCompare(adjustedPTS, rawPTS) == 0 {
-            bufferToAppend = sampleBuffer
-        } else if let retimed = Self.retimeSampleBuffer(sampleBuffer, newPTS: adjustedPTS) {
-            bufferToAppend = retimed
-        } else {
-            if !isVideo { audioDropped += 1 }
-            return
+        var bufferToAppend = sampleBuffer
+        if !isVideo && micAudioEnabled && micFIFO.availableFrames > 0 {
+            if let mixed = Self.mixStereoFloatNonInterleaved(sampleBuffer: sampleBuffer, fifo: &micFIFO) {
+                bufferToAppend = mixed
+            }
+        }
+
+        if CMTimeCompare(adjustedPTS, rawPTS) != 0 {
+            if let retimed = Self.retimeSampleBuffer(bufferToAppend, newPTS: adjustedPTS) {
+                bufferToAppend = retimed
+            } else {
+                if !isVideo { audioDropped += 1 }
+                return
+            }
         }
 
         if input.append(bufferToAppend) {
@@ -524,32 +656,232 @@ final class ScreenRecordingService: @unchecked Sendable {
         }
     }
 
-    /// 轻量扫描音频缓冲峰值（仅用于排查系统音频是否静音，几乎零开销）
-    private func updateAudioPeakLocked(_ sampleBuffer: CMSampleBuffer) {
+    private func handleMicSampleBufferLocked(_ sampleBuffer: CMSampleBuffer) {
+        guard !isStopping, CMSampleBufferDataIsReady(sampleBuffer),
+              let writer = assetWriter, writer.status == .writing else { return }
+
+        micCallbacks += 1
+        if micFormatSummary == "none", let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
+           let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc)?.pointee {
+            micFormatSummary = String(format: "%.0fHz/%dch/bits=%d/flags=0x%x", asbd.mSampleRate, asbd.mChannelsPerFrame, asbd.mBitsPerChannel, asbd.mFormatFlags)
+        }
+
+        if pauseClock.isPaused || !sessionStarted {
+            return
+        }
+
+        // 将任意麦克风采样率/声道统一转换为 48kHz 2ch Float32 Non-Interleaved
+        guard let convertedPCM = convertMicBufferTo48kStereo(sampleBuffer) else {
+            return
+        }
+        let frameCount = Int(convertedPCM.frameLength)
+        guard frameCount > 0, let channels = convertedPCM.floatChannelData else { return }
+        let srcL = channels[0]
+        let srcR = convertedPCM.format.channelCount >= 2 ? channels[1] : channels[0]
+
+        // 统计麦克风峰值
+        var localMax = micPeak
+        let step = max(1, frameCount / 128)
+        var i = 0
+        while i < frameCount {
+            let v = max(abs(srcL[i]), abs(srcR[i]))
+            if v.isFinite, v > localMax { localMax = v }
+            i += step
+        }
+        micPeak = localMax
+
+        if sysAudioEnabled {
+            // 双源模式：送入环形缓冲，由系统音回调实时混音写入主音轨
+            micFIFO.append(left: srcL, right: srcR, count: frameCount)
+        } else {
+            // 仅麦克风模式：直接把 48k 立体声 PCM 转 CMSampleBuffer 写入主音轨
+            let rawPTS = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+            guard let adjustedPTS = pauseClock.adjustTimestamp(rawPTS, isVideo: false),
+                  let input = audioInput, input.isReadyForMoreMediaData,
+                  let outSB = Self.makeSampleBuffer(from: convertedPCM, pts: adjustedPTS) else {
+                audioDropped += 1
+                return
+            }
+            if input.append(outSB) {
+                audioAppended += 1
+            } else {
+                audioDropped += 1
+                if !loggedFirstAppendFailure {
+                    loggedFirstAppendFailure = true
+                    onLog?("写入麦克风样本失败：status=\(writer.status.rawValue) err=\(writer.error?.localizedDescription ?? "none")")
+                }
+            }
+        }
+    }
+
+    private func convertMicBufferTo48kStereo(_ sampleBuffer: CMSampleBuffer) -> AVAudioPCMBuffer? {
+        guard let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let asbdPtr = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc),
+              let inFormat = AVAudioFormat(streamDescription: asbdPtr) else {
+            return nil
+        }
+
+        if micOutputFormat == nil {
+            micOutputFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: false)
+        }
+        guard let outFormat = micOutputFormat else { return nil }
+
+        if micInputFormat?.streamDescription.pointee.mSampleRate != inFormat.streamDescription.pointee.mSampleRate
+            || micInputFormat?.channelCount != inFormat.channelCount
+            || micInputFormat?.commonFormat != inFormat.commonFormat
+            || micInputFormat?.isInterleaved != inFormat.isInterleaved {
+            micInputFormat = inFormat
+            micConverter = AVAudioConverter(from: inFormat, to: outFormat)
+        }
+        guard let converter = micConverter else { return nil }
+
+        let srcFrames = AVAudioFrameCount(CMSampleBufferGetNumSamples(sampleBuffer))
+        guard srcFrames > 0, let inPCM = AVAudioPCMBuffer(pcmFormat: inFormat, frameCapacity: srcFrames) else {
+            return nil
+        }
+        inPCM.frameLength = srcFrames
+        let copyStatus = CMSampleBufferCopyPCMDataIntoAudioBufferList(
+            sampleBuffer,
+            at: 0,
+            frameCount: Int32(srcFrames),
+            into: inPCM.mutableAudioBufferList
+        )
+        guard copyStatus == noErr else { return nil }
+
+        let ratio = outFormat.sampleRate / max(1.0, inFormat.sampleRate)
+        let outCap = max(64, AVAudioFrameCount(Double(srcFrames) * ratio) + 64)
+        guard let outPCM = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: outCap) else {
+            return nil
+        }
+
+        var supplied = false
+        var convError: NSError?
+        converter.convert(to: outPCM, error: &convError) { _, outStatus in
+            if supplied {
+                outStatus.pointee = .noDataNow
+                return nil
+            }
+            supplied = true
+            outStatus.pointee = .haveData
+            return inPCM
+        }
+        return convError == nil && outPCM.frameLength > 0 ? outPCM : nil
+    }
+
+    private static func makeSampleBuffer(from pcmBuffer: AVAudioPCMBuffer, pts: CMTime) -> CMSampleBuffer? {
+        let frameCount = Int(pcmBuffer.frameLength)
+        guard frameCount > 0 else { return nil }
+        let formatDesc = pcmBuffer.format.formatDescription
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: Int64(frameCount), timescale: CMTimeScale(pcmBuffer.format.sampleRate)),
+            presentationTimeStamp: pts,
+            decodeTimeStamp: .invalid
+        )
+        var sb: CMSampleBuffer?
+        let createSt = CMSampleBufferCreate(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: nil,
+            dataReady: false,
+            makeDataReadyCallback: nil,
+            refcon: nil,
+            formatDescription: formatDesc,
+            sampleCount: frameCount,
+            sampleTimingEntryCount: 1,
+            sampleTimingArray: &timing,
+            sampleSizeEntryCount: 0,
+            sampleSizeArray: nil,
+            sampleBufferOut: &sb
+        )
+        guard createSt == noErr, let outSB = sb else { return nil }
+        let setSt = CMSampleBufferSetDataBufferFromAudioBufferList(
+            outSB,
+            blockBufferAllocator: kCFAllocatorDefault,
+            blockBufferMemoryAllocator: kCFAllocatorDefault,
+            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+            bufferList: pcmBuffer.audioBufferList
+        )
+        guard setSt == noErr else { return nil }
+        CMSampleBufferSetDataReady(outSB)
+        return outSB
+    }
+
+    /// 正确读取 Non-Interleaved 双声道 Float32 峰值（避免只测单声道）
+    private static func measureFloatPeak(_ sampleBuffer: CMSampleBuffer) -> Float {
         guard let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc)?.pointee,
               (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0,
-              asbd.mBitsPerChannel == 32,
-              let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else {
-            return
+              asbd.mBitsPerChannel == 32 else {
+            return 0
         }
-        var length = 0
-        var pointer: UnsafeMutablePointer<Int8>?
-        let status = CMBlockBufferGetDataPointer(blockBuffer, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &length, dataPointerOut: &pointer)
-        guard status == kCMBlockBufferNoErr, let ptr = pointer, length >= 4 else { return }
-        let count = length / 4
-        let step = max(1, count / 128) // 抽样 128 点，单次耗时 < 1 微秒
-        let floats = ptr.withMemoryRebound(to: Float.self, capacity: count) { $0 }
-        var localMax = audioPeak
-        var i = 0
-        while i < count {
-            let v = abs(floats[i])
-            if v.isFinite, v > localMax {
-                localMax = v
+        var sizeNeeded = 0
+        CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer,
+            bufferListSizeNeededOut: &sizeNeeded,
+            bufferListOut: nil,
+            bufferListSize: 0,
+            blockBufferAllocator: nil,
+            blockBufferMemoryAllocator: nil,
+            flags: 0,
+            blockBufferOut: nil
+        )
+        guard sizeNeeded > 0 else { return 0 }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: sizeNeeded, alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        let ablPtr = raw.bindMemory(to: AudioBufferList.self, capacity: 1)
+        var blockBuffer: CMBlockBuffer?
+        let st = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer,
+            bufferListSizeNeededOut: nil,
+            bufferListOut: ablPtr,
+            bufferListSize: sizeNeeded,
+            blockBufferAllocator: nil,
+            blockBufferMemoryAllocator: nil,
+            flags: 0,
+            blockBufferOut: &blockBuffer
+        )
+        guard st == noErr else { return 0 }
+        let buffers = UnsafeMutableAudioBufferListPointer(ablPtr)
+        var peak: Float = 0
+        for buf in buffers {
+            guard let data = buf.mData, buf.mDataByteSize >= 4 else { continue }
+            let count = Int(buf.mDataByteSize) / 4
+            let floats = data.assumingMemoryBound(to: Float.self)
+            let step = max(1, count / 128)
+            var i = 0
+            while i < count {
+                let v = abs(floats[i])
+                if v.isFinite, v > peak { peak = v }
+                i += step
             }
-            i += step
         }
-        audioPeak = localMax
+        return peak
+    }
+
+    /// 将麦克风 FIFO 实时叠加到系统音频 Non-Interleaved Float32 立体声缓冲并输出新 CMSampleBuffer
+    private static func mixStereoFloatNonInterleaved(sampleBuffer: CMSampleBuffer, fifo: inout StereoFloatFIFO) -> CMSampleBuffer? {
+        guard let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc)?.pointee,
+              asbd.mChannelsPerFrame == 2,
+              (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0,
+              (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0,
+              let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: asbd.mSampleRate, channels: 2, interleaved: false) else {
+            return nil
+        }
+        let frames = CMSampleBufferGetNumSamples(sampleBuffer)
+        guard frames > 0, let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)) else {
+            return nil
+        }
+        pcm.frameLength = AVAudioFrameCount(frames)
+        let copySt = CMSampleBufferCopyPCMDataIntoAudioBufferList(
+            sampleBuffer,
+            at: 0,
+            frameCount: Int32(frames),
+            into: pcm.mutableAudioBufferList
+        )
+        guard copySt == noErr, let channels = pcm.floatChannelData else { return nil }
+        fifo.pop(into: channels[0], right: channels[1], count: frames)
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        return makeSampleBuffer(from: pcm, pts: pts)
     }
 
     private static func retimeSampleBuffer(_ sampleBuffer: CMSampleBuffer, newPTS: CMTime) -> CMSampleBuffer? {
@@ -639,7 +971,6 @@ final class ScreenRecordingService: @unchecked Sendable {
             } else {
                 filter = SCContentFilter(display: scDisplay, excludingWindows: excludedOverlayWindows)
             }
-            // 将 AppKit 左下角全局坐标转为 SCStream 显示器左上角局部坐标
             let localX = max(0, globalRect.minX - screenFrame.minX)
             let localY = max(0, screenFrame.maxY - globalRect.maxY)
             let localW = max(2, min(screenFrame.width - localX, globalRect.width))
@@ -667,6 +998,12 @@ final class ScreenRecordingService: @unchecked Sendable {
         writerQueue.async {
             self.stream = nil
             self.receiver = nil
+            self.micSession = nil
+            self.micReceiver = nil
+            self.micConverter = nil
+            self.micInputFormat = nil
+            self.micOutputFormat = nil
+            self.micFIFO.clear()
             self.assetWriter = nil
             self.videoInput = nil
             self.audioInput = nil
@@ -699,41 +1036,36 @@ final class ScreenRecordingService: @unchecked Sendable {
         }
     }
 
-    /// 获取可录制的窗口候选（排除工具箱自身与系统透明层，坐标转 AppKit 左下角全局坐标）。
-    static func fetchWindowCandidates() -> [RecordingWindowCandidate] {
+    /// 一次性拉取全部可录制窗口（含后台、其他桌面 Space 与隐藏应用，如企业微信/Safari）及其真实缩略图。
+    static func fetchAllWindowsAndThumbnails(maxWidth: Int = 320) async -> (candidates: [RecordingWindowCandidate], thumbnails: [CGWindowID: CGImage]) {
+        guard CGPreflightScreenCaptureAccess(),
+              let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false) else {
+            return ([], [:])
+        }
         let selfPID = ProcessInfo.processInfo.processIdentifier
         let primaryMaxY = NSScreen.screens.first(where: { $0.displayID == CGMainDisplayID() })?.frame.maxY
             ?? NSScreen.main?.frame.maxY ?? 0
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-            return []
-        }
-        var results: [RecordingWindowCandidate] = []
-        for entry in list {
-            guard let layer = entry[kCGWindowLayer as String] as? Int,
-                  let pid = entry[kCGWindowOwnerPID as String] as? pid_t,
-                  let wid = entry[kCGWindowNumber as String] as? CGWindowID,
-                  let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
-                  let cgRect = CGRect(dictionaryRepresentation: boundsDict) else {
-                continue
-            }
-            let alpha = (entry[kCGWindowAlpha as String] as? Double) ?? 1.0
+
+        var matchedWindows: [(candidate: RecordingWindowCandidate, scWindow: SCWindow)] = []
+        for win in content.windows {
+            guard let app = win.owningApplication else { continue }
+            let bid = app.bundleIdentifier
+            if ScreenRecordingPolicy.isExcludedSystemWindowBundleID(bid) { continue }
+            let title = win.title ?? ""
+            if bid.lowercased() == "com.apple.finder" && title.isEmpty { continue }
+            // 后台/隐藏应用若为无标题辅助内部窗则跳过；有标题主窗（企业微信、Safari 等）全部保留
+            if !win.isOnScreen && title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+
+            let cgRect = win.frame
             guard ScreenRecordingPolicy.isValidWindowCandidate(
-                layer: layer,
+                layer: win.windowLayer,
                 width: cgRect.width,
                 height: cgRect.height,
-                alpha: alpha,
-                isSelfProcess: pid == selfPID
+                alpha: 1.0,
+                isSelfProcess: app.processID == selfPID
             ) else {
                 continue
             }
-            let appName = (entry[kCGWindowOwnerName as String] as? String) ?? "未知应用"
-            let title = (entry[kCGWindowName as String] as? String) ?? ""
-            let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
-            // 排除系统后台非可见桌面容器（如 WindowManager/Dock 的透明全屏壳）
-            if bundleID == "com.apple.dock" || bundleID == "com.apple.WindowManager" {
-                continue
-            }
-            // CGWindowBounds（左上角原点）-> AppKit 全局坐标（左下角原点）
             let appKitRect = CGRect(
                 x: cgRect.minX,
                 y: primaryMaxY - cgRect.maxY,
@@ -742,35 +1074,31 @@ final class ScreenRecordingService: @unchecked Sendable {
             )
             let screen = NSScreen.screens.first { $0.frame.intersects(appKitRect) } ?? NSScreen.main
             let scale = screen?.backingScaleFactor ?? 2.0
-            results.append(RecordingWindowCandidate(
-                windowID: wid,
-                ownerPID: pid,
+            let appName = app.applicationName.isEmpty ? bid : app.applicationName
+            let cand = RecordingWindowCandidate(
+                windowID: win.windowID,
+                ownerPID: app.processID,
                 appName: appName,
-                bundleID: bundleID,
+                bundleID: bid,
                 title: title,
                 globalRect: appKitRect,
-                scaleFactor: scale
-            ))
+                scaleFactor: scale,
+                isOnScreen: win.isOnScreen
+            )
+            matchedWindows.append((cand, win))
         }
-        return results
-    }
 
-    /// 按需抓取单块显示器小缩略图（仅二级选择页展示期间持有，关闭即销毁）。
-    static func captureDisplayThumbnail(displayID: CGDirectDisplayID, maxWidth: Int = 360) -> CGImage? {
-        guard let img = CGDisplayCreateImage(displayID) else { return nil }
-        return downscaleImage(img, maxWidth: maxWidth)
-    }
-
-    /// 按需抓取单个窗口小缩略图（优先 SCScreenshotManager，可拿到被遮挡窗口；用完即丢）。
-    static func captureWindowThumbnails(for windowIDs: [CGWindowID], maxWidth: Int = 320) async -> [CGWindowID: CGImage] {
-        guard !windowIDs.isEmpty, CGPreflightScreenCaptureAccess() else { return [:] }
-        var map: [CGWindowID: CGImage] = [:]
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false) else {
-            return [:]
+        // 在屏幕上的窗口排前面，后台/隐藏的排后面，同类按应用名排序
+        matchedWindows.sort { lhs, rhs in
+            if lhs.candidate.isOnScreen != rhs.candidate.isOnScreen {
+                return lhs.candidate.isOnScreen && !rhs.candidate.isOnScreen
+            }
+            return lhs.candidate.appName.localizedCaseInsensitiveCompare(rhs.candidate.appName) == .orderedAscending
         }
-        let byID = Dictionary(uniqueKeysWithValues: content.windows.map { ($0.windowID, $0) })
-        for wid in windowIDs {
-            guard let scWin = byID[wid] else { continue }
+
+        var thumbMap: [CGWindowID: CGImage] = [:]
+        for item in matchedWindows {
+            let scWin = item.scWindow
             let filter = SCContentFilter(desktopIndependentWindow: scWin)
             let cfg = SCStreamConfiguration()
             let srcW = max(16, Int(scWin.frame.width))
@@ -781,16 +1109,17 @@ final class ScreenRecordingService: @unchecked Sendable {
             cfg.showsCursor = false
             cfg.ignoreShadowsSingleWindow = true
             if let img = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) {
-                map[wid] = img
+                thumbMap[scWin.windowID] = img
             }
         }
-        return map
+        return (matchedWindows.map(\.candidate), thumbMap)
     }
 
-    private static func downscaleImage(_ image: CGImage, maxWidth: Int) -> CGImage? {
-        let w = image.width
-        let h = image.height
-        guard w > maxWidth, w > 0, h > 0 else { return image }
+    static func captureDisplayThumbnail(displayID: CGDirectDisplayID, maxWidth: Int = 360) -> CGImage? {
+        guard let img = CGDisplayCreateImage(displayID) else { return nil }
+        let w = img.width
+        let h = img.height
+        guard w > maxWidth, w > 0, h > 0 else { return img }
         let ratio = CGFloat(maxWidth) / CGFloat(w)
         let tw = max(1, Int((CGFloat(w) * ratio).rounded()))
         let th = max(1, Int((CGFloat(h) * ratio).rounded()))
@@ -803,14 +1132,13 @@ final class ScreenRecordingService: @unchecked Sendable {
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         ) else {
-            return image
+            return img
         }
         ctx.interpolationQuality = .medium
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: tw, height: th))
-        return ctx.makeImage() ?? image
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: tw, height: th))
+        return ctx.makeImage() ?? img
     }
 
-    /// 获取当前运行的普通 GUI 应用（用于屏蔽列表勾选，不缓存图标）。
     static func fetchRunningAppsForBlocklist() -> [RecordingAppItem] {
         let selfID = Bundle.main.bundleIdentifier
         var seen = Set<String>()

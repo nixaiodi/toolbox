@@ -133,6 +133,9 @@ class SettingsService: ObservableObject {
   @Published var screenRecordSystemAudio: Bool {
     didSet { UserDefaults.standard.set(screenRecordSystemAudio, forKey: AppSettings.screenRecordSystemAudio) }
   }
+  @Published var screenRecordMicrophone: Bool {
+    didSet { UserDefaults.standard.set(screenRecordMicrophone, forKey: AppSettings.screenRecordMicrophone) }
+  }
   @Published var screenRecordShowsCursor: Bool {
     didSet { UserDefaults.standard.set(screenRecordShowsCursor, forKey: AppSettings.screenRecordShowsCursor) }
   }
@@ -294,6 +297,7 @@ class SettingsService: ObservableObject {
     self.screenRecordFPS = savedFPS == 30 ? 30 : 60
     self.screenRecordQuality = UserDefaults.standard.string(forKey: AppSettings.screenRecordQuality) ?? RecordingQuality.medium.rawValue
     self.screenRecordSystemAudio = UserDefaults.standard.object(forKey: AppSettings.screenRecordSystemAudio) as? Bool ?? true
+    self.screenRecordMicrophone = UserDefaults.standard.object(forKey: AppSettings.screenRecordMicrophone) as? Bool ?? true
     self.screenRecordShowsCursor = UserDefaults.standard.object(forKey: AppSettings.screenRecordShowsCursor) as? Bool ?? true
     self.screenRecordExcludeSelf = UserDefaults.standard.object(forKey: AppSettings.screenRecordExcludeSelf) as? Bool ?? true
     self.screenRecordCountdown = UserDefaults.standard.object(forKey: AppSettings.screenRecordCountdown) as? Int ?? 0

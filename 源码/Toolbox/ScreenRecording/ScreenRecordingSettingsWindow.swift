@@ -164,7 +164,9 @@ private struct ScreenRecordingSettingsView: View {
     private var captureCard: some View {
         card("录制行为") {
             VStack(spacing: 10) {
-                toggleRow("录制系统声音（免驱动）", subtitle: "仅录应用播放声，不申请麦克风权限", isOn: $settingsService.screenRecordSystemAudio)
+                toggleRow("录制系统声音（免驱动）", subtitle: "捕获应用播放的系统内声音", isOn: $settingsService.screenRecordSystemAudio)
+                divider
+                toggleRow("录制麦克风声音", subtitle: "与系统声音实时混音写入主音轨（首次需授权麦克风）", isOn: $settingsService.screenRecordMicrophone)
                 divider
                 toggleRow("录制鼠标光标", subtitle: "在画面中保留鼠标指针", isOn: $settingsService.screenRecordShowsCursor)
                 divider

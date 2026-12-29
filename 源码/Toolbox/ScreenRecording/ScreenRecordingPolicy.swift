@@ -116,6 +116,73 @@ enum ScreenRecordingPolicy {
         return true
     }
 
+    /// 过滤窗口列表中不应出现的系统壳 Bundle ID。
+    static func isExcludedSystemWindowBundleID(_ bundleID: String) -> Bool {
+        let lower = bundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let blocked: Set<String> = [
+            "com.apple.dock",
+            "com.apple.windowmanager",
+            "com.apple.controlcenter",
+            "com.apple.notificationcenterui",
+            "com.apple.spotlight",
+            "com.apple.systemuiserver",
+            "com.apple.screencaptureui",
+        ]
+        return blocked.contains(lower)
+    }
+
+    /// 选区确认操作条安全定位（避开顶部刘海/菜单栏与底部 Dock）。
+    /// 三级顺序：① 选区下方安全区 → ② 选区内侧底部安全区（大选区绝不上顶碰刘海）→ ③ 选区上方安全区。
+    static func regionActionBarOrigin(
+        selection: CGRect,
+        barSize: CGSize,
+        safeFrame: CGRect,
+        margin: CGFloat = 12
+    ) -> CGPoint {
+        let minX = safeFrame.minX + margin
+        let maxX = max(minX, safeFrame.maxX - barSize.width - margin)
+        let x = max(minX, min(selection.midX - barSize.width / 2, maxX))
+
+        let safeMinY = safeFrame.minY + margin
+        let safeMaxY = max(safeMinY, safeFrame.maxY - barSize.height - margin)
+
+        // ① 优先选区下方外部
+        let belowY = selection.minY - barSize.height - 10
+        if belowY >= safeMinY {
+            return CGPoint(x: x, y: min(belowY, safeMaxY))
+        }
+        // ② 选区很大或贴底：放选区内侧底部安全区（稳稳避开刘海和菜单栏）
+        let insideBottomY = max(safeMinY, selection.minY + 14)
+        if insideBottomY <= safeMaxY {
+            return CGPoint(x: x, y: insideBottomY)
+        }
+        // ③ 极端小窗兜底：放选区上方但严格钳制在安全线以内
+        return CGPoint(x: x, y: min(selection.maxY + 10, safeMaxY))
+    }
+
+    /// 选区像素尺寸徽章安全定位（永远落在菜单栏/刘海安全线以下）。
+    static func regionSizeBadgeOrigin(
+        selection: CGRect,
+        badgeSize: CGSize,
+        safeFrame: CGRect,
+        margin: CGFloat = 8
+    ) -> CGPoint {
+        let minX = safeFrame.minX + margin
+        let maxX = max(minX, safeFrame.maxX - badgeSize.width - margin)
+        let x = max(minX, min(selection.minX, maxX))
+
+        let safeMinY = safeFrame.minY + margin
+        let safeMaxY = max(safeMinY, safeFrame.maxY - badgeSize.height - margin)
+
+        let aboveY = selection.maxY + 8
+        if aboveY <= safeMaxY {
+            return CGPoint(x: x, y: max(safeMinY, aboveY))
+        }
+        // 顶部空间不足（接近菜单栏/刘海）：内收到选区顶部内侧
+        let insideTopY = min(safeMaxY, selection.maxY - badgeSize.height - 10)
+        return CGPoint(x: x, y: max(safeMinY, insideTopY))
+    }
+
     /// 规范化屏蔽列表（去空白、去重、保序）。
     static func normalizedBlocklist(_ raw: [String]) -> [String] {
         var seen = Set<String>()

@@ -209,49 +209,61 @@ private struct ScreenRecordingLauncherView: View {
             .padding(.bottom, 14)
 
             GlassCard {
-                HStack(spacing: 14) {
-                    HStack(spacing: 6) {
+                HStack(spacing: 10) {
+                    HStack(spacing: 5) {
                         Image(systemName: settingsService.screenRecordSystemAudio ? "speaker.wave.2.fill" : "speaker.slash")
-                            .font(.system(size: 12))
+                            .font(.system(size: 11.5))
                             .foregroundColor(settingsService.screenRecordSystemAudio ? Color(red: 0.4, green: 0.8, blue: 1.0) : .white.opacity(0.4))
-                        Text("系统声音")
-                            .font(.system(size: 12))
+                        Text("系统音")
+                            .font(.system(size: 11.5))
                             .foregroundColor(.white.opacity(0.9))
                         GlassToggle(isOn: $settingsService.screenRecordSystemAudio)
                     }
 
-                    Spacer()
+                    Spacer(minLength: 4)
 
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
+                        Image(systemName: settingsService.screenRecordMicrophone ? "mic.fill" : "mic.slash")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(settingsService.screenRecordMicrophone ? Color(red: 0.4, green: 0.8, blue: 1.0) : .white.opacity(0.4))
+                        Text("麦克风")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.white.opacity(0.9))
+                        GlassToggle(isOn: $settingsService.screenRecordMicrophone)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 5) {
                         Image(systemName: "cursorarrow")
-                            .font(.system(size: 12))
+                            .font(.system(size: 11.5))
                             .foregroundColor(settingsService.screenRecordShowsCursor ? Color(red: 0.4, green: 0.8, blue: 1.0) : .white.opacity(0.4))
-                        Text("鼠标光标")
-                            .font(.system(size: 12))
+                        Text("光标")
+                            .font(.system(size: 11.5))
                             .foregroundColor(.white.opacity(0.9))
                         GlassToggle(isOn: $settingsService.screenRecordShowsCursor)
                     }
 
-                    Spacer()
+                    Spacer(minLength: 4)
 
                     Button {
                         let next = settingsService.screenRecordCountdown == 0 ? 3 : (settingsService.screenRecordCountdown == 3 ? 5 : 0)
                         settingsService.screenRecordCountdown = next
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 3) {
                             Image(systemName: "timer")
-                                .font(.system(size: 11))
-                            Text(settingsService.screenRecordCountdown == 0 ? "无倒数" : "倒数 \(settingsService.screenRecordCountdown)s")
-                                .font(.system(size: 11.5, weight: .medium))
+                                .font(.system(size: 10.5))
+                            Text(settingsService.screenRecordCountdown == 0 ? "无倒数" : "\(settingsService.screenRecordCountdown)s")
+                                .font(.system(size: 11, weight: .medium))
                         }
                         .foregroundColor(.white.opacity(0.88))
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 9)
                         .padding(.vertical, 5)
                         .background(Capsule().fill(Color.white.opacity(0.10)))
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 10)
             }
             .padding(.horizontal, 16)
@@ -448,6 +460,21 @@ private struct ScreenRecordingLauncherView: View {
                             .font(.system(size: 26))
                             .foregroundColor(.white.opacity(0.28))
                     }
+                    if !cand.isOnScreen {
+                        VStack {
+                            HStack {
+                                Spacer()
+                                Text("后台")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(Color.black.opacity(0.65)))
+                            }
+                            Spacer()
+                        }
+                        .padding(6)
+                    }
                 }
 
                 HStack(spacing: 6) {
@@ -522,19 +549,19 @@ private struct ScreenRecordingLauncherView: View {
 
     private func loadWindowsAndThumbs() {
         isLoadingWindows = true
-        let list = ScreenRecordingService.fetchWindowCandidates()
-        windows = list
-        var iconMap: [pid_t: NSImage] = [:]
-        for w in list {
-            if iconMap[w.ownerPID] == nil, let icon = NSRunningApplication(processIdentifier: w.ownerPID)?.icon {
-                iconMap[w.ownerPID] = icon
-            }
-        }
-        appIcons = iconMap
-        let ids = list.map(\.windowID)
         Task.detached(priority: .userInitiated) {
-            let thumbs = await ScreenRecordingService.captureWindowThumbnails(for: ids, maxWidth: 320)
+            let fetched = await ScreenRecordingService.fetchAllWindowsAndThumbnails(maxWidth: 320)
+            let cands = fetched.candidates
+            let thumbs = fetched.thumbnails
             await MainActor.run {
+                windows = cands
+                var iconMap: [pid_t: NSImage] = [:]
+                for w in cands {
+                    if iconMap[w.ownerPID] == nil, let icon = NSRunningApplication(processIdentifier: w.ownerPID)?.icon {
+                        iconMap[w.ownerPID] = icon
+                    }
+                }
+                appIcons = iconMap
                 var nsMap: [CGWindowID: NSImage] = [:]
                 for (id, cg) in thumbs {
                     nsMap[id] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
@@ -768,17 +795,27 @@ private final class RegionPickerCanvasView: NSView {
         (text as NSString).draw(at: CGPoint(x: pill.minX + 16, y: pill.minY + 8), withAttributes: attrs)
     }
 
+    private func safeLocalFrame() -> CGRect {
+        let vf = screen.visibleFrame
+        let sf = screen.frame
+        let x = vf.minX - sf.minX
+        let y = vf.minY - sf.minY
+        return CGRect(x: x, y: y, width: vf.width, height: vf.height)
+    }
+
     private func drawSizeBadge(_ text: String, above sel: CGRect) {
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
             .foregroundColor: NSColor.white,
         ]
         let size = (text as NSString).size(withAttributes: attrs)
-        let w = size.width + 16
-        let h = size.height + 8
-        let y = sel.maxY + 8 + h <= bounds.maxY - 8 ? sel.maxY + 8 : max(bounds.minY + 8, sel.maxY - h - 8)
-        let x = max(bounds.minX + 8, min(sel.minX, bounds.maxX - w - 8))
-        let pill = NSRect(x: x, y: y, width: w, height: h)
+        let badgeSize = CGSize(width: size.width + 16, height: size.height + 8)
+        let origin = ScreenRecordingPolicy.regionSizeBadgeOrigin(
+            selection: sel,
+            badgeSize: badgeSize,
+            safeFrame: safeLocalFrame()
+        )
+        let pill = NSRect(origin: origin, size: badgeSize)
         NSColor(srgbRed: 0.08, green: 0.08, blue: 0.11, alpha: 0.85).setFill()
         NSBezierPath(roundedRect: pill, xRadius: 6, yRadius: 6).fill()
         (text as NSString).draw(at: CGPoint(x: pill.minX + 8, y: pill.minY + 4), withAttributes: attrs)
@@ -832,12 +869,12 @@ private final class RegionPickerCanvasView: NSView {
         stack.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
 
         let fit = stack.fittingSize
-        let x = max(bounds.minX + 12, min(sel.midX - fit.width / 2, bounds.maxX - fit.width - 12))
-        var y = sel.minY - fit.height - 10
-        if y < bounds.minY + 12 {
-            y = sel.maxY + 10 + fit.height <= bounds.maxY - 12 ? sel.maxY + 10 : max(bounds.minY + 12, sel.minY + 12)
-        }
-        stack.frame = NSRect(origin: CGPoint(x: x, y: y), size: fit)
+        let origin = ScreenRecordingPolicy.regionActionBarOrigin(
+            selection: sel,
+            barSize: fit,
+            safeFrame: safeLocalFrame()
+        )
+        stack.frame = NSRect(origin: origin, size: fit)
         addSubview(stack)
         actionBar = stack
     }

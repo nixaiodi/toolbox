@@ -117,6 +117,7 @@ struct RecordingConfig {
     var frameRate: RecordingFrameRate
     var quality: RecordingQuality
     var recordSystemAudio: Bool
+    var recordMicrophone: Bool
     var showsCursor: Bool
     var excludeSelf: Bool
     var countdownSeconds: Int
@@ -132,6 +133,7 @@ struct RecordingConfig {
             frameRate: RecordingFrameRate(rawValue: settings.screenRecordFPS) ?? .fps60,
             quality: RecordingQuality(rawValue: settings.screenRecordQuality) ?? .medium,
             recordSystemAudio: settings.screenRecordSystemAudio,
+            recordMicrophone: settings.screenRecordMicrophone,
             showsCursor: settings.screenRecordShowsCursor,
             excludeSelf: settings.screenRecordExcludeSelf,
             countdownSeconds: max(0, min(5, settings.screenRecordCountdown)),
@@ -183,6 +185,8 @@ struct RecordingWindowCandidate: Identifiable {
     /// 全局 AppKit 坐标（左下角原点）
     let globalRect: CGRect
     let scaleFactor: CGFloat
+    /// 是否当前在屏幕上可见（false 表示在后台/其他 Space/最小化/隐藏）
+    let isOnScreen: Bool
 }
 
 /// 供屏蔽列表弹窗使用的运行中应用项

@@ -8,6 +8,7 @@
 
 import AppKit
 import ApplicationServices
+import AVFoundation
 import Darwin
 import Foundation
 
@@ -259,7 +260,33 @@ final class ScreenRecordingCoordinator {
         settingsWindow = nil
 
         guard let settings else { releaseIfIdle(); return }
-        let config = RecordingConfig.from(settings: settings)
+        var config = RecordingConfig.from(settings: settings)
+
+        // 若开启了麦克风：按需检查/请求麦克风权限（拒授时不阻断录屏，仅提示并继续录画面+系统音）
+        if config.recordMicrophone {
+            let status = AVCaptureDevice.authorizationStatus(for: .audio)
+            if status == .notDetermined {
+                let hostScreenID = hostScreen.displayID
+                AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                    Task { @MainActor in
+                        if !granted {
+                            ToastHUD.show("未授予麦克风权限，本次仅录制画面与系统声音", duration: 2.6)
+                        }
+                        guard let self,
+                              let resolvedScreen = NSScreen.screens.first(where: { $0.displayID == hostScreenID })
+                                ?? NSScreen.main ?? NSScreen.screens.first else {
+                            self?.releaseIfIdle()
+                            return
+                        }
+                        self.beginWithCountdownIfNeeded(target: target, hostScreen: resolvedScreen, borderRect: borderRect, badgeTitle: badgeTitle)
+                    }
+                }
+                return
+            } else if status == .denied || status == .restricted {
+                config.recordMicrophone = false
+                ToastHUD.show("麦克风未授权（可在系统设置开启），本次仅录制画面与系统声音", duration: 2.6)
+            }
+        }
 
         // 若为单窗口录制：立即置前目标窗口，并按设置自动隐藏其他应用
         if case .window(_, let ownerPID, _, _, let winTitle) = target {

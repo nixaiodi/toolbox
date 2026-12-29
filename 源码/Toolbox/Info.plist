@@ -26,6 +26,8 @@
 	<true/>
 	<key>NSAccessibilityUsageDescription</key>
 	<string>工具箱需要辅助功能权限来检测窗口位置和拦截快捷键操作。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>工具箱需要麦克风权限以在屏幕录制时录制您的声音。</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Toolbox. All rights reserved.</string>
 </dict>

@@ -84,7 +84,7 @@ struct ScreenRecordingPolicyTests {
         let vAfter2 = clock.adjustTimestamp(t(21.0), isVideo: true)
         check(vAfter2 != nil && abs(vAfter2!.seconds - 13.0) < 0.001, "第二次暂停累计偏移 8s -> 13.0s")
 
-        // 6. 窗口候选过滤（排除迷你辅助窗与自身进程）
+        // 6. 窗口候选过滤（排除迷你辅助窗、系统壳与自身进程）
         check(
             ScreenRecordingPolicy.isValidWindowCandidate(layer: 0, width: 1200, height: 800, alpha: 1.0, isSelfProcess: false),
             "正常应用窗口应通过过滤"
@@ -101,6 +101,25 @@ struct ScreenRecordingPolicyTests {
             !ScreenRecordingPolicy.isValidWindowCandidate(layer: 0, width: 800, height: 600, alpha: 1.0, isSelfProcess: true),
             "工具箱自身窗口应被过滤"
         )
+        check(
+            ScreenRecordingPolicy.isExcludedSystemWindowBundleID("com.apple.ControlCenter"),
+            "系统控制中心应被排除"
+        )
+        check(
+            !ScreenRecordingPolicy.isExcludedSystemWindowBundleID("com.tencent.WeWorkMac"),
+            "企业微信不应被排除"
+        )
+
+        // 6b. 大选区确认条与尺寸标签必须避开刘海/菜单栏
+        let safe = CGRect(x: 0, y: 70, width: 1512, height: 874) // 底部 Dock=70, 顶部刘海菜单栏=38 (maxY=944 < 982)
+        let bigSel = CGRect(x: 20, y: 10, width: 1470, height: 950)
+        let barSize = CGSize(width: 220, height: 36)
+        let barOrigin = ScreenRecordingPolicy.regionActionBarOrigin(selection: bigSel, barSize: barSize, safeFrame: safe)
+        check(barOrigin.y >= safe.minY, "大选区确认条不得落入 Dock")
+        check(barOrigin.y + barSize.height <= safe.maxY, "大选区确认条不得进入刘海/菜单栏")
+        let badgeSize = CGSize(width: 110, height: 24)
+        let badgeOrigin = ScreenRecordingPolicy.regionSizeBadgeOrigin(selection: bigSel, badgeSize: badgeSize, safeFrame: safe)
+        check(badgeOrigin.y + badgeSize.height <= safe.maxY, "大选区尺寸标签不得进入刘海/菜单栏")
 
         // 7. 屏蔽列表匹配与规范化
         let normalized = ScreenRecordingPolicy.normalizedBlocklist([" com.apple.Notes ", "", "com.apple.notes", "com.tencent.xinWeChat"])

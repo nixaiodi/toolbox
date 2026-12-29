@@ -53,6 +53,7 @@ enum AppSettings {
   static let screenRecordFPS = "screenRecordFPS"
   static let screenRecordQuality = "screenRecordQuality"
   static let screenRecordSystemAudio = "screenRecordSystemAudio"
+  static let screenRecordMicrophone = "screenRecordMicrophone"
   static let screenRecordShowsCursor = "screenRecordShowsCursor"
   static let screenRecordExcludeSelf = "screenRecordExcludeSelf"
   static let screenRecordCountdown = "screenRecordCountdown"
