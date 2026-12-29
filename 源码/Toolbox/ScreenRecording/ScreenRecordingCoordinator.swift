@@ -1,0 +1,516 @@
+// Copyright 2026 Toolbox. All rights reserved.
+//
+// ScreenRecordingCoordinator.swift
+// 录屏会话总编排器（严格 0 驻留设计）：
+// - 平时未打开录屏时 `active` 恒为 nil，无常驻对象 / Stream / Timer / EventTap / 热键 / 缓存
+// - 打开后才创建会话实例，结束/取消/休眠/退出/关闭预览窗后彻底销毁归零
+
+import AppKit
+import Darwin
+import Foundation
+
+@MainActor
+final class ScreenRecordingCoordinator {
+
+    /// 当前活跃的录屏会话（平时恒为 nil，零驻留）
+    nonisolated(unsafe) static private(set) var active: ScreenRecordingCoordinator?
+    /// 仅在录制期间指向当前引擎，供 SIGTERM / applicationWillTerminate 无锁安全同步收尾
+    nonisolated(unsafe) static private(set) var activeService: ScreenRecordingService?
+
+    /// 供设置页在不启动录屏的情况下直接打开「录制设置与屏蔽列表」弹窗（关闭即释放）
+    private static var standaloneSettingsWindow: ScreenRecordingSettingsWindowController?
+
+    static var isActivelyRecording: Bool {
+        guard let cur = active else { return false }
+        return cur.state == .recording || cur.state == .paused || cur.state == .finalizing
+    }
+
+    static var currentElapsedFormatted: String {
+        guard let cur = active, let svc = cur.service else { return "00:00" }
+        return ScreenRecordingPolicy.formatDuration(svc.currentElapsedSeconds)
+    }
+
+    static func openLauncher(settings: SettingsService) {
+        if let existing = active {
+            if let launcher = existing.launcherPanel {
+                NSApp.activate(ignoringOtherApps: true)
+                launcher.makeKeyAndOrderFront(nil)
+            } else if existing.state == .recording || existing.state == .paused {
+                ToastHUD.show("正在录屏中，请先停止当前录制")
+            } else if let preview = existing.previewPanel {
+                NSApp.activate(ignoringOtherApps: true)
+                preview.makeKeyAndOrderFront(nil)
+            }
+            return
+        }
+        guard !settings.isCleaningModeActive else { return }
+        let coord = ScreenRecordingCoordinator(settings: settings)
+        active = coord
+        coord.showLauncher()
+    }
+
+    /// 菜单栏右键菜单便捷入口：正在录屏时直接停止保存，否则弹出启动选择面板。
+    static func toggleFromMenuBar(settings: SettingsService) {
+        if let existing = active, existing.state == .recording || existing.state == .paused {
+            existing.stopAndSave()
+        } else {
+            openLauncher(settings: settings)
+        }
+    }
+
+    /// 供截图选区工具栏调用：直接以当前选区启动区域录屏。
+    static func startRegionDirectly(
+        globalRect: CGRect,
+        screen: NSScreen,
+        displayID: CGDirectDisplayID,
+        scaleFactor: CGFloat,
+        settings: SettingsService
+    ) {
+        if let existing = active, existing.state == .recording || existing.state == .paused {
+            ToastHUD.show("正在录屏中，请先停止当前录制")
+            return
+        }
+        active?.forceCleanupAll()
+        let coord = ScreenRecordingCoordinator(settings: settings)
+        active = coord
+        let target = RecordingTarget.region(
+            displayID: displayID,
+            globalRect: globalRect,
+            screenFrame: screen.frame,
+            scaleFactor: scaleFactor
+        )
+        coord.beginWithCountdownIfNeeded(target: target, hostScreen: screen, borderRect: globalRect)
+    }
+
+    static func openSettings(settings: SettingsService) {
+        if standaloneSettingsWindow == nil {
+            let ctrl = ScreenRecordingSettingsWindowController()
+            ctrl.onClose = {
+                standaloneSettingsWindow = nil
+            }
+            standaloneSettingsWindow = ctrl
+        }
+        standaloneSettingsWindow?.show(settingsService: settings)
+    }
+
+    /// 供 AppDelegate.applicationWillTerminate 与 SIGTERM 调用的有界同步收尾。
+    nonisolated static func stopSynchronouslyForTermination() {
+        activeService?.finishSynchronouslyForTermination(timeout: 1.8)
+    }
+
+    // MARK: - 实例状态（仅会话期存在）
+
+    private weak var settings: SettingsService?
+    private(set) var state: RecordingState = .idle
+    private var service: ScreenRecordingService?
+    private var launcherPanel: ScreenRecordingLauncherPanel?
+    private var regionPicker: ScreenRecordingRegionPicker?
+    private var windowPicker: ScreenRecordingWindowPicker?
+    private var borderPanel: ScreenRecordingBorderPanel?
+    private var countdownPanel: ScreenRecordingCountdownPanel?
+    private var controlPanel: ScreenRecordingControlPanel?
+    private var previewPanel: ScreenRecordingPreviewPanel?
+    private var settingsWindow: ScreenRecordingSettingsWindowController?
+    private var timer: Timer?
+    private var countdownTimer: Timer?
+    private var sleepObserver: NSObjectProtocol?
+    private var sleepAssertion: NSObjectProtocol?
+    private var permissionGate: PermissionGate?
+
+    private init(settings: SettingsService) {
+        self.settings = settings
+    }
+
+    // MARK: - 1. 启动选择面板
+
+    private func showLauncher() {
+        guard let settings else { releaseIfIdle(); return }
+        state = .selecting
+        let displays = ScreenRecordingService.fetchDisplays()
+        guard !displays.isEmpty else {
+            ToastHUD.show("未检测到可用显示器")
+            releaseIfIdle()
+            return
+        }
+        let panel = ScreenRecordingLauncherPanel(
+            displays: displays,
+            settingsService: settings,
+            onSelectDisplay: { [weak self] info in
+                self?.handlePickDisplay(info)
+            },
+            onSelectRegion: { [weak self] in
+                self?.handlePickRegion()
+            },
+            onSelectWindow: { [weak self] in
+                self?.handlePickWindow()
+            },
+            onOpenSettings: { [weak self] in
+                self?.openSettingsInsideSession()
+            },
+            onClose: { [weak self] in
+                self?.forceCleanupAll()
+            }
+        )
+        launcherPanel = panel
+        panel.present()
+    }
+
+    private func openSettingsInsideSession() {
+        guard let settings else { return }
+        if settingsWindow == nil {
+            let ctrl = ScreenRecordingSettingsWindowController()
+            ctrl.onClose = { [weak self] in
+                self?.settingsWindow = nil
+            }
+            settingsWindow = ctrl
+        }
+        settingsWindow?.show(settingsService: settings)
+    }
+
+    private func dismissLauncher() {
+        launcherPanel?.dismiss()
+        launcherPanel = nil
+    }
+
+    private func handlePickDisplay(_ info: RecordingDisplayInfo) {
+        dismissLauncher()
+        let screen = NSScreen.screens.first(where: { $0.displayID == info.id }) ?? NSScreen.main ?? NSScreen.screens.first
+        guard let screen else {
+            releaseIfIdle()
+            return
+        }
+        let target = RecordingTarget.display(displayID: info.id, frame: info.frame, scaleFactor: info.scaleFactor)
+        beginWithCountdownIfNeeded(target: target, hostScreen: screen, borderRect: nil)
+    }
+
+    private func handlePickRegion() {
+        dismissLauncher()
+        let picker = ScreenRecordingRegionPicker()
+        picker.onConfirm = { [weak self] globalRect, screen, displayID, scale in
+            self?.regionPicker = nil
+            let target = RecordingTarget.region(
+                displayID: displayID,
+                globalRect: globalRect,
+                screenFrame: screen.frame,
+                scaleFactor: scale
+            )
+            self?.beginWithCountdownIfNeeded(target: target, hostScreen: screen, borderRect: globalRect)
+        }
+        picker.onCancel = { [weak self] in
+            self?.regionPicker = nil
+            self?.releaseIfIdle()
+        }
+        regionPicker = picker
+        picker.start()
+    }
+
+    private func handlePickWindow() {
+        dismissLauncher()
+        let picker = ScreenRecordingWindowPicker()
+        picker.onSelectWindow = { [weak self] candidate in
+            self?.windowPicker = nil
+            let screen = NSScreen.screens.first(where: { $0.frame.intersects(candidate.globalRect) }) ?? NSScreen.main ?? NSScreen.screens.first
+            guard let screen else {
+                self?.releaseIfIdle()
+                return
+            }
+            let target = RecordingTarget.window(
+                windowID: candidate.windowID,
+                frame: candidate.globalRect,
+                scaleFactor: candidate.scaleFactor,
+                title: candidate.title
+            )
+            self?.beginWithCountdownIfNeeded(target: target, hostScreen: screen, borderRect: candidate.globalRect)
+        }
+        picker.onCancel = { [weak self] in
+            self?.windowPicker = nil
+            self?.releaseIfIdle()
+        }
+        windowPicker = picker
+        picker.start()
+    }
+
+    // MARK: - 2. 权限检查 + 倒数 + 正式录屏
+
+    private func beginWithCountdownIfNeeded(target: RecordingTarget, hostScreen: NSScreen, borderRect: CGRect?) {
+        // 复用现有屏幕录制权限门禁，不新增任何 Info.plist 权限键
+        if !CGPreflightScreenCaptureAccess() {
+            let gate = PermissionGate()
+            gate.onAbandon = { [weak self] in
+                self?.permissionGate = nil
+                self?.releaseIfIdle()
+            }
+            self.permissionGate = gate
+            _ = gate.ensure { [weak self] in
+                self?.permissionGate = nil
+                self?.beginWithCountdownIfNeeded(target: target, hostScreen: hostScreen, borderRect: borderRect)
+            } onGranted: { [weak self] in
+                self?.permissionGate = nil
+                self?.beginWithCountdownIfNeeded(target: target, hostScreen: hostScreen, borderRect: borderRect)
+            }
+            return
+        }
+
+        settingsWindow?.close()
+        settingsWindow = nil
+
+        guard let settings else { releaseIfIdle(); return }
+        let config = RecordingConfig.from(settings: settings)
+        let countdown = config.countdownSeconds
+
+        if countdown > 0 {
+            let hostScreenID = hostScreen.displayID
+            let panel = ScreenRecordingCountdownPanel(screen: hostScreen)
+            var remaining = countdown
+            panel.update(seconds: remaining)
+            panel.orderFront(nil)
+            countdownPanel = panel
+            state = .countdown(remaining: remaining)
+            let cTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] t in
+                Task { @MainActor in
+                    guard let self else { t.invalidate(); return }
+                    remaining -= 1
+                    if remaining <= 0 {
+                        t.invalidate()
+                        self.countdownTimer = nil
+                        self.countdownPanel?.orderOut(nil)
+                        self.countdownPanel?.close()
+                        self.countdownPanel = nil
+                        guard let resolvedScreen = NSScreen.screens.first(where: { $0.displayID == hostScreenID })
+                                ?? NSScreen.main ?? NSScreen.screens.first else {
+                            self.releaseIfIdle()
+                            return
+                        }
+                        self.startCapture(target: target, config: config, hostScreen: resolvedScreen, borderRect: borderRect)
+                    } else {
+                        self.state = .countdown(remaining: remaining)
+                        self.countdownPanel?.update(seconds: remaining)
+                    }
+                }
+            }
+            countdownTimer = cTimer
+        } else {
+            startCapture(target: target, config: config, hostScreen: hostScreen, borderRect: borderRect)
+        }
+    }
+
+    private func startCapture(target: RecordingTarget, config: RecordingConfig, hostScreen: NSScreen, borderRect: CGRect?) {
+        // 先创建穿透边框与悬浮控制条（拿到 windowNumber，供排除自身窗口列表使用）
+        var excludedWinNums: [Int] = []
+        if let rect = borderRect {
+            let border = ScreenRecordingBorderPanel(globalRect: rect)
+            border.orderFront(nil)
+            borderPanel = border
+            if border.windowNumber > 0 {
+                excludedWinNums.append(border.windowNumber)
+            }
+        }
+
+        let control = ScreenRecordingControlPanel(near: hostScreen)
+        control.onTogglePause = { [weak self] in self?.togglePause() }
+        control.onStop = { [weak self] in self?.stopAndSave() }
+        control.onCancel = { [weak self] in self?.cancelAndDiscard() }
+        control.update(elapsed: 0, paused: false)
+        control.orderFront(nil)
+        controlPanel = control
+        if control.windowNumber > 0 {
+            excludedWinNums.append(control.windowNumber)
+        }
+
+        // 防睡眠断言（仅录屏会话期持有，停止即释放）
+        sleepAssertion = ProcessInfo.processInfo.beginActivity(
+            options: [.idleSystemSleepDisabled, .idleDisplaySleepDisabled],
+            reason: "工具箱正在进行屏幕录制"
+        )
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.stopAndSave(unexpected: true, notice: "系统即将休眠，已自动保存录屏")
+            }
+        }
+
+        let svc = ScreenRecordingService()
+        svc.onLog = { msg in Logger.info(msg, module: "ScreenRecording") }
+        svc.onUnexpectedStop = { [weak self] err in
+            self?.stopAndSave(unexpected: true, notice: "录制已结束：\(err.localizedDescription)")
+        }
+        service = svc
+        Self.activeService = svc
+        state = .recording
+
+        startDurationTimer()
+
+        Task {
+            do {
+                _ = try await svc.start(
+                    target: target,
+                    config: config,
+                    excludedOverlayWindowNumbers: excludedWinNums
+                )
+            } catch {
+                Logger.warning("启动录屏失败：\(error.localizedDescription)", module: "ScreenRecording")
+                ToastHUD.show("启动录屏失败：\(error.localizedDescription)", duration: 3.0)
+                self.forceCleanupAll()
+            }
+        }
+    }
+
+    // MARK: - 3. 会话控制
+
+    private func togglePause() {
+        guard let svc = service else { return }
+        if state == .recording {
+            svc.pause()
+            state = .paused
+            stopDurationTimer()
+            controlPanel?.update(elapsed: svc.currentElapsedSeconds, paused: true)
+        } else if state == .paused {
+            svc.resume()
+            state = .recording
+            startDurationTimer()
+            controlPanel?.update(elapsed: svc.currentElapsedSeconds, paused: false)
+        }
+    }
+
+    func stopAndSave(unexpected: Bool = false, notice: String? = nil) {
+        guard state == .recording || state == .paused, let svc = service else {
+            return
+        }
+        state = .finalizing
+        stopDurationTimer()
+        let showPreview = settings?.screenRecordShowPreview ?? true
+        teardownCaptureUI()
+        releaseSleepHooks()
+
+        Task {
+            do {
+                let result = try await svc.stopAndFinalize(unexpected: unexpected, notice: notice)
+                self.service = nil
+                Self.activeService = nil
+                if let notice, !notice.isEmpty {
+                    ToastHUD.show(notice, duration: 2.8)
+                } else if !showPreview {
+                    ToastHUD.show("✓ 录屏已保存：\(result.fileURL.lastPathComponent)", duration: 2.6)
+                }
+                if showPreview {
+                    self.presentPreview(result: result)
+                } else {
+                    self.releaseIfIdle()
+                }
+            } catch {
+                self.service = nil
+                Self.activeService = nil
+                ToastHUD.show(error.localizedDescription, duration: 2.8)
+                self.releaseIfIdle()
+            }
+        }
+    }
+
+    private func cancelAndDiscard() {
+        guard let svc = service else {
+            forceCleanupAll()
+            return
+        }
+        state = .finalizing
+        stopDurationTimer()
+        teardownCaptureUI()
+        releaseSleepHooks()
+        Task {
+            await svc.cancelAndDiscard()
+            self.service = nil
+            Self.activeService = nil
+            ToastHUD.show("已取消录屏", duration: 1.6)
+            self.releaseIfIdle()
+        }
+    }
+
+    // MARK: - 4. 预览悬浮窗与彻底释放
+
+    private func presentPreview(result: RecordingCompletedResult) {
+        state = .idle
+        let panel = ScreenRecordingPreviewPanel(result: result)
+        panel.onClose = { [weak self] in
+            self?.previewPanel = nil
+            self?.releaseIfIdle()
+        }
+        previewPanel = panel
+        panel.present()
+    }
+
+    private func startDurationTimer() {
+        stopDurationTimer()
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] t in
+            Task { @MainActor in
+                guard let self, let svc = self.service, self.state == .recording else {
+                    t.invalidate()
+                    return
+                }
+                self.controlPanel?.update(elapsed: svc.currentElapsedSeconds, paused: false)
+            }
+        }
+    }
+
+    private func stopDurationTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func teardownCaptureUI() {
+        countdownTimer?.invalidate()
+        countdownTimer = nil
+        countdownPanel?.orderOut(nil)
+        countdownPanel?.close()
+        countdownPanel = nil
+        borderPanel?.orderOut(nil)
+        borderPanel?.close()
+        borderPanel = nil
+        controlPanel?.orderOut(nil)
+        controlPanel?.close()
+        controlPanel = nil
+    }
+
+    private func releaseSleepHooks() {
+        if let obs = sleepObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            sleepObserver = nil
+        }
+        if let act = sleepAssertion {
+            ProcessInfo.processInfo.endActivity(act)
+            sleepAssertion = nil
+        }
+    }
+
+    private func forceCleanupAll() {
+        dismissLauncher()
+        regionPicker?.stop()
+        regionPicker = nil
+        windowPicker?.stop()
+        windowPicker = nil
+        settingsWindow?.close()
+        settingsWindow = nil
+        permissionGate?.cancelOnboarding()
+        permissionGate = nil
+        stopDurationTimer()
+        teardownCaptureUI()
+        releaseSleepHooks()
+        if let svc = service {
+            service = nil
+            Self.activeService = nil
+            Task { await svc.cancelAndDiscard() }
+        }
+        previewPanel?.tearDown()
+        previewPanel = nil
+        releaseIfIdle()
+    }
+
+    private func releaseIfIdle() {
+        state = .idle
+        malloc_zone_pressure_relief(nil, 0)
+        if previewPanel == nil, launcherPanel == nil, regionPicker == nil, windowPicker == nil, service == nil {
+            if Self.active === self {
+                Self.active = nil
+            }
+        }
+    }
+}

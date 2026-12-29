@@ -116,6 +116,42 @@ class SettingsService: ObservableObject {
     }
   }
 
+  // MARK: - 录屏（按需启动，平时零驻留）
+
+  @Published var screenRecordContainer: String {
+    didSet { UserDefaults.standard.set(screenRecordContainer, forKey: AppSettings.screenRecordContainer) }
+  }
+  @Published var screenRecordCodec: String {
+    didSet { UserDefaults.standard.set(screenRecordCodec, forKey: AppSettings.screenRecordCodec) }
+  }
+  @Published var screenRecordFPS: Int {
+    didSet { UserDefaults.standard.set(screenRecordFPS, forKey: AppSettings.screenRecordFPS) }
+  }
+  @Published var screenRecordQuality: String {
+    didSet { UserDefaults.standard.set(screenRecordQuality, forKey: AppSettings.screenRecordQuality) }
+  }
+  @Published var screenRecordSystemAudio: Bool {
+    didSet { UserDefaults.standard.set(screenRecordSystemAudio, forKey: AppSettings.screenRecordSystemAudio) }
+  }
+  @Published var screenRecordShowsCursor: Bool {
+    didSet { UserDefaults.standard.set(screenRecordShowsCursor, forKey: AppSettings.screenRecordShowsCursor) }
+  }
+  @Published var screenRecordExcludeSelf: Bool {
+    didSet { UserDefaults.standard.set(screenRecordExcludeSelf, forKey: AppSettings.screenRecordExcludeSelf) }
+  }
+  @Published var screenRecordCountdown: Int {
+    didSet { UserDefaults.standard.set(screenRecordCountdown, forKey: AppSettings.screenRecordCountdown) }
+  }
+  @Published var screenRecordShowPreview: Bool {
+    didSet { UserDefaults.standard.set(screenRecordShowPreview, forKey: AppSettings.screenRecordShowPreview) }
+  }
+  @Published var screenRecordOutputDir: String {
+    didSet { UserDefaults.standard.set(screenRecordOutputDir, forKey: AppSettings.screenRecordOutputDir) }
+  }
+  @Published var screenRecordExcludedApps: [String] {
+    didSet { UserDefaults.standard.set(screenRecordExcludedApps, forKey: AppSettings.screenRecordExcludedApps) }
+  }
+
   // MARK: - 剪贴板（晾衣绳版）
 
   /// 剪贴板总开关（默认 true；关闭即完全销毁监听、热键与面板，零驻留）
@@ -249,6 +285,18 @@ class SettingsService: ObservableObject {
     self.enableScreenshot = UserDefaults.standard.object(forKey: AppSettings.enableScreenshot) as? Bool ?? true
     let savedShotRetention = UserDefaults.standard.object(forKey: AppSettings.screenshotRetentionDays) as? Int
     self.screenshotRetentionDays = RetentionCleanupPeriod.from(rawDays: savedShotRetention)
+    self.screenRecordContainer = UserDefaults.standard.string(forKey: AppSettings.screenRecordContainer) ?? RecordingContainer.mp4.rawValue
+    self.screenRecordCodec = UserDefaults.standard.string(forKey: AppSettings.screenRecordCodec) ?? RecordingCodec.hevc.rawValue
+    let savedFPS = UserDefaults.standard.object(forKey: AppSettings.screenRecordFPS) as? Int
+    self.screenRecordFPS = savedFPS == 30 ? 30 : 60
+    self.screenRecordQuality = UserDefaults.standard.string(forKey: AppSettings.screenRecordQuality) ?? RecordingQuality.medium.rawValue
+    self.screenRecordSystemAudio = UserDefaults.standard.object(forKey: AppSettings.screenRecordSystemAudio) as? Bool ?? true
+    self.screenRecordShowsCursor = UserDefaults.standard.object(forKey: AppSettings.screenRecordShowsCursor) as? Bool ?? true
+    self.screenRecordExcludeSelf = UserDefaults.standard.object(forKey: AppSettings.screenRecordExcludeSelf) as? Bool ?? true
+    self.screenRecordCountdown = UserDefaults.standard.object(forKey: AppSettings.screenRecordCountdown) as? Int ?? 0
+    self.screenRecordShowPreview = UserDefaults.standard.object(forKey: AppSettings.screenRecordShowPreview) as? Bool ?? true
+    self.screenRecordOutputDir = UserDefaults.standard.string(forKey: AppSettings.screenRecordOutputDir) ?? ""
+    self.screenRecordExcludedApps = UserDefaults.standard.stringArray(forKey: AppSettings.screenRecordExcludedApps) ?? []
     self.enableClipboard = UserDefaults.standard.object(forKey: AppSettings.enableClipboard) as? Bool ?? true
     self.enableClipboardText = UserDefaults.standard.object(forKey: AppSettings.enableClipboardText) as? Bool ?? true
     self.enableClipboardLinks = UserDefaults.standard.object(forKey: AppSettings.enableClipboardLinks) as? Bool ?? true

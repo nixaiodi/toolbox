@@ -125,6 +125,15 @@ swiftc \
 "$LONG_SCREENSHOT_TEST_BINARY"
 rm -f "$LONG_SCREENSHOT_TEST_BINARY"
 
+# Run the screen recording policy gate（录屏偶数尺寸/码率/双轨暂停偏移/屏蔽列表门禁）.
+SCREEN_RECORD_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-screen-recording-tests"
+swiftc \
+  "$SRC_DIR/ScreenRecording/ScreenRecordingPolicy.swift" \
+  "$TEST_DIR/ScreenRecordingPolicyTests.swift" \
+  -o "$SCREEN_RECORD_TEST_BINARY"
+"$SCREEN_RECORD_TEST_BINARY"
+rm -f "$SCREEN_RECORD_TEST_BINARY"
+
 # Run the pure compatibility regression check before touching the running app.
 # This protects the Xiaomi jump-peek rule from being silently removed during
 # later EdgeDock refactors.
@@ -485,6 +494,11 @@ swiftc \
   -framework FinderSync \
   -framework Metal \
   -framework MetalKit \
+  -framework AVFoundation \
+  -framework AVKit \
+  -framework CoreMedia \
+  -framework CoreVideo \
+  -framework VideoToolbox \
   "${SWIFT_OPTS[@]}" \
   -o "$BINARY" \
   "${SOURCES[@]}"

@@ -56,6 +56,16 @@ final class ScreenshotModule {
         coordinator.onFeedback = { message in
             ToastHUD.show(message, duration: 2.2)
         }
+        coordinator.onStartRecording = { [weak self] globalRect, screen, displayID, scale in
+            guard let settings = self?.settings else { return }
+            ScreenRecordingCoordinator.startRegionDirectly(
+                globalRect: globalRect,
+                screen: screen,
+                displayID: displayID,
+                scaleFactor: scale,
+                settings: settings
+            )
+        }
         coordinator.pinController = pins
         // BUG-2e（2026-09-20）：用户在权限引导窗点 × 放弃时，必须结束这次
         // "已开始"的会话——否则 coordinator.isActive 永真，截图热键被

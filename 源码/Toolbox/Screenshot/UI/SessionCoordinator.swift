@@ -7,6 +7,8 @@ final class SessionCoordinator {
 
     /// 由 App 壳注入：发起权限引导，授权后回调继续
     var onPermissionRequest: ((@escaping @MainActor () -> Void) -> Void)?
+    /// 可选：用户在框选工具栏点击「录屏」时交由宿主转入区域录屏会话
+    var onStartRecording: ((CGRect, NSScreen, CGDirectDisplayID, CGFloat) -> Void)?
     /// 错误/引导提示回调（由宿主注入 ToastHUD；成功导出仍保持零提示）
     var onFeedback: ((String) -> Void)?
 
@@ -340,6 +342,7 @@ final class SessionCoordinator {
             ocr: { [weak self, weak view] in self?.ocrActive(from: view) },
             translate: { [weak self, weak view] in self?.translateActive(from: view) },
             longScreenshot: { [weak self, weak view] in self?.beginLongScreenshot(from: view) },
+            recordRegion: { [weak self, weak view] in self?.beginRegionRecording(from: view) },
             // F4-14：工具栏按钮绑定它自己那块屏的视图——此前走全局 activeView，
             // 跨屏框选后点「复制」会去读另一块屏的空选区 → 导出失败、粘贴仍是上一张。
             pin: { [weak self, weak view] in self?.exportActive(.pin, from: view) },
@@ -812,6 +815,29 @@ final class SessionCoordinator {
         }
         longEditor = editor
         editor.present(result: result, on: screen)
+    }
+
+    private func beginRegionRecording(from source: SelectionView? = nil) {
+        HUD.dismiss()
+        guard let view = resolveExportView(preferred: source),
+              let sel = view.confirmedRect,
+              sel.width >= 32, sel.height >= 32,
+              let window = view.window else {
+            onFeedback?("请先框选需要录制的区域")
+            return
+        }
+        let globalSel = Self.globalRect(fromViewRect: sel, in: window)
+        let screen = NSScreen.screens.first { $0.frame.intersects(globalSel) }
+            ?? window.screen ?? NSScreen.main ?? NSScreen.screens.first
+        guard let screen else {
+            onFeedback?("未找到选区所在显示器")
+            return
+        }
+        let displayID = view.frozenFrame.displayID
+        let scaleFactor = view.frozenFrame.actualScale(viewSize: view.bounds.size)
+        let callback = onStartRecording
+        teardown()
+        callback?(globalSel, screen, displayID, scaleFactor)
     }
 
     // MARK: - 会话收尾（幂等）

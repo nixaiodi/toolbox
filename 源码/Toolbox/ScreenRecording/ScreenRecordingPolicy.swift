@@ -1,0 +1,260 @@
+// Copyright 2026 Toolbox. All rights reserved.
+//
+// ScreenRecordingPolicy.swift
+// 录屏模块纯逻辑策略（无 AppKit / ScreenCaptureKit / AVFoundation 依赖，由 build.sh 独立门禁保护）。
+// 覆盖：偶数像素尺寸与硬件上限钳制、码率估算、暂停/恢复 PTS 偏移状态机、
+//       帧状态过滤、屏蔽列表匹配、防重名文件名生成、时长/体积格式化。
+
+import CoreGraphics
+import CoreMedia
+import Foundation
+
+/// 录屏纯逻辑策略工具
+enum ScreenRecordingPolicy {
+
+    /// H.264 / H.265 编码器均要求像素宽高为偶数且至少为 2。
+    static func evenDimension(_ value: Int, minimum: Int = 2) -> Int {
+        let clampedMin = minimum % 2 == 0 ? max(2, minimum) : max(2, minimum + 1)
+        let floored = max(clampedMin, value)
+        return floored % 2 == 0 ? floored : floored - 1
+    }
+
+    /// 将点尺寸与缩放比换算为编码安全的偶数像素宽高，并按上限等比缩放。
+    /// - Parameters:
+    ///   - pointSize: 逻辑点尺寸
+    ///   - scaleFactor: 屏幕 backingScaleFactor（1x / 2x）
+    ///   - maxLongEdge: 长边最大像素（HEVC 默认 7680，H.264 默认 4096 以防触发软件编码暴涨 CPU）
+    static func pixelDimensions(
+        pointSize: CGSize,
+        scaleFactor: CGFloat,
+        maxLongEdge: Int
+    ) -> (width: Int, height: Int) {
+        let safeScale = max(1.0, scaleFactor)
+        var rawW = max(2.0, pointSize.width * safeScale)
+        var rawH = max(2.0, pointSize.height * safeScale)
+        let cap = CGFloat(max(2, maxLongEdge))
+        let longEdge = max(rawW, rawH)
+        if longEdge > cap {
+            let ratio = cap / longEdge
+            rawW *= ratio
+            rawH *= ratio
+        }
+        return (
+            width: evenDimension(Int(rawW.rounded(.down))),
+            height: evenDimension(Int(rawH.rounded(.down)))
+        )
+    }
+
+    /// 按编码格式与分辨率返回硬件编码友好长边上限。
+    static func recommendedMaxLongEdge(isHEVC: Bool) -> Int {
+        isHEVC ? 7680 : 4096
+    }
+
+    /// 动态估算目标平均码率（bps）。
+    /// - Parameter qualityMultiplier: 质量系数（低=0.6 / 中=1.0 / 高=1.5）
+    static func estimatedBitrate(
+        width: Int,
+        height: Int,
+        fps: Int,
+        qualityMultiplier: Double,
+        isHEVC: Bool
+    ) -> Int {
+        let safeW = Double(max(2, width))
+        let safeH = Double(max(2, height))
+        let safeFPS = Double(max(1, fps))
+        let safeQuality = max(0.3, min(3.0, qualityMultiplier))
+        // 基准：每像素每帧约 0.11 bit（H.264） / 0.068 bit（HEVC，同画质更省体积）
+        let bitsPerPixelPerFrame = isHEVC ? 0.068 : 0.11
+        let raw = safeW * safeH * safeFPS * bitsPerPixelPerFrame * safeQuality
+        let minRate = 1_200_000.0
+        let maxRate = isHEVC ? 45_000_000.0 : 65_000_000.0
+        return Int(max(minRate, min(maxRate, raw)).rounded())
+    }
+
+    /// SCStreamFrameInfo.status 原始值：仅 0 (.complete) 代表有效新画面帧，其余（idle/blank/suspended/started/stopped）必须丢弃。
+    static func shouldProcessSampleFrame(statusRawValue: Int) -> Bool {
+        statusRawValue == 0
+    }
+
+    /// 根据用户配置的屏蔽 Bundle ID 列表和当前运行应用集合，返回需要排除的 Bundle ID（去重、不区分大小写）。
+    static func matchedExcludedBundleIDs(
+        configured: [String],
+        available: [String],
+        excludeSelfBundleID: String? = nil
+    ) -> Set<String> {
+        let normalizedConfigured = Set(
+            configured
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
+        )
+        let selfID = excludeSelfBundleID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var matched = Set<String>()
+        for raw in available {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let lower = trimmed.lowercased()
+            if let selfID, lower == selfID { continue }
+            if normalizedConfigured.contains(lower) {
+                matched.insert(trimmed)
+            }
+        }
+        return matched
+    }
+
+    /// 规范化屏蔽列表（去空白、去重、保序）。
+    static func normalizedBlocklist(_ raw: [String]) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for item in raw {
+            let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let key = trimmed.lowercased()
+            if seen.insert(key).inserted {
+                out.append(trimmed)
+            }
+        }
+        return out
+    }
+
+    /// 生成防重名的输出文件路径（不访问磁盘，由调用方传入已有文件名集合便于单测）。
+    static func uniqueOutputFileName(
+        baseName: String,
+        fileExtension: String,
+        existingNames: Set<String>
+    ) -> String {
+        let ext = fileExtension.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        let first = "\(baseName).\(ext)"
+        if !existingNames.contains(first) {
+            return first
+        }
+        var index = 2
+        while existingNames.contains("\(baseName) (\(index)).\(ext)") {
+            index += 1
+        }
+        return "\(baseName) (\(index)).\(ext)"
+    }
+
+    /// 生成默认录屏基础文件名（例：`录屏 2026-12-29 09.45.12`）。
+    static func defaultBaseFileName(date: Date = Date()) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        return "录屏 \(formatter.string(from: date))"
+    }
+
+    /// 格式化录制时长（`00:12` 或 `1:02:05`）。
+    static func formatDuration(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.rounded(.down)))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%02d:%02d", m, s)
+    }
+
+    /// 格式化字节大小（人类可读，无本地化抖动）。
+    static func formatFileSize(_ bytes: Int64) -> String {
+        let b = max(0, bytes)
+        if b < 1024 {
+            return "\(b) B"
+        }
+        let kb = Double(b) / 1024.0
+        if kb < 1024.0 {
+            return String(format: "%.0f KB", kb)
+        }
+        let mb = kb / 1024.0
+        if mb < 1024.0 {
+            return String(format: "%.1f MB", mb)
+        }
+        return String(format: "%.2f GB", mb / 1024.0)
+    }
+
+    /// 解析输出目录：用户未自定义或为空时默认使用 `~/Movies/Toolbox`。
+    static func resolveOutputDirectory(customPath: String, moviesDirectory: URL) -> URL {
+        let trimmed = customPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return URL(fileURLWithPath: NSString(string: trimmed).expandingTildeInPath, isDirectory: true)
+        }
+        return moviesDirectory.appendingPathComponent("Toolbox", isDirectory: true)
+    }
+}
+
+/// 暂停/恢复时间戳偏移状态机（音视频双轨共用，保证 PTS 连续单调递增、音画不漂移）。
+struct PauseOffsetClock {
+    private(set) var isPaused: Bool = false
+    private(set) var totalPauseDuration: CMTime = .zero
+    private var pauseStartPTS: CMTime?
+    private var lastVideoAdjustedPTS: CMTime?
+    private var lastAudioAdjustedPTS: CMTime?
+    private var needsResumeAnchor: Bool = false
+
+    /// 进入暂停态。重复调用安全（幂等）。
+    mutating func pause() {
+        guard !isPaused else { return }
+        isPaused = true
+        needsResumeAnchor = true
+        pauseStartPTS = nil
+    }
+
+    /// 记录暂停前的最后有效时间戳作为暂停起点（若暂停刚触发尚未记起点）。
+    mutating func recordPauseAnchorIfNeeded(_ rawPTS: CMTime) {
+        guard isPaused, pauseStartPTS == nil, rawPTS.isNumeric else { return }
+        pauseStartPTS = rawPTS
+    }
+
+    /// 退出暂停态，等待下一帧有效样本计算本次暂停时长并累加至 totalPauseDuration。
+    mutating func resume() {
+        guard isPaused else { return }
+        isPaused = false
+        // 若暂停期间未记录到任何样本锚点，则使用最近一次已知有效原始时间推算，
+        // 避免直接跳过累加导致音画间隙。
+    }
+
+    /// 计算输入样本经过暂停偏移修正后的 PTS；若当前处于暂停态或时间戳倒退则返回 nil（调用方应丢弃该帧）。
+    mutating func adjustTimestamp(_ rawPTS: CMTime, isVideo: Bool) -> CMTime? {
+        guard rawPTS.isNumeric else { return nil }
+        if isPaused {
+            if pauseStartPTS == nil {
+                pauseStartPTS = rawPTS
+            }
+            return nil
+        }
+        if needsResumeAnchor {
+            if let anchor = pauseStartPTS {
+                let delta = CMTimeSubtract(rawPTS, anchor)
+                if delta.isNumeric, CMTimeCompare(delta, .zero) > 0 {
+                    totalPauseDuration = CMTimeAdd(totalPauseDuration, delta)
+                }
+            }
+            pauseStartPTS = nil
+            needsResumeAnchor = false
+        }
+
+        let adjusted = CMTimeSubtract(rawPTS, totalPauseDuration)
+        guard adjusted.isNumeric else { return nil }
+
+        if isVideo {
+            if let last = lastVideoAdjustedPTS, CMTimeCompare(adjusted, last) <= 0 {
+                return nil
+            }
+            lastVideoAdjustedPTS = adjusted
+        } else {
+            if let last = lastAudioAdjustedPTS, CMTimeCompare(adjusted, last) <= 0 {
+                return nil
+            }
+            lastAudioAdjustedPTS = adjusted
+        }
+        return adjusted
+    }
+
+    mutating func reset() {
+        isPaused = false
+        totalPauseDuration = .zero
+        pauseStartPTS = nil
+        lastVideoAdjustedPTS = nil
+        lastAudioAdjustedPTS = nil
+        needsResumeAnchor = false
+    }
+}

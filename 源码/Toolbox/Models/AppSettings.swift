@@ -46,6 +46,20 @@ enum AppSettings {
   /// 截图保存目录自动清理周期（天数：0=不清理 / 1 / 3 / 5 / 7 / 30，默认 0）
   static let screenshotRetentionDays = "screenshotRetentionDays"
 
+  // MARK: - 录屏（按需创建，平时零驻留）
+
+  static let screenRecordContainer = "screenRecordContainer"
+  static let screenRecordCodec = "screenRecordCodec"
+  static let screenRecordFPS = "screenRecordFPS"
+  static let screenRecordQuality = "screenRecordQuality"
+  static let screenRecordSystemAudio = "screenRecordSystemAudio"
+  static let screenRecordShowsCursor = "screenRecordShowsCursor"
+  static let screenRecordExcludeSelf = "screenRecordExcludeSelf"
+  static let screenRecordCountdown = "screenRecordCountdown"
+  static let screenRecordShowPreview = "screenRecordShowPreview"
+  static let screenRecordOutputDir = "screenRecordOutputDir"
+  static let screenRecordExcludedApps = "screenRecordExcludedApps"
+
   // MARK: - 调度中心关窗特效（实验）
 
   /// 调度中心关窗/退出 Metal 特效开关（默认 true）

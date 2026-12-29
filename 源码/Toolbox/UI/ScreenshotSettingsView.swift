@@ -25,6 +25,7 @@ struct ScreenshotSettingsView: View {
   var body: some View {
     VStack(spacing: 10) {
       enableCard
+      recordingCard
       if settingsService.enableScreenshot {
         hotkeyCard
         dataCard
@@ -70,6 +71,68 @@ struct ScreenshotSettingsView: View {
 
         GlassToggle(isOn: $settingsService.enableScreenshot)
           .accessibilityLabel("启用截图")
+      }
+      .padding(.horizontal, 16)
+      .padding(.vertical, 12)
+    }
+  }
+
+  // MARK: - 录屏入口卡片（平时零驻留，点击才创建会话）
+
+  private var recordingCard: some View {
+    glassCard("录屏") {
+      HStack {
+        HStack(spacing: 10) {
+          rowIcon("record.circle")
+          VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
+              Text("屏幕录制")
+                .font(.system(size: 13))
+                .foregroundColor(.white)
+              HelpTooltipButton(
+                title: "屏幕录制说明",
+                tips: [
+                  "不打开录屏时零常驻流、零定时器、零内存占用",
+                  "支持全屏 / 区域 / 单窗口录制与免驱动系统内录",
+                  "默认 H.265 硬编 + MP4 + 60fps，保存至 ~/Movies/Toolbox",
+                ]
+              )
+            }
+            let codecName = (RecordingCodec(rawValue: settingsService.screenRecordCodec) ?? .hevc).shortName
+            let formatName = (RecordingContainer(rawValue: settingsService.screenRecordContainer) ?? .mp4).displayName
+            Text("\(codecName) · \(settingsService.screenRecordFPS)fps · \(formatName)")
+              .font(.system(size: 10))
+              .foregroundColor(.white.opacity(0.6))
+          }
+        }
+
+        Spacer()
+
+        HStack(spacing: 6) {
+          Button {
+            ScreenRecordingCoordinator.openSettings(settings: settingsService)
+          } label: {
+            Text("设置")
+              .font(.system(size: 11, weight: .medium))
+              .foregroundColor(.white.opacity(0.85))
+              .padding(.horizontal, 10)
+              .padding(.vertical, 5)
+              .background(Capsule().fill(Color.white.opacity(0.11)))
+          }
+          .buttonStyle(.plain)
+
+          Button {
+            ScreenRecordingCoordinator.toggleFromMenuBar(settings: settingsService)
+          } label: {
+            Text(ScreenRecordingCoordinator.isActivelyRecording ? "停止" : "开始录屏")
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundColor(.white)
+              .padding(.horizontal, 11)
+              .padding(.vertical, 5)
+              .background(Capsule().fill(Color(red: 0.94, green: 0.27, blue: 0.27).opacity(0.9)))
+          }
+          .buttonStyle(.plain)
+        }
       }
       .padding(.horizontal, 16)
       .padding(.vertical, 12)

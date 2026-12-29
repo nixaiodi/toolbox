@@ -238,6 +238,18 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
       if hasShotEntry, let screenshot = ScreenshotModule.active {
         menu.addItem(screenshotMenuItem("区域截图", action: #selector(ScreenshotModule.captureRegion), module: screenshot))
       }
+      let recordTitle = MainActor.assumeIsolated {
+        ScreenRecordingCoordinator.isActivelyRecording
+          ? "停止录屏（\(ScreenRecordingCoordinator.currentElapsedFormatted)）"
+          : "录屏…"
+      }
+      let recordItem = NSMenuItem(
+        title: recordTitle,
+        action: #selector(toggleScreenRecordingAction),
+        keyEquivalent: ""
+      )
+      recordItem.target = self
+      menu.addItem(recordItem)
       if hasClipEntry {
         let clipItem = NSMenuItem(
           title: "打开剪贴板",
@@ -401,6 +413,13 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
   @objc private func toggleCleaningMode() {
     settingsService.isCleaningModeActive.toggle()
     Logger.info(settingsService.isCleaningModeActive ? "Cleaning mode engaged via menu" : "Cleaning mode dismissed via menu", module: "MenuBar")
+  }
+
+  /// 菜单栏右键「录屏…」/「停止录屏」入口（按需创建，平时零驻留）
+  @objc private func toggleScreenRecordingAction() {
+    MainActor.assumeIsolated {
+      ScreenRecordingCoordinator.toggleFromMenuBar(settings: settingsService)
+    }
   }
 
   /// 构造菜单栏图标：SF Symbol 画进固定 18×18 模板图。

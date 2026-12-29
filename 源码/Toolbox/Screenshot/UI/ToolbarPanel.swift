@@ -250,6 +250,7 @@ final class ToolbarView: NSView {
         var ocr: () -> Void = {}
         var translate: () -> Void = {}
         var longScreenshot: () -> Void = {}
+        var recordRegion: () -> Void = {}
         var pin: () -> Void = {}
         var download: () -> Void = {}                      // F4-12：原「存固定目录」升级为 NSSavePanel 自选位置
         var copy: () -> Void = {}
@@ -280,6 +281,7 @@ final class ToolbarView: NSView {
     private var ocrButton: GradientPillButton!
     private var translateButton: GradientPillButton!
     private var longScreenshotButton: NSButton!
+    private var recordRegionButton: NSButton!
 
     // —— 光谱主题资产 ——
     private enum HoverRole { case normal, cancel }
@@ -375,6 +377,15 @@ final class ToolbarView: NSView {
         longBtn.action = #selector(longScreenshotTapped)
         longScreenshotButton = longBtn
         mainStack.addArrangedSubview(longBtn)
+
+        let recordBtn = iconButton(symbol: "record.circle",
+                                   fallbackTitle: "录",
+                                   tip: "录屏：直接录制当前选区（H.265 / 60fps）",
+                                   size: 30)
+        recordBtn.contentTintColor = NSColor(srgbRed: 1.0, green: 0.42, blue: 0.40, alpha: 0.95)
+        recordBtn.action = #selector(recordRegionTapped)
+        recordRegionButton = recordBtn
+        mainStack.addArrangedSubview(recordBtn)
 
         let pinBtn = iconButton(symbol: "pin", fallbackTitle: "📌",
                                 tip: "贴图：钉在屏幕原位置（双击 / ⌘W 关闭）", size: 30)
@@ -611,6 +622,7 @@ final class ToolbarView: NSView {
         translateButton.alwaysPill = isTranslateMode
         if isTranslateMode { translateButton.layer?.backgroundColor = nil }
         longScreenshotButton?.isHidden = !showLongScreenshot
+        recordRegionButton?.isHidden = !showLongScreenshot
 
         // F4-12：二级选项面板开着 → 同步当前状态（滑条拖动中内部自行短路防打架）
         refreshState = ToolPanelState(colorIndex: colorIndex, width: strokeWidth,
@@ -820,6 +832,7 @@ final class ToolbarView: NSView {
     @objc private func ocrTapped()       { handlers.ocr() }
     @objc private func translateTapped() { handlers.translate() }
     @objc private func longScreenshotTapped() { handlers.longScreenshot() }
+    @objc private func recordRegionTapped()   { handlers.recordRegion() }
     @objc private func pinTapped()       { handlers.pin() }
     @objc private func downloadTapped()  { handlers.download() }
     @objc private func copyTapped()      { handlers.copy() }
