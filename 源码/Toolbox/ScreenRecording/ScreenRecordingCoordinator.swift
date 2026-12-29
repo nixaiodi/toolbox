@@ -112,7 +112,9 @@ final class ScreenRecordingCoordinator {
     private var countdownPanel: ScreenRecordingCountdownPanel?
     private var statusBarControl: ScreenRecordingStatusBarController?
     private var recordingHotkeys: ScreenRecordingHotkeys?
+    private var cornerCardPanel: ScreenRecordingCornerCardPanel?
     private var previewPanel: ScreenRecordingPreviewPanel?
+    private var lastHostScreenID: CGDirectDisplayID = CGMainDisplayID()
     private var settingsWindow: ScreenRecordingSettingsWindowController?
     private var timer: Timer?
     private var countdownTimer: Timer?
@@ -369,6 +371,9 @@ final class ScreenRecordingCoordinator {
             }
         }
 
+        // 记录本次录制所在显示器，完成后把右下角卡片放到同一块屏的右下角
+        lastHostScreenID = hostScreen.displayID
+
         // 时间、暂停/继续、结束按钮全部放到顶部菜单栏（导航栏）临时状态项中，结束即销毁
         let stopCombo = settings?.screenRecordStopHotkey ?? HotkeyCombo(keyCode: 18, modifiers: HotkeyCombo.command)
         let pauseCombo = settings?.screenRecordPauseHotkey ?? HotkeyCombo(keyCode: 19, modifiers: HotkeyCombo.command)
@@ -495,9 +500,31 @@ final class ScreenRecordingCoordinator {
         }
     }
 
-    // MARK: - 4. 预览悬浮窗与彻底释放
+    // MARK: - 4. 右下角悬浮缩略卡片 + 播放预览悬浮窗 + 彻底释放
 
     private func presentPreview(result: RecordingCompletedResult) {
+        state = .idle
+        let screen = NSScreen.screens.first(where: { $0.displayID == lastHostScreenID })
+            ?? NSScreen.main ?? NSScreen.screens.first
+        guard let screen else {
+            openFullPreviewWindow(result: result)
+            return
+        }
+        cornerCardPanel?.tearDown()
+        let card = ScreenRecordingCornerCardPanel(result: result, on: screen)
+        card.onOpenPreview = { [weak self] res in
+            self?.cornerCardPanel = nil
+            self?.openFullPreviewWindow(result: res)
+        }
+        card.onDismissOnly = { [weak self] in
+            self?.cornerCardPanel = nil
+            self?.releaseIfIdle()
+        }
+        cornerCardPanel = card
+        card.present()
+    }
+
+    private func openFullPreviewWindow(result: RecordingCompletedResult) {
         state = .idle
         let panel = ScreenRecordingPreviewPanel(result: result)
         panel.onClose = { [weak self] in
@@ -568,6 +595,8 @@ final class ScreenRecordingCoordinator {
             Self.activeService = nil
             Task { await svc.cancelAndDiscard() }
         }
+        cornerCardPanel?.tearDown()
+        cornerCardPanel = nil
         previewPanel?.tearDown()
         previewPanel = nil
         releaseIfIdle()
@@ -576,7 +605,7 @@ final class ScreenRecordingCoordinator {
     private func releaseIfIdle() {
         state = .idle
         malloc_zone_pressure_relief(nil, 0)
-        if previewPanel == nil, launcherPanel == nil, regionPicker == nil, service == nil {
+        if cornerCardPanel == nil, previewPanel == nil, launcherPanel == nil, regionPicker == nil, service == nil {
             if Self.active === self {
                 Self.active = nil
             }

@@ -145,7 +145,14 @@ struct ScreenRecordingPolicyTests {
             "不重名文件清理前导点号"
         )
 
-        // 8. 格式化与默认目录
+        // 8. 格式化、GIF 导出计划与默认目录
+        let gifShort = ScreenRecordingPolicy.gifExportPlan(pixelWidth: 1920, pixelHeight: 1080, durationSeconds: 5.0)
+        check(gifShort.width == 960 && gifShort.height == 540, "GIF 长边缩放至 960 并保持 16:9")
+        check(gifShort.frameCount == 50 && abs(gifShort.frameDelay - 0.1) < 0.001, "5s @ 10fps -> 50 帧 / 0.1s 间隔")
+        let gifLong = ScreenRecordingPolicy.gifExportPlan(pixelWidth: 800, pixelHeight: 600, durationSeconds: 120.0)
+        check(gifLong.width == 800 && gifLong.height == 600, "小于 960px 不放大")
+        check(gifLong.frameCount == 300, "超长视频 GIF 帧数钳制到上限 300 防爆内存")
+
         check(ScreenRecordingPolicy.formatDuration(0) == "00:00", "0s 格式")
         check(ScreenRecordingPolicy.formatDuration(65.9) == "01:05", "分秒向下取整")
         check(ScreenRecordingPolicy.formatDuration(3665) == "1:01:05", "超过 1 小时显示时分秒")

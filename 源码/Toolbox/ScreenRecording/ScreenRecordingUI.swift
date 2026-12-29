@@ -1094,7 +1094,355 @@ final class ScreenRecordingCountdownPanel: NSPanel {
     }
 }
 
-// MARK: - 5. 录制完成轻量预览浮窗（统一工具箱深色毛玻璃 + 静音提醒）
+// MARK: - 5. 录制完成右下角悬浮缩略卡片（单击预览 / 右键访达・转GIF・删除 / 10s自隐 / 悬停显示关闭）
+
+@MainActor
+final class ScreenRecordingCornerCardPanel: NSPanel {
+
+    private let result: RecordingCompletedResult
+    private let posterImageView = NSImageView()
+    private let closeButton = NSButton()
+    private let playBadge = NSImageView()
+    private let statusHintLabel = NSTextField(labelWithString: "")
+    private var autoDismissWorkItem: DispatchWorkItem?
+    private var isHovered = false
+    private var isMenuOpen = false
+    private var isDismissing = false
+
+    var onOpenPreview: ((RecordingCompletedResult) -> Void)?
+    var onDismissOnly: (() -> Void)?
+
+    init(result: RecordingCompletedResult, on screen: NSScreen) {
+        self.result = result
+        let size = NSSize(width: 258, height: 174)
+        let vf = screen.visibleFrame
+        let origin = CGPoint(x: vf.maxX - size.width - 18, y: vf.minY + 18)
+        super.init(
+            contentRect: NSRect(origin: origin, size: size),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        self.level = .floating
+        self.isOpaque = false
+        self.backgroundColor = .clear
+        self.hasShadow = true
+        self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+
+        let root = CornerCardHostView(frame: NSRect(origin: .zero, size: size))
+        root.material = .hudWindow
+        root.blendingMode = .behindWindow
+        root.state = .active
+        root.wantsLayer = true
+        root.layer?.cornerRadius = 14
+        root.layer?.masksToBounds = true
+        root.layer?.borderWidth = 0.6
+        root.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        root.onHoverChanged = { [weak self] hovering in
+            self?.handleHover(hovering)
+        }
+        root.onLeftClick = { [weak self] in
+            self?.openPreviewTapped()
+        }
+        root.onRightClick = { [weak self] event, view in
+            self?.showContextMenu(with: event, for: view)
+        }
+
+        // 上半部缩略图容器
+        let thumbBox = NSView()
+        thumbBox.wantsLayer = true
+        thumbBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.42).cgColor
+        thumbBox.layer?.cornerRadius = 9
+        thumbBox.layer?.masksToBounds = true
+        thumbBox.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(thumbBox)
+
+        posterImageView.imageScaling = .scaleProportionallyUpOrDown
+        posterImageView.translatesAutoresizingMaskIntoConstraints = false
+        thumbBox.addSubview(posterImageView)
+
+        playBadge.image = NSImage(systemSymbolName: "play.circle.fill", accessibilityDescription: "预览")
+        playBadge.contentTintColor = NSColor.white.withAlphaComponent(0.88)
+        playBadge.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 28, weight: .regular)
+        playBadge.translatesAutoresizingMaskIntoConstraints = false
+        thumbBox.addSubview(playBadge)
+
+        let durBadge = NSTextField(labelWithString: ScreenRecordingPolicy.formatDuration(result.duration))
+        durBadge.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        durBadge.textColor = .white
+        durBadge.backgroundColor = NSColor.black.withAlphaComponent(0.68)
+        durBadge.drawsBackground = true
+        durBadge.alignment = .center
+        durBadge.wantsLayer = true
+        durBadge.layer?.cornerRadius = 5
+        durBadge.layer?.masksToBounds = true
+        durBadge.translatesAutoresizingMaskIntoConstraints = false
+        thumbBox.addSubview(durBadge)
+
+        // 悬停才显现的关闭按钮（只关预览卡片，不删除文件）
+        closeButton.bezelStyle = .inline
+        closeButton.isBordered = false
+        closeButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "关闭预览")
+        closeButton.contentTintColor = NSColor.white.withAlphaComponent(0.92)
+        closeButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 18, weight: .medium)
+        closeButton.target = self
+        closeButton.action = #selector(closeOnlyTapped)
+        closeButton.toolTip = "关闭预览（不会删除视频文件）"
+        closeButton.alphaValue = 0
+        closeButton.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(closeButton)
+
+        let titleLabel = NSTextField(labelWithString: result.fileURL.lastPathComponent)
+        titleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        titleLabel.textColor = .white
+        titleLabel.lineBreakMode = .byTruncatingMiddle
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(titleLabel)
+
+        let metaText = "\(result.pixelWidth)×\(result.pixelHeight) · \(ScreenRecordingPolicy.formatFileSize(result.fileSizeBytes)) · 单击预览 / 右键更多"
+        statusHintLabel.stringValue = metaText
+        statusHintLabel.font = NSFont.systemFont(ofSize: 9.5)
+        statusHintLabel.textColor = NSColor.white.withAlphaComponent(0.58)
+        statusHintLabel.lineBreakMode = .byTruncatingTail
+        statusHintLabel.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(statusHintLabel)
+
+        NSLayoutConstraint.activate([
+            thumbBox.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
+            thumbBox.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 8),
+            thumbBox.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -8),
+            thumbBox.heightAnchor.constraint(equalToConstant: 122),
+
+            posterImageView.topAnchor.constraint(equalTo: thumbBox.topAnchor),
+            posterImageView.bottomAnchor.constraint(equalTo: thumbBox.bottomAnchor),
+            posterImageView.leadingAnchor.constraint(equalTo: thumbBox.leadingAnchor),
+            posterImageView.trailingAnchor.constraint(equalTo: thumbBox.trailingAnchor),
+
+            playBadge.centerXAnchor.constraint(equalTo: thumbBox.centerXAnchor),
+            playBadge.centerYAnchor.constraint(equalTo: thumbBox.centerYAnchor),
+
+            durBadge.trailingAnchor.constraint(equalTo: thumbBox.trailingAnchor, constant: -6),
+            durBadge.bottomAnchor.constraint(equalTo: thumbBox.bottomAnchor, constant: -6),
+            durBadge.widthAnchor.constraint(greaterThanOrEqualToConstant: 36),
+
+            closeButton.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
+            closeButton.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+            closeButton.widthAnchor.constraint(equalToConstant: 22),
+            closeButton.heightAnchor.constraint(equalToConstant: 22),
+
+            titleLabel.topAnchor.constraint(equalTo: thumbBox.bottomAnchor, constant: 6),
+            titleLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
+            titleLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+
+            statusHintLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
+            statusHintLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
+            statusHintLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+        ])
+
+        self.contentView = root
+        loadPosterAsync()
+    }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    func present() {
+        alphaValue = 0
+        orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.22
+            animator().alphaValue = 1
+        }
+        scheduleAutoDismiss(seconds: 10.0)
+    }
+
+    func tearDown() {
+        autoDismissWorkItem?.cancel()
+        autoDismissWorkItem = nil
+        posterImageView.image = nil
+        orderOut(nil)
+        close()
+    }
+
+    private func loadPosterAsync() {
+        let url = result.fileURL
+        Task { [weak self] in
+            let cg = await ScreenRecordingGIFExporter.extractPosterFrame(from: url, maxWidth: 520)
+            guard let cg else { return }
+            self?.posterImageView.image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        }
+    }
+
+    private func handleHover(_ hovering: Bool) {
+        isHovered = hovering
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.16
+            closeButton.animator().alphaValue = hovering ? 1.0 : 0.0
+            playBadge.animator().alphaValue = hovering ? 1.0 : 0.85
+        }
+        if hovering {
+            autoDismissWorkItem?.cancel()
+            autoDismissWorkItem = nil
+        } else if !isMenuOpen && !isDismissing {
+            scheduleAutoDismiss(seconds: 10.0)
+        }
+    }
+
+    private func scheduleAutoDismiss(seconds: TimeInterval) {
+        autoDismissWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                self?.dismissWithFade()
+            }
+        }
+        autoDismissWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
+    }
+
+    private func dismissWithFade() {
+        guard !isDismissing else { return }
+        isDismissing = true
+        autoDismissWorkItem?.cancel()
+        autoDismissWorkItem = nil
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.24
+            animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.tearDown()
+                self.onDismissOnly?()
+            }
+        })
+    }
+
+    private func showContextMenu(with event: NSEvent, for view: NSView) {
+        isMenuOpen = true
+        autoDismissWorkItem?.cancel()
+        autoDismissWorkItem = nil
+
+        let menu = NSMenu()
+        let previewItem = NSMenuItem(title: "打开播放预览", action: #selector(openPreviewTapped), keyEquivalent: "")
+        previewItem.target = self
+        menu.addItem(previewItem)
+
+        let revealItem = NSMenuItem(title: "在访达中显示", action: #selector(revealTapped), keyEquivalent: "")
+        revealItem.target = self
+        menu.addItem(revealItem)
+
+        let gifItem = NSMenuItem(title: "转为 GIF 动图（无声音）", action: #selector(exportGIFTapped), keyEquivalent: "")
+        gifItem.target = self
+        menu.addItem(gifItem)
+
+        let copyItem = NSMenuItem(title: "拷贝文件", action: #selector(copyTapped), keyEquivalent: "")
+        copyItem.target = self
+        menu.addItem(copyItem)
+
+        menu.addItem(NSMenuItem.separator())
+
+        let deleteItem = NSMenuItem(title: "移入废纸篓（删除）", action: #selector(deleteTapped), keyEquivalent: "")
+        deleteItem.target = self
+        menu.addItem(deleteItem)
+
+        NSMenu.popUpContextMenu(menu, with: event, for: view)
+        isMenuOpen = false
+        if !isHovered && !isDismissing {
+            scheduleAutoDismiss(seconds: 10.0)
+        }
+    }
+
+    @objc private func openPreviewTapped() {
+        guard !isDismissing else { return }
+        isDismissing = true
+        autoDismissWorkItem?.cancel()
+        autoDismissWorkItem = nil
+        let res = result
+        tearDown()
+        onOpenPreview?(res)
+    }
+
+    @objc private func closeOnlyTapped() {
+        dismissWithFade()
+    }
+
+    @objc private func revealTapped() {
+        NSWorkspace.shared.activateFileViewerSelecting([result.fileURL])
+    }
+
+    @objc private func copyTapped() {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects([result.fileURL as NSURL])
+        ToastHUD.show("✓ 已拷贝录屏文件")
+    }
+
+    @objc private func exportGIFTapped() {
+        let url = result.fileURL
+        ToastHUD.show("正在转为 GIF 动图…", duration: 2.0)
+        dismissWithFade()
+        Task.detached(priority: .utility) {
+            do {
+                let gifURL = try await ScreenRecordingGIFExporter.exportGIF(from: url)
+                await MainActor.run {
+                    ToastHUD.show("✓ GIF 已导出：\(gifURL.lastPathComponent)", duration: 2.8)
+                    NSWorkspace.shared.activateFileViewerSelecting([gifURL])
+                }
+            } catch {
+                await MainActor.run {
+                    ToastHUD.show("GIF 导出失败：\(error.localizedDescription)", duration: 3.0)
+                }
+            }
+        }
+    }
+
+    @objc private func deleteTapped() {
+        do {
+            try FileManager.default.trashItem(at: result.fileURL, resultingItemURL: nil)
+            ToastHUD.show("已移入废纸篓")
+            dismissWithFade()
+        } catch {
+            ToastHUD.show("删除失败：\(error.localizedDescription)")
+        }
+    }
+}
+
+private final class CornerCardHostView: NSVisualEffectView {
+    var onHoverChanged: ((Bool) -> Void)?
+    var onLeftClick: (() -> Void)?
+    var onRightClick: ((NSEvent, NSView) -> Void)?
+    private var tracking: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let t = tracking { removeTrackingArea(t) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        onHoverChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onHoverChanged?(false)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onLeftClick?()
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        onRightClick?(event, self)
+    }
+}
+
+// MARK: - 6. 录制完成轻量预览浮窗（统一工具箱深色毛玻璃 + 静音提醒 + 转 GIF）
 
 @MainActor
 final class ScreenRecordingPreviewPanel: NSPanel {
@@ -1155,11 +1503,12 @@ final class ScreenRecordingPreviewPanel: NSPanel {
         }
 
         let revealBtn = makeBtn("在访达显示", primary: true, action: #selector(revealTapped))
+        let gifBtn = makeBtn("转 GIF", primary: false, action: #selector(exportGIFTapped))
         let copyBtn = makeBtn("拷贝文件", primary: false, action: #selector(copyTapped))
         let trashBtn = makeBtn("移入废纸篓", primary: false, action: #selector(trashTapped))
         let closeBtn = makeBtn("关闭", primary: false, action: #selector(closeTapped))
 
-        let btnRow = NSStackView(views: [revealBtn, copyBtn, trashBtn, NSView(), closeBtn])
+        let btnRow = NSStackView(views: [revealBtn, gifBtn, copyBtn, trashBtn, NSView(), closeBtn])
         btnRow.orientation = .horizontal
         btnRow.spacing = 8
         btnRow.translatesAutoresizingMaskIntoConstraints = false
@@ -1233,6 +1582,24 @@ final class ScreenRecordingPreviewPanel: NSPanel {
 
     @objc private func revealTapped() {
         NSWorkspace.shared.activateFileViewerSelecting([result.fileURL])
+    }
+
+    @objc private func exportGIFTapped() {
+        let url = result.fileURL
+        ToastHUD.show("正在转为 GIF 动图…", duration: 2.0)
+        Task.detached(priority: .utility) {
+            do {
+                let gifURL = try await ScreenRecordingGIFExporter.exportGIF(from: url)
+                await MainActor.run {
+                    ToastHUD.show("✓ GIF 已导出：\(gifURL.lastPathComponent)", duration: 2.8)
+                    NSWorkspace.shared.activateFileViewerSelecting([gifURL])
+                }
+            } catch {
+                await MainActor.run {
+                    ToastHUD.show("GIF 导出失败：\(error.localizedDescription)", duration: 3.0)
+                }
+            }
+        }
     }
 
     @objc private func copyTapped() {

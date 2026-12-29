@@ -253,6 +253,29 @@ enum ScreenRecordingPolicy {
         return String(format: "%.2f GB", mb / 1024.0)
     }
 
+    /// GIF 导出参数计划（防止超长或超高分录屏转 GIF 时爆内存或生成几十 MB 巨图）。
+    static func gifExportPlan(
+        pixelWidth: Int,
+        pixelHeight: Int,
+        durationSeconds: TimeInterval,
+        maxLongEdge: Int = 960,
+        targetFPS: Double = 10.0,
+        maxFrames: Int = 300
+    ) -> (width: Int, height: Int, frameCount: Int, frameDelay: Double) {
+        let safeW = max(2, pixelWidth)
+        let safeH = max(2, pixelHeight)
+        let longEdge = max(safeW, safeH)
+        let ratio = longEdge > maxLongEdge ? Double(maxLongEdge) / Double(longEdge) : 1.0
+        let outW = max(2, Int((Double(safeW) * ratio).rounded()))
+        let outH = max(2, Int((Double(safeH) * ratio).rounded()))
+
+        let safeDur = max(0.2, durationSeconds)
+        let idealFrames = Int((safeDur * max(1.0, targetFPS)).rounded(.down))
+        let count = max(2, min(maxFrames, idealFrames))
+        let delay = max(0.05, min(0.5, safeDur / Double(count)))
+        return (width: outW, height: outH, frameCount: count, frameDelay: delay)
+    }
+
     /// 解析输出目录：用户未自定义或为空时默认使用 `~/Movies/Toolbox`。
     static func resolveOutputDirectory(customPath: String, moviesDirectory: URL) -> URL {
         let trimmed = customPath.trimmingCharacters(in: .whitespacesAndNewlines)
