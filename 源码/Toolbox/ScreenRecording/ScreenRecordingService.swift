@@ -66,13 +66,13 @@ private final class MicCaptureReceiver: NSObject, AVCaptureAudioDataOutputSample
 }
 
 /// 轻量级麦克风净化处理器（仅会话期存在，CPU ≈ 0.01%）：
-/// 1. 80Hz 一阶高通滤波：消除直流偏移与 50/60Hz 低频嗡嗡声（完全透明无抽吸、不吃字）
+/// 1. 100Hz 一阶高通滤波：消除直流偏移与 50/60Hz 低频嗡嗡声并减轻吹气喷麦轰隆（透明无抽吸、不吃字）
 /// 2. 连续光滑 softLimit 软限幅：阈值 ±0.85 内完全线性，超出后平滑渐近 ±1.0，杜绝阶跃爆音
 /// 注：已移除土法滞回噪声门（它会把人声和环境底噪切得忽大忽小产生杂乱抽吸感），降噪交由 Apple 芯片级 VoiceProcessing 承担。
 private struct MicAudioCleaner {
     private var hpPrevX: Float = 0
     private var hpPrevY: Float = 0
-    private let hpAlpha: Float = 0.9896 // ~80Hz @ 48kHz
+    private let hpAlpha: Float = 0.9871 // ~100Hz @ 48kHz
 
     mutating func processInPlace(_ samples: UnsafeMutablePointer<Float>, count: Int) {
         for i in 0..<count {
@@ -93,13 +93,13 @@ private struct MicAudioCleaner {
 
 /// 极简 48kHz 立体声 Float32 固定容量环形 FIFO（O(1) 读写零搬移，仅双源混音期间存在，按需分配）
 /// - 带 40ms（1920 帧）预缓冲门限：开录/恢复后先攒够再混音，防止首包即被系统音频 960 帧抽干产生咔哒声
-/// - 带温和防积压上限（超过 160ms 修剪回 80ms）：防止长时间录制因双硬件时钟微小漂移导致音画渐远
+/// - 带温和防积压上限（超过 300ms 修剪回 150ms，适配 VoiceProcessing 100ms 大包且防止长录漂移）
 /// - 欠载时 64 采样平滑淡出，绝不硬切 0 产生爆音
 private struct StereoFloatFIFO {
     private let capacity = 48_000
-    private let prebufferFrames = 1_920   // 40ms
-    private let maxLatencyFrames = 7_680  // 160ms
-    private let targetLatencyFrames = 3_840 // 80ms
+    private let prebufferFrames = 1_920     // 40ms
+    private let maxLatencyFrames = 14_400   // 300ms
+    private let targetLatencyFrames = 7_200 // 150ms
     private var left: [Float] = []
     private var right: [Float] = []
     private var readIndex = 0
