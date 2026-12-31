@@ -25,6 +25,10 @@ struct DiskAnalyzerPolicyTests {
     // 1. APFS 根目录镜像/挂载点跳过规则（防双倍统计）
     assertTrue(DiskAnalyzerPolicy.shouldSkipPath("/System/Volumes", scanRoot: "/"), "扫描根目录必须跳过 /System/Volumes")
     assertTrue(DiskAnalyzerPolicy.shouldSkipPath("/System/Volumes/Data", scanRoot: "/"), "扫描根目录必须跳过 Data 镜像")
+    assertTrue(DiskAnalyzerPolicy.shouldSkipPath("/.nofollow", scanRoot: "/"), "扫描根目录必须跳过 /.nofollow 伪目录")
+    assertTrue(DiskAnalyzerPolicy.shouldSkipPath("/.nofollow/Users", scanRoot: "/"), "扫描根目录必须跳过 /.nofollow 子路径")
+    assertTrue(DiskAnalyzerPolicy.shouldSkipPath("/.nofollow/System/Volumes/Data", scanRoot: "/"), "扫描根目录必须跳过 /.nofollow 镜像的 Data 卷")
+    assertTrue(DiskAnalyzerPolicy.shouldSkipPath("/.resolve", scanRoot: "/"), "扫描根目录必须跳过 /.resolve 伪目录")
     assertTrue(DiskAnalyzerPolicy.shouldSkipPath("/Volumes/ExternalSSD", scanRoot: "/"), "扫描根目录必须跳过外接卷")
     assertTrue(!DiskAnalyzerPolicy.shouldSkipPath("/Users/test", scanRoot: "/"), "正常用户目录不得跳过")
     assertTrue(!DiskAnalyzerPolicy.shouldSkipPath("/Volumes/ExternalSSD/Project", scanRoot: "/Volumes/ExternalSSD"), "用户主动选择外接卷时不得跳过")
