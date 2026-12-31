@@ -28,6 +28,312 @@ private final class LauncherNavState: ObservableObject {
     var onConfirmKey: (() -> Void)?
 }
 
+// MARK: - 共用录制参数条（二级全屏 / 窗口 / 区域选区悬浮窗统一复用）
+
+private struct ScreenRecordingQuickParamsBar: View {
+    @ObservedObject var settingsService: SettingsService
+    var micAuthDenied: Bool
+    var isCompact: Bool = false
+    var onOpenMicSettings: (() -> Void)? = nil
+    var onSpecChanged: (() -> Void)? = nil
+
+    private var selectedContainer: RecordingContainer {
+        RecordingContainer(rawValue: settingsService.screenRecordContainer) ?? .mp4
+    }
+
+    private var selectedCodec: RecordingCodec {
+        RecordingCodec(rawValue: settingsService.screenRecordCodec) ?? .hevc
+    }
+
+    private var selectedFPS: RecordingFrameRate {
+        RecordingFrameRate(rawValue: settingsService.screenRecordFPS) ?? .fps30
+    }
+
+    private var selectedQuality: RecordingQuality {
+        RecordingQuality(rawValue: settingsService.screenRecordQuality) ?? .medium
+    }
+
+    private var selectedCap: ScreenRecordingPolicy.ResolutionCap {
+        ScreenRecordingPolicy.ResolutionCap(rawValue: settingsService.screenRecordResolutionCap) ?? .p1080
+    }
+
+    var body: some View {
+        VStack(spacing: isCompact ? 7 : 8) {
+            // 第 1 行：采集项 + 倒数 + 容器 + 编码
+            HStack(spacing: isCompact ? 8 : 10) {
+                HStack(spacing: 4) {
+                    Image(systemName: settingsService.screenRecordSystemAudio ? "speaker.wave.2.fill" : "speaker.slash")
+                        .font(.system(size: 11))
+                        .foregroundColor(settingsService.screenRecordSystemAudio ? ToolboxGlassTheme.swiftUIAccentBlue : ToolboxGlassTheme.swiftUILabelMuted)
+                    Text("系统音")
+                        .font(.system(size: 11))
+                        .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
+                    ToolboxGlassToggle(isOn: $settingsService.screenRecordSystemAudio, size: .mini)
+                }
+
+                HStack(spacing: 4) {
+                    let micActive = settingsService.screenRecordMicrophone && !micAuthDenied
+                    Image(systemName: micActive ? "mic.fill" : "mic.slash")
+                        .font(.system(size: 11))
+                        .foregroundColor(micActive ? ToolboxGlassTheme.swiftUIAccentBlue : (micAuthDenied && settingsService.screenRecordMicrophone ? ToolboxGlassTheme.swiftUIWarningOrange : ToolboxGlassTheme.swiftUILabelMuted))
+                    Text("麦克风")
+                        .font(.system(size: 11))
+                        .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
+                    if micAuthDenied {
+                        Button {
+                            onOpenMicSettings?()
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        } label: {
+                            Text("未授权")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(ToolboxGlassTheme.swiftUIWarningOrange)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                        }
+                        .buttonStyle(.toolboxGlass(.subtle, cornerRadius: 10))
+                        .help("点击打开系统设置授予麦克风权限")
+                    } else {
+                        ToolboxGlassToggle(isOn: $settingsService.screenRecordMicrophone, size: .mini)
+                    }
+                }
+
+                HStack(spacing: 4) {
+                    Image(systemName: "cursorarrow")
+                        .font(.system(size: 11))
+                        .foregroundColor(settingsService.screenRecordShowsCursor ? ToolboxGlassTheme.swiftUIAccentBlue : ToolboxGlassTheme.swiftUILabelMuted)
+                    Text("光标")
+                        .font(.system(size: 11))
+                        .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
+                    ToolboxGlassToggle(isOn: $settingsService.screenRecordShowsCursor, size: .mini)
+                }
+
+                Button {
+                    let next = settingsService.screenRecordCountdown == 0 ? 3 : (settingsService.screenRecordCountdown == 3 ? 5 : 0)
+                    settingsService.screenRecordCountdown = next
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "timer")
+                            .font(.system(size: 10))
+                        Text(settingsService.screenRecordCountdown == 0 ? "无倒数" : "\(settingsService.screenRecordCountdown)s")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3.5)
+                }
+                .buttonStyle(.toolboxGlass(.clear, cornerRadius: 8))
+                .help("点击切换录制前倒数（无倒数 / 3s / 5s）")
+
+                Spacer(minLength: 4)
+
+                inlineSegment(
+                    options: RecordingContainer.allCases.map { ($0, $0.displayName) },
+                    selection: selectedContainer,
+                    onSelect: {
+                        settingsService.screenRecordContainer = $0.rawValue
+                        onSpecChanged?()
+                    }
+                )
+                .help("输出文件格式")
+
+                inlineSegment(
+                    options: RecordingCodec.allCases.map { ($0, $0.shortName) },
+                    selection: selectedCodec,
+                    onSelect: {
+                        settingsService.screenRecordCodec = $0.rawValue
+                        onSpecChanged?()
+                    }
+                )
+                .help("视频编码（H.265 体积更小）")
+            }
+
+            Rectangle()
+                .fill(ToolboxGlassTheme.swiftUISubtleDivider)
+                .frame(height: 0.5)
+
+            // 第 2 行：清晰度 + 画质 + 帧率
+            HStack(spacing: isCompact ? 10 : 12) {
+                HStack(spacing: 5) {
+                    Text("清晰度")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
+                    inlineSegment(
+                        options: [
+                            (ScreenRecordingPolicy.ResolutionCap.p720, "720p"),
+                            (ScreenRecordingPolicy.ResolutionCap.p1080, "1080p"),
+                            (ScreenRecordingPolicy.ResolutionCap.native, "原始"),
+                        ],
+                        selection: selectedCap,
+                        onSelect: {
+                            settingsService.screenRecordResolutionCap = $0.rawValue
+                            onSpecChanged?()
+                        }
+                    )
+                    .help("输出分辨率上限（原始 = 屏幕 2x 原生像素）")
+                }
+
+                HStack(spacing: 5) {
+                    Text("画质")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
+                    inlineSegment(
+                        options: RecordingQuality.allCases.map { ($0, $0.displayName) },
+                        selection: selectedQuality,
+                        onSelect: {
+                            settingsService.screenRecordQuality = $0.rawValue
+                            onSpecChanged?()
+                        }
+                    )
+                    .help("H.265 画质优先档位（影响视频体积与细节）")
+                }
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 5) {
+                    Text("帧率")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
+                    inlineSegment(
+                        options: RecordingFrameRate.allCases.map { ($0, "\($0.rawValue)fps") },
+                        selection: selectedFPS,
+                        onSelect: {
+                            settingsService.screenRecordFPS = $0.rawValue
+                            onSpecChanged?()
+                        }
+                    )
+                    .help("录制帧率")
+                }
+            }
+        }
+        .padding(.horizontal, isCompact ? 10 : 12)
+        .padding(.vertical, isCompact ? 8 : 9)
+    }
+
+    private func inlineSegment<T: Hashable>(
+        options: [(T, String)],
+        selection: T,
+        onSelect: @escaping (T) -> Void
+    ) -> some View {
+        HStack(spacing: 2) {
+            ForEach(options, id: \.0) { value, label in
+                let isSelected = (value == selection)
+                Button {
+                    onSelect(value)
+                } label: {
+                    Text(label)
+                        .font(.system(size: 10.5, weight: isSelected ? .semibold : .regular))
+                        .foregroundColor(isSelected ? ToolboxGlassTheme.swiftUIAccentBlueText : ToolboxGlassTheme.swiftUILabelSecondary)
+                        .padding(.horizontal, isCompact ? 6 : 7)
+                        .padding(.vertical, 3)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isSelected ? ToolboxGlassTheme.swiftUIAccentBlue.opacity(0.18) : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(ToolboxGlassTheme.swiftUIPlainWellFill)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(ToolboxGlassTheme.swiftUISubtleDivider, lineWidth: 0.6)
+                )
+        )
+    }
+}
+
+/// 区域框选完成后的悬浮设置与确认面板（默认加载上次设置，修改立即持久化）
+private struct ScreenRecordingRegionBarView: View {
+    @ObservedObject var settingsService: SettingsService
+    let selectionPointSize: CGSize
+    let scaleFactor: CGFloat
+    let micAuthDenied: Bool
+    let onSpecChanged: () -> Void
+    let onConfirm: () -> Void
+    let onReselect: () -> Void
+    let onCancel: () -> Void
+
+    private var previewDimensions: (width: Int, height: Int) {
+        let isHEVC = (RecordingCodec(rawValue: settingsService.screenRecordCodec) ?? .hevc).isHEVC
+        let maxLongEdge = ScreenRecordingPolicy.effectiveMaxLongEdge(
+            isHEVC: isHEVC,
+            capRawValue: settingsService.screenRecordResolutionCap
+        )
+        return ScreenRecordingPolicy.pixelDimensions(
+            pointSize: selectionPointSize,
+            scaleFactor: scaleFactor,
+            maxLongEdge: maxLongEdge
+        )
+    }
+
+    var body: some View {
+        let dims = previewDimensions
+        let codecName = (RecordingCodec(rawValue: settingsService.screenRecordCodec) ?? .hevc).shortName
+        let containerName = (RecordingContainer(rawValue: settingsService.screenRecordContainer) ?? .mp4).displayName
+        VStack(spacing: 0) {
+            ScreenRecordingQuickParamsBar(
+                settingsService: settingsService,
+                micAuthDenied: micAuthDenied,
+                isCompact: true,
+                onOpenMicSettings: onCancel,
+                onSpecChanged: onSpecChanged
+            )
+
+            Rectangle()
+                .fill(ToolboxGlassTheme.swiftUISubtleDivider)
+                .frame(height: 0.75)
+
+            HStack(spacing: 8) {
+                Text("预计 \(dims.width)×\(dims.height) · \(codecName) · \(settingsService.screenRecordFPS)fps · \(containerName)")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+
+                Spacer(minLength: 6)
+
+                Button(action: onReselect) {
+                    Text("重选")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                }
+                .buttonStyle(.toolboxGlass(.clear))
+
+                Button(action: onCancel) {
+                    Text("取消")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                }
+                .buttonStyle(.toolboxGlass(.clear))
+
+                Button(action: onConfirm) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "record.circle.fill")
+                        Text("开始录制")
+                    }
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 5)
+                }
+                .buttonStyle(.toolboxGlass(.tinted(ToolboxGlassTheme.swiftUIDangerRed)))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+        }
+        .frame(width: 616)
+    }
+}
+
 private struct ScreenRecordingLauncherView: View {
     @ObservedObject var settingsService: SettingsService
     @ObservedObject var nav: LauncherNavState
@@ -98,7 +404,7 @@ private struct ScreenRecordingLauncherView: View {
             displays = ScreenRecordingService.fetchDisplays()
             refreshMicAuthStatus()
             installConfirmKeyHook()
-            onStepResize(NSSize(width: 520, height: 326))
+            onStepResize(NSSize(width: 520, height: 252))
         }
         .onChange(of: nav.step) { _, newStep in
             cancelLoadingTasks()
@@ -110,17 +416,19 @@ private struct ScreenRecordingLauncherView: View {
                 selectedDisplayID = nil
                 selectedWindowID = nil
                 refreshMicAuthStatus()
-                onStepResize(NSSize(width: 520, height: 326))
+                onStepResize(NSSize(width: 520, height: 252))
             case .displays:
                 windowThumbs.removeAll()
                 appIcons.removeAll()
                 selectedWindowID = nil
-                onStepResize(NSSize(width: 620, height: 460))
+                refreshMicAuthStatus()
+                onStepResize(NSSize(width: 680, height: 552))
                 loadDisplaysAndThumbs()
             case .windows:
                 displayThumbs.removeAll()
                 selectedDisplayID = nil
-                onStepResize(NSSize(width: 720, height: 580))
+                refreshMicAuthStatus()
+                onStepResize(NSSize(width: 740, height: 658))
                 loadWindowsAndThumbs()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
                     isSearchFocused = true
@@ -129,6 +437,9 @@ private struct ScreenRecordingLauncherView: View {
         }
         .onChange(of: selectedDisplayID) { _, _ in installConfirmKeyHook() }
         .onChange(of: selectedWindowID) { _, _ in installConfirmKeyHook() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshMicAuthStatus()
+        }
         .onDisappear {
             cancelLoadingTasks()
             nav.onConfirmKey = nil
@@ -249,115 +560,37 @@ private struct ScreenRecordingLauncherView: View {
     }
 
     private var modesSection: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 10) {
-                modeCard(
-                    title: "录制全屏",
-                    subtitle: displays.count > 1 ? "共 \(displays.count) 块显示器可选" : "选择显示器全屏录制",
-                    symbol: "display",
-                    tint: ToolboxGlassTheme.swiftUIAccentBlue
-                ) {
-                    nav.step = .displays
-                }
-
-                modeCard(
-                    title: "录制区域",
-                    subtitle: "拖拽框选指定区域",
-                    symbol: "viewfinder.rectangular",
-                    tint: Color(red: 0.08, green: 0.72, blue: 0.56)
-                ) {
-                    onSelectRegion()
-                }
-
-                modeCard(
-                    title: "录制窗口",
-                    subtitle: "选定单窗隔离录制",
-                    symbol: "macwindow",
-                    tint: Color(red: 0.62, green: 0.34, blue: 0.92)
-                ) {
-                    nav.step = .windows
-                }
+        HStack(spacing: 10) {
+            modeCard(
+                title: "录制全屏",
+                subtitle: displays.count > 1 ? "共 \(displays.count) 块显示器可选" : "选择显示器全屏录制",
+                symbol: "display",
+                tint: ToolboxGlassTheme.swiftUIAccentBlue
+            ) {
+                nav.step = .displays
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 6)
-            .padding(.bottom, 12)
 
-            ToolboxPlainWell(cornerRadius: 12) {
-                HStack(spacing: 8) {
-                    HStack(spacing: 5) {
-                        Image(systemName: settingsService.screenRecordSystemAudio ? "speaker.wave.2.fill" : "speaker.slash")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(settingsService.screenRecordSystemAudio ? ToolboxGlassTheme.swiftUIAccentBlue : ToolboxGlassTheme.swiftUILabelMuted)
-                        Text("系统音")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
-                        ToolboxGlassToggle(isOn: $settingsService.screenRecordSystemAudio, size: .mini)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    HStack(spacing: 5) {
-                        let micActive = settingsService.screenRecordMicrophone && !micAuthDenied
-                        Image(systemName: micActive ? "mic.fill" : "mic.slash")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(micActive ? ToolboxGlassTheme.swiftUIAccentBlue : (micAuthDenied && settingsService.screenRecordMicrophone ? ToolboxGlassTheme.swiftUIWarningOrange : ToolboxGlassTheme.swiftUILabelMuted))
-                        Text("麦克风")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
-                        if micAuthDenied {
-                            Button {
-                                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
-                                    NSWorkspace.shared.open(url)
-                                }
-                            } label: {
-                                Text("未授权")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundColor(ToolboxGlassTheme.swiftUIWarningOrange)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                            }
-                            .buttonStyle(.toolboxGlass(.subtle, cornerRadius: 10))
-                            .help("点击打开系统设置授予麦克风权限")
-                        } else {
-                            ToolboxGlassToggle(isOn: $settingsService.screenRecordMicrophone, size: .mini)
-                        }
-                    }
-
-                    Spacer(minLength: 4)
-
-                    HStack(spacing: 5) {
-                        Image(systemName: "cursorarrow")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(settingsService.screenRecordShowsCursor ? ToolboxGlassTheme.swiftUIAccentBlue : ToolboxGlassTheme.swiftUILabelMuted)
-                        Text("光标")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
-                        ToolboxGlassToggle(isOn: $settingsService.screenRecordShowsCursor, size: .mini)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    Button {
-                        let next = settingsService.screenRecordCountdown == 0 ? 3 : (settingsService.screenRecordCountdown == 3 ? 5 : 0)
-                        settingsService.screenRecordCountdown = next
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "timer")
-                                .font(.system(size: 10.5))
-                            Text(settingsService.screenRecordCountdown == 0 ? "无倒数" : "\(settingsService.screenRecordCountdown)s")
-                                .font(.system(size: 11, weight: .medium))
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                    }
-                    .buttonStyle(.toolboxGlass(.clear))
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+            modeCard(
+                title: "录制区域",
+                subtitle: "拖拽框选指定区域",
+                symbol: "viewfinder.rectangular",
+                tint: Color(red: 0.08, green: 0.72, blue: 0.56)
+            ) {
+                onSelectRegion()
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 14)
+
+            modeCard(
+                title: "录制窗口",
+                subtitle: "选定单窗隔离录制",
+                symbol: "macwindow",
+                tint: Color(red: 0.62, green: 0.34, blue: 0.92)
+            ) {
+                nav.step = .windows
+            }
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 16)
     }
 
     private func modeCard(title: String, subtitle: String, symbol: String, tint: Color, action: @escaping () -> Void) -> some View {
@@ -484,8 +717,22 @@ private struct ScreenRecordingLauncherView: View {
                 .padding(.vertical, 10)
             }
 
+            ToolboxPlainWell(cornerRadius: 12) {
+                ScreenRecordingQuickParamsBar(
+                    settingsService: settingsService,
+                    micAuthDenied: micAuthDenied
+                )
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+
             HStack {
-                Text(selectedDisplay.map { "已选择：\($0.name)（\($0.pixelWidth)×\($0.pixelHeight)）· 双击或按回车直接开始" } ?? "请先点击选择一块要录制的显示器")
+                Text(selectedDisplay.map {
+                    let isHEVC = (RecordingCodec(rawValue: settingsService.screenRecordCodec) ?? .hevc).isHEVC
+                    let maxEdge = ScreenRecordingPolicy.effectiveMaxLongEdge(isHEVC: isHEVC, capRawValue: settingsService.screenRecordResolutionCap)
+                    let out = ScreenRecordingPolicy.pixelDimensions(pointSize: $0.frame.size, scaleFactor: $0.scaleFactor, maxLongEdge: maxEdge)
+                    return "已选择：\($0.name)（预计 \(out.width)×\(out.height)）· 双击或回车开始"
+                } ?? "请先点击选择一块要录制的显示器")
                     .font(.system(size: 11.5))
                     .foregroundColor(selectedDisplay == nil ? ToolboxGlassTheme.swiftUILabelSecondary : ToolboxGlassTheme.swiftUILabelPrimary)
                     .lineLimit(1)
@@ -590,8 +837,21 @@ private struct ScreenRecordingLauncherView: View {
                 }
             }
 
+            ToolboxPlainWell(cornerRadius: 12) {
+                ScreenRecordingQuickParamsBar(
+                    settingsService: settingsService,
+                    micAuthDenied: micAuthDenied
+                )
+            }
+            .padding(.horizontal, 16)
+
             HStack {
-                Text(selectedWindow.map { "已选择：\($0.appName)\($0.title.isEmpty ? "" : " · \($0.title)") · 双击或按回车开始" } ?? "请先点击选择一个窗口（单窗隔离：覆盖其他窗口也录不到）")
+                Text(selectedWindow.map {
+                    let isHEVC = (RecordingCodec(rawValue: settingsService.screenRecordCodec) ?? .hevc).isHEVC
+                    let maxEdge = ScreenRecordingPolicy.effectiveMaxLongEdge(isHEVC: isHEVC, capRawValue: settingsService.screenRecordResolutionCap)
+                    let out = ScreenRecordingPolicy.pixelDimensions(pointSize: $0.globalRect.size, scaleFactor: $0.scaleFactor, maxLongEdge: maxEdge)
+                    return "已选择：\($0.appName)（预计 \(out.width)×\(out.height)）· 双击或回车开始"
+                } ?? "请先点击选择一个窗口（单窗隔离：覆盖其他窗口也录不到）")
                     .font(.system(size: 11))
                     .foregroundColor(selectedWindow == nil ? ToolboxGlassTheme.swiftUILabelSecondary : ToolboxGlassTheme.swiftUILabelPrimary)
                     .lineLimit(1)
@@ -621,10 +881,14 @@ private struct ScreenRecordingLauncherView: View {
     }
 
     private func windowCard(_ cand: RecordingWindowCandidate, isSelected: Bool) -> some View {
+        let isHEVC = (RecordingCodec(rawValue: settingsService.screenRecordCodec) ?? .hevc).isHEVC
         let dims = ScreenRecordingPolicy.pixelDimensions(
             pointSize: cand.globalRect.size,
             scaleFactor: cand.scaleFactor,
-            maxLongEdge: ScreenRecordingPolicy.recommendedMaxLongEdge(isHEVC: true)
+            maxLongEdge: ScreenRecordingPolicy.effectiveMaxLongEdge(
+                isHEVC: isHEVC,
+                capRawValue: settingsService.screenRecordResolutionCap
+            )
         )
         return ToolboxPlainWell(cornerRadius: 14) {
             VStack(alignment: .leading, spacing: 6) {
@@ -707,11 +971,12 @@ private struct ScreenRecordingLauncherView: View {
 
     private var footerBar: some View {
         let codecName = (RecordingCodec(rawValue: settingsService.screenRecordCodec) ?? .hevc).shortName
+        let capName = (ScreenRecordingPolicy.ResolutionCap(rawValue: settingsService.screenRecordResolutionCap) ?? .p1080).displayName
         let containerName = (RecordingContainer(rawValue: settingsService.screenRecordContainer) ?? .mp4).displayName
         let stopHint = settingsService.screenRecordStopHotkey.displayFull
         let pauseHint = settingsService.screenRecordPauseHotkey.displayFull
         return HStack(spacing: 8) {
-            Text("\(codecName) · \(settingsService.screenRecordFPS)fps · \(containerName) · \(displayOutputPath)")
+            Text("\(codecName) · \(settingsService.screenRecordFPS)fps · \(capName) · \(containerName) · \(displayOutputPath)")
                 .font(.system(size: 10.5))
                 .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
                 .lineLimit(1)
@@ -800,7 +1065,7 @@ final class ScreenRecordingLauncherPanel: NSWindow, NSWindowDelegate {
         onOpenSettings: @escaping () -> Void,
         onClose: @escaping () -> Void
     ) {
-        let initialSize = NSSize(width: 520, height: 326)
+        let initialSize = NSSize(width: 520, height: 252)
         super.init(
             contentRect: NSRect(origin: .zero, size: initialSize),
             styleMask: [.titled, .closable, .fullSizeContentView],
@@ -920,7 +1185,7 @@ final class ScreenRecordingRegionPicker {
     private var views: [RegionPickerCanvasView] = []
     private var escMonitor: Any?
 
-    func start() {
+    func start(settingsService: SettingsService) {
         stop()
         for screen in NSScreen.screens {
             let panel = NSPanel(
@@ -930,11 +1195,16 @@ final class ScreenRecordingRegionPicker {
                 defer: false
             )
             panel.level = .screenSaver
+            panel.hidesOnDeactivate = false
             panel.isOpaque = false
             panel.backgroundColor = .clear
             panel.hasShadow = false
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-            let view = RegionPickerCanvasView(frame: NSRect(origin: .zero, size: screen.frame.size), screen: screen)
+            let view = RegionPickerCanvasView(
+                frame: NSRect(origin: .zero, size: screen.frame.size),
+                screen: screen,
+                settingsService: settingsService
+            )
             view.onBeginDrag = { [weak self, weak view] in
                 guard let self, let activeView = view else { return }
                 for other in self.views where other !== activeView {
@@ -956,25 +1226,39 @@ final class ScreenRecordingRegionPicker {
             panel.contentView = view
             WindowBackingScale.apply(panel, for: screen)
             panel.makeKeyAndOrderFront(nil)
+            panel.invalidateCursorRects(for: view)
             panels.append(panel)
             views.append(view)
         }
-        NSCursor.crosshair.push()
+        let mouseLoc = NSEvent.mouseLocation
+        for v in views {
+            v.syncImmediateCursorIfContains(globalMouseLocation: mouseLoc)
+        }
         escMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
             if event.keyCode == 53 {
-                self?.stop()
-                self?.onCancel?()
+                self.stop()
+                self.onCancel?()
                 return nil
+            }
+            if event.keyCode == 36 || event.keyCode == 76 { // Return / Numpad Enter
+                if let activeView = self.views.first(where: { $0.hasActiveSelection }) {
+                    activeView.confirmCurrentSelection()
+                    return nil
+                }
             }
             return event
         }
     }
 
     func stop() {
-        if escMonitor != nil {
-            if let m = escMonitor { NSEvent.removeMonitor(m) }
+        let hadPanels = !panels.isEmpty
+        if let m = escMonitor {
+            NSEvent.removeMonitor(m)
             escMonitor = nil
-            NSCursor.pop()
+        }
+        for v in views {
+            v.clearSelection()
         }
         for p in panels {
             p.orderOut(nil)
@@ -983,21 +1267,46 @@ final class ScreenRecordingRegionPicker {
         }
         panels.removeAll()
         views.removeAll()
+        if hadPanels {
+            NSCursor.arrow.set()
+        }
     }
 }
 
 private final class RegionPickerCanvasView: NSView {
+    private enum ResizeHandle: CaseIterable {
+        case topLeft, top, topRight
+        case left, right
+        case bottomLeft, bottom, bottomRight
+    }
+
+    private enum DragMode {
+        case none
+        case creating(start: CGPoint, previousSelection: CGRect?, didMove: Bool)
+        case moving(startMouse: CGPoint, startRect: CGRect, didMove: Bool)
+        case resizing(handle: ResizeHandle, startMouse: CGPoint, startRect: CGRect)
+    }
+
     private let screen: NSScreen
+    private let settingsService: SettingsService
     var onBeginDrag: (() -> Void)?
     var onConfirm: ((CGRect, NSScreen) -> Void)?
     var onCancel: (() -> Void)?
 
-    private var dragStart: CGPoint?
+    private let handleHitRadius: CGFloat = 10
+    private var dragMode: DragMode = .none
     private var selectionRect: CGRect?
     private var actionBar: ToolboxGlassView?
+    private var actionBarHostingView: NSHostingView<ScreenRecordingRegionBarView>?
 
-    init(frame: NSRect, screen: NSScreen) {
+    var hasActiveSelection: Bool {
+        guard let sel = selectionRect else { return false }
+        return sel.width >= 32 && sel.height >= 32 && actionBar != nil
+    }
+
+    init(frame: NSRect, screen: NSScreen, settingsService: SettingsService) {
         self.screen = screen
+        self.settingsService = settingsService
         super.init(frame: frame)
         wantsLayer = true
     }
@@ -1005,6 +1314,136 @@ private final class RegionPickerCanvasView: NSView {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    private func subtractRect(_ rect: CGRect, cutting hole: CGRect) -> [CGRect] {
+        let cut = rect.intersection(hole)
+        guard !cut.isEmpty else { return rect.isEmpty ? [] : [rect] }
+        let pieces: [CGRect] = [
+            CGRect(x: rect.minX, y: cut.maxY, width: rect.width, height: rect.maxY - cut.maxY),
+            CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: cut.minY - rect.minY),
+            CGRect(x: rect.minX, y: cut.minY, width: cut.minX - rect.minX, height: cut.height),
+            CGRect(x: cut.maxX, y: cut.minY, width: rect.maxX - cut.maxX, height: cut.height),
+        ]
+        return pieces.filter { $0.width > 0.5 && $0.height > 0.5 }
+    }
+
+    private func addSafeCursorRect(_ rect: CGRect, cursor: NSCursor, excluding hole: CGRect?) {
+        let clipped = rect.intersection(bounds)
+        guard clipped.width > 0.5 && clipped.height > 0.5 else { return }
+        guard let hole, !hole.isEmpty else {
+            addCursorRect(clipped, cursor: cursor)
+            return
+        }
+        for piece in subtractRect(clipped, cutting: hole) {
+            addCursorRect(piece, cursor: cursor)
+        }
+    }
+
+    private func handleCenter(_ handle: ResizeHandle, in sel: CGRect) -> CGPoint {
+        switch handle {
+        case .topLeft: return CGPoint(x: sel.minX, y: sel.maxY)
+        case .top: return CGPoint(x: sel.midX, y: sel.maxY)
+        case .topRight: return CGPoint(x: sel.maxX, y: sel.maxY)
+        case .left: return CGPoint(x: sel.minX, y: sel.midY)
+        case .right: return CGPoint(x: sel.maxX, y: sel.midY)
+        case .bottomLeft: return CGPoint(x: sel.minX, y: sel.minY)
+        case .bottom: return CGPoint(x: sel.midX, y: sel.minY)
+        case .bottomRight: return CGPoint(x: sel.maxX, y: sel.minY)
+        }
+    }
+
+    private func hitTestHandle(at p: CGPoint, in sel: CGRect) -> ResizeHandle? {
+        guard sel.width >= 32 && sel.height >= 32 else { return nil }
+        let r = handleHitRadius
+        // 角点优先
+        for h in [ResizeHandle.topLeft, .topRight, .bottomLeft, .bottomRight] {
+            let c = handleCenter(h, in: sel)
+            if abs(p.x - c.x) <= r && abs(p.y - c.y) <= r {
+                return h
+            }
+        }
+        // 边线热区
+        let edgePad: CGFloat = 8
+        if p.y >= sel.minY + edgePad && p.y <= sel.maxY - edgePad {
+            if abs(p.x - sel.minX) <= r { return .left }
+            if abs(p.x - sel.maxX) <= r { return .right }
+        }
+        if p.x >= sel.minX + edgePad && p.x <= sel.maxX - edgePad {
+            if abs(p.y - sel.maxY) <= r { return .top }
+            if abs(p.y - sel.minY) <= r { return .bottom }
+        }
+        return nil
+    }
+
+    private func cursorForPoint(_ local: CGPoint) -> NSCursor {
+        if let bar = actionBar, !bar.isHidden, bar.frame.contains(local) {
+            return .arrow
+        }
+        if case .moving = dragMode {
+            return .closedHand
+        }
+        if let sel = selectionRect, sel.width >= 32 && sel.height >= 32 {
+            if let handle = hitTestHandle(at: local, in: sel) {
+                switch handle {
+                case .left, .right: return .resizeLeftRight
+                case .top, .bottom: return .resizeUpDown
+                case .topLeft, .topRight, .bottomLeft, .bottomRight: return .crosshair
+                }
+            }
+            if sel.contains(local) {
+                return .openHand
+            }
+        }
+        return .crosshair
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        guard !bounds.isEmpty else { return }
+        let barHole: CGRect? = {
+            guard let bar = actionBar, !bar.isHidden else { return nil }
+            let h = bar.frame.intersection(bounds)
+            return h.isEmpty ? nil : h
+        }()
+
+        // 1. 底层画布空白区：十字准星（挖掉悬浮面板与选区）
+        addSafeCursorRect(bounds, cursor: .crosshair, excluding: barHole)
+
+        // 2. 已有有效选区：内部可拖拽平移（openHand），4 边可缩放（resize*），4 角为十字
+        if let sel = selectionRect, sel.width >= 32 && sel.height >= 32 {
+            let inset: CGFloat = 6
+            let inner = sel.insetBy(dx: inset, dy: inset)
+            if inner.width > 4 && inner.height > 4 {
+                let handCursor: NSCursor = {
+                    if case .moving = dragMode { return .closedHand }
+                    return .openHand
+                }()
+                addSafeCursorRect(inner, cursor: handCursor, excluding: barHole)
+            }
+            let r: CGFloat = 7
+            let hSpan = max(4, sel.width - r * 2)
+            let vSpan = max(4, sel.height - r * 2)
+            addSafeCursorRect(CGRect(x: sel.minX - r, y: sel.minY + r, width: r * 2, height: vSpan), cursor: .resizeLeftRight, excluding: barHole)
+            addSafeCursorRect(CGRect(x: sel.maxX - r, y: sel.minY + r, width: r * 2, height: vSpan), cursor: .resizeLeftRight, excluding: barHole)
+            addSafeCursorRect(CGRect(x: sel.minX + r, y: sel.maxY - r, width: hSpan, height: r * 2), cursor: .resizeUpDown, excluding: barHole)
+            addSafeCursorRect(CGRect(x: sel.minX + r, y: sel.minY - r, width: hSpan, height: r * 2), cursor: .resizeUpDown, excluding: barHole)
+            for h in [ResizeHandle.topLeft, .topRight, .bottomLeft, .bottomRight] {
+                let c = handleCenter(h, in: sel)
+                addSafeCursorRect(CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2), cursor: .crosshair, excluding: barHole)
+            }
+        }
+
+        // 3. 悬浮面板：始终为普通箭头（零重叠，绝不被十字准星盖住）
+        if let barHole {
+            addCursorRect(barHole, cursor: .arrow)
+        }
+    }
+
+    func syncImmediateCursorIfContains(globalMouseLocation: NSPoint) {
+        guard NSMouseInRect(globalMouseLocation, screen.frame, false) else { return }
+        let local = CGPoint(x: globalMouseLocation.x - screen.frame.minX, y: globalMouseLocation.y - screen.frame.minY)
+        cursorForPoint(local).set()
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         NSColor.black.withAlphaComponent(0.36).setFill()
@@ -1015,8 +1454,9 @@ private final class RegionPickerCanvasView: NSView {
             return
         }
 
+        // 挖空选区时保留极微弱 alpha=0.004，视觉全透明但防止点击穿透到底下窗口触发失活隐藏
         NSGraphicsContext.saveGraphicsState()
-        NSColor.clear.setFill()
+        NSColor.black.withAlphaComponent(0.004).setFill()
         sel.fill(using: .copy)
         NSGraphicsContext.restoreGraphicsState()
 
@@ -1025,10 +1465,29 @@ private final class RegionPickerCanvasView: NSView {
         ToolboxGlassTheme.dangerRed.setStroke()
         path.stroke()
 
+        // 绘制 8 个白色圆点控制点（仅有效选区显示，提示可拖拽缩放）
+        if sel.width >= 32 && sel.height >= 32 {
+            let radius: CGFloat = 4.0
+            for handle in ResizeHandle.allCases {
+                let c = handleCenter(handle, in: sel)
+                let dotRect = CGRect(x: c.x - radius, y: c.y - radius, width: radius * 2, height: radius * 2)
+                let dotPath = NSBezierPath(ovalIn: dotRect)
+                NSColor.white.setFill()
+                dotPath.fill()
+                ToolboxGlassTheme.dangerRed.setStroke()
+                dotPath.lineWidth = 1.5
+                dotPath.stroke()
+            }
+        }
+
+        let isHEVC = (RecordingCodec(rawValue: settingsService.screenRecordCodec) ?? .hevc).isHEVC
         let dims = ScreenRecordingPolicy.pixelDimensions(
             pointSize: sel.size,
             scaleFactor: screen.backingScaleFactor,
-            maxLongEdge: ScreenRecordingPolicy.recommendedMaxLongEdge(isHEVC: true)
+            maxLongEdge: ScreenRecordingPolicy.effectiveMaxLongEdge(
+                isHEVC: isHEVC,
+                capRawValue: settingsService.screenRecordResolutionCap
+            )
         )
         drawSizeBadge("\(dims.width) × \(dims.height)", above: sel)
     }
@@ -1088,105 +1547,249 @@ private final class RegionPickerCanvasView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        onBeginDrag?()
-        hideActionBar()
         let p = convert(event.locationInWindow, from: nil)
-        dragStart = p
-        selectionRect = CGRect(origin: p, size: .zero)
-        needsDisplay = true
+        if let bar = actionBar, !bar.isHidden, bar.frame.contains(p) {
+            return
+        }
+        onBeginDrag?()
+
+        if let sel = selectionRect, sel.width >= 32 && sel.height >= 32 {
+            // 1. 命中边/角控制点 → 调整选区大小
+            if let handle = hitTestHandle(at: p, in: sel) {
+                dragMode = .resizing(handle: handle, startMouse: p, startRect: sel)
+                hideActionBar()
+                window?.invalidateCursorRects(for: self)
+                syncImmediateCursorIfContains(globalMouseLocation: NSEvent.mouseLocation)
+                return
+            }
+            // 2. 命中选区内部 → 单击保留不变，拖拽整体平移
+            if sel.contains(p) {
+                dragMode = .moving(startMouse: p, startRect: sel, didMove: false)
+                NSCursor.closedHand.set()
+                return
+            }
+        }
+
+        // 3. 选区外部 → 拖拽超过阈值才清空旧选区重画，纯单击误触保留原选区
+        dragMode = .creating(start: p, previousSelection: selectionRect, didMove: false)
     }
 
     func clearSelection() {
         guard selectionRect != nil || actionBar != nil else { return }
         hideActionBar()
-        dragStart = nil
+        dragMode = .none
         selectionRect = nil
         needsDisplay = true
+        window?.invalidateCursorRects(for: self)
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let start = dragStart else { return }
         let p = convert(event.locationInWindow, from: nil)
-        selectionRect = CGRect(
-            x: min(start.x, p.x),
-            y: min(start.y, p.y),
-            width: abs(p.x - start.x),
-            height: abs(p.y - start.y)
-        ).intersection(bounds)
-        needsDisplay = true
+        switch dragMode {
+        case .none:
+            return
+
+        case let .creating(start, prev, didMove):
+            let moved = didMove || hypot(p.x - start.x, p.y - start.y) >= 4
+            guard moved else { return }
+            if !didMove {
+                hideActionBar()
+            }
+            dragMode = .creating(start: start, previousSelection: prev, didMove: true)
+            selectionRect = CGRect(
+                x: min(start.x, p.x),
+                y: min(start.y, p.y),
+                width: abs(p.x - start.x),
+                height: abs(p.y - start.y)
+            ).intersection(bounds)
+            needsDisplay = true
+
+        case let .moving(startMouse, startRect, didMove):
+            let dx = p.x - startMouse.x
+            let dy = p.y - startMouse.y
+            let moved = didMove || hypot(dx, dy) >= 2
+            guard moved else { return }
+            if !didMove {
+                dragMode = .moving(startMouse: startMouse, startRect: startRect, didMove: true)
+            }
+            let maxX = max(bounds.minX, bounds.maxX - startRect.width)
+            let maxY = max(bounds.minY, bounds.maxY - startRect.height)
+            let clampedOrigin = CGPoint(
+                x: max(bounds.minX, min(startRect.minX + dx, maxX)),
+                y: max(bounds.minY, min(startRect.minY + dy, maxY))
+            )
+            let nextSel = CGRect(origin: clampedOrigin, size: startRect.size)
+            selectionRect = nextSel
+            // 拖动平移期间直接同步更新悬浮面板位置，无需重建 NSHostingView，丝滑零闪烁
+            repositionActionBar(for: nextSel)
+            NSCursor.closedHand.set()
+            needsDisplay = true
+
+        case let .resizing(handle, startMouse, startRect):
+            let dx = p.x - startMouse.x
+            let dy = p.y - startMouse.y
+            var minX = startRect.minX
+            var maxX = startRect.maxX
+            var minY = startRect.minY
+            var maxY = startRect.maxY
+            switch handle {
+            case .topLeft: minX += dx; maxY += dy
+            case .top: maxY += dy
+            case .topRight: maxX += dx; maxY += dy
+            case .left: minX += dx
+            case .right: maxX += dx
+            case .bottomLeft: minX += dx; minY += dy
+            case .bottom: minY += dy
+            case .bottomRight: maxX += dx; minY += dy
+            }
+            selectionRect = CGRect(
+                x: min(minX, maxX),
+                y: min(minY, maxY),
+                width: abs(maxX - minX),
+                height: abs(maxY - minY)
+            ).intersection(bounds)
+            needsDisplay = true
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard let sel = selectionRect, sel.width >= 32, sel.height >= 32 else {
-            selectionRect = nil
-            dragStart = nil
-            needsDisplay = true
+        let mode = dragMode
+        dragMode = .none
+
+        switch mode {
+        case .none:
             return
+
+        case let .creating(_, prev, didMove):
+            if !didMove {
+                // 单击选区外未拖出新框：保留原选区和悬浮面板，不误删
+                selectionRect = prev
+                if let prev, prev.width >= 32, prev.height >= 32, actionBar == nil {
+                    showActionBar(for: prev)
+                }
+                needsDisplay = true
+                return
+            }
+            guard let sel = selectionRect, sel.width >= 32, sel.height >= 32 else {
+                selectionRect = prev
+                if let prev, prev.width >= 32, prev.height >= 32 {
+                    showActionBar(for: prev)
+                }
+                needsDisplay = true
+                return
+            }
+            showActionBar(for: sel)
+            needsDisplay = true
+
+        case let .moving(_, startRect, didMove):
+            let finalSel = selectionRect ?? startRect
+            selectionRect = finalSel
+            if actionBar == nil {
+                showActionBar(for: finalSel)
+            } else if didMove {
+                repositionActionBar(for: finalSel)
+            }
+            window?.invalidateCursorRects(for: self)
+            syncImmediateCursorIfContains(globalMouseLocation: NSEvent.mouseLocation)
+            needsDisplay = true
+
+        case let .resizing(_, _, startRect):
+            if let sel = selectionRect, sel.width >= 32, sel.height >= 32 {
+                showActionBar(for: sel)
+            } else {
+                selectionRect = startRect
+                showActionBar(for: startRect)
+            }
+            needsDisplay = true
         }
-        dragStart = nil
-        showActionBar(for: sel)
+    }
+
+    private func repositionActionBar(for sel: CGRect) {
+        guard let bar = actionBar else { return }
+        let safe = safeLocalFrame()
+        let origin = ScreenRecordingPolicy.regionActionBarOrigin(
+            selection: sel,
+            barSize: bar.frame.size,
+            safeFrame: safe
+        )
+        bar.frame = NSRect(origin: origin, size: bar.frame.size)
+        window?.invalidateCursorRects(for: self)
     }
 
     private func showActionBar(for sel: CGRect) {
         hideActionBar()
-        let startBtn = makeActionButton("开始录制", variant: .tinted(ToolboxGlassTheme.dangerRed), action: #selector(confirmTapped))
-        let reselectBtn = makeActionButton("重选", variant: .clear, action: #selector(reselectTapped))
-        let cancelBtn = makeActionButton("取消", variant: .clear, action: #selector(cancelTapped))
+        let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+        let micDenied = (micStatus == .denied || micStatus == .restricted)
+        let rootView = ScreenRecordingRegionBarView(
+            settingsService: settingsService,
+            selectionPointSize: sel.size,
+            scaleFactor: screen.backingScaleFactor,
+            micAuthDenied: micDenied,
+            onSpecChanged: { [weak self] in
+                self?.needsDisplay = true
+            },
+            onConfirm: { [weak self] in
+                self?.confirmTapped()
+            },
+            onReselect: { [weak self] in
+                self?.reselectTapped()
+            },
+            onCancel: { [weak self] in
+                self?.cancelTapped()
+            }
+        )
+        let host = NSHostingView(rootView: rootView)
+        host.translatesAutoresizingMaskIntoConstraints = false
 
         let bar = ToolboxGlassView(
             frame: .zero,
-            cornerRadius: 19,
+            cornerRadius: 14,
             style: .regular,
             tint: ToolboxGlassTheme.panelTint,
             interactive: true,
             mouseDownCanMoveWindow: false
         )
-
-        let stack = NSStackView(views: [startBtn, reselectBtn, cancelBtn])
-        stack.orientation = .horizontal
-        stack.spacing = 6
-        stack.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        bar.contentHost.addSubview(stack)
+        bar.contentHost.addSubview(host)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: bar.contentHost.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: bar.contentHost.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: bar.contentHost.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bar.contentHost.bottomAnchor),
+            host.leadingAnchor.constraint(equalTo: bar.contentHost.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: bar.contentHost.trailingAnchor),
+            host.topAnchor.constraint(equalTo: bar.contentHost.topAnchor),
+            host.bottomAnchor.constraint(equalTo: bar.contentHost.bottomAnchor),
         ])
 
-        let fit = stack.fittingSize
+        let rawFit = host.fittingSize
+        let safe = safeLocalFrame()
+        let barSize = CGSize(
+            width: min(max(rawFit.width, 616), max(320, safe.width - 24)),
+            height: min(max(rawFit.height, 108), max(108, safe.height - 24))
+        )
         let origin = ScreenRecordingPolicy.regionActionBarOrigin(
             selection: sel,
-            barSize: fit,
-            safeFrame: safeLocalFrame()
+            barSize: barSize,
+            safeFrame: safe
         )
-        bar.frame = NSRect(origin: origin, size: fit)
+        bar.frame = NSRect(origin: origin, size: barSize)
         addSubview(bar)
         actionBar = bar
-    }
-
-    private func makeActionButton(_ title: String, variant: ToolboxGlassButton.Variant, action: Selector) -> ToolboxGlassButton {
-        let btn = ToolboxGlassButton(
-            title: title,
-            variant: variant,
-            isPullEnabled: false,
-            target: self,
-            action: action
-        )
-        btn.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        btn.contentInsets = NSEdgeInsets(top: 4, left: 12, bottom: 4, right: 12)
-        btn.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            btn.heightAnchor.constraint(equalToConstant: 26),
-            btn.widthAnchor.constraint(greaterThanOrEqualToConstant: 56),
-        ])
-        return btn
+        actionBarHostingView = host
+        window?.invalidateCursorRects(for: self)
+        syncImmediateCursorIfContains(globalMouseLocation: NSEvent.mouseLocation)
     }
 
     private func hideActionBar() {
+        let hadBar = (actionBar != nil)
+        actionBarHostingView?.removeFromSuperview()
+        actionBarHostingView = nil
         actionBar?.removeFromSuperview()
         actionBar = nil
+        if hadBar {
+            window?.invalidateCursorRects(for: self)
+            syncImmediateCursorIfContains(globalMouseLocation: NSEvent.mouseLocation)
+        }
+    }
+
+    func confirmCurrentSelection() {
+        confirmTapped()
     }
 
     @objc private func confirmTapped() {
@@ -1226,6 +1829,7 @@ final class ScreenRecordingBorderPanel: NSPanel {
             defer: false
         )
         self.level = .screenSaver
+        self.hidesOnDeactivate = false
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = false
@@ -1349,6 +1953,7 @@ final class ScreenRecordingCornerCardPanel: NSPanel {
         self.backgroundColor = .clear
         self.hasShadow = true
         self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        self.hidesOnDeactivate = false
 
         let root = CornerCardHostView(frame: NSRect(origin: .zero, size: size))
         let contentHost = root.contentHost
@@ -1898,6 +2503,7 @@ final class ScreenRecordingPreviewPanel: NSPanel {
         self.titlebarAppearsTransparent = true
         self.isMovableByWindowBackground = true
         self.level = .floating
+        self.hidesOnDeactivate = false
         self.isOpaque = false
         self.backgroundColor = .clear
         self.isReleasedWhenClosed = false

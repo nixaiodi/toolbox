@@ -22,6 +22,9 @@ private final class MenuBarGlassPanel: NSPanel {
 /// 菜单栏控制器（ViewModel 角色）
 class MenuBarController: NSObject, ObservableObject, NSMenuDelegate {
 
+  /// 外部流程（如进入录屏选择/框选阶段）请求收起菜单栏功能页
+  static let requestCloseNotification = Notification.Name("com.toolbox.menubar.requestClose")
+
   // MARK: - Private Properties
 
   private var statusItem: NSStatusItem!
@@ -155,6 +158,20 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate {
       .receive(on: DispatchQueue.main)
       .sink { [weak self] _ in
         self?.updateMenuBarAppearance()
+      }
+      .store(in: &cancellables)
+
+    // 外部业务（如录屏进入选择显示器 / 窗口 / 区域框选）请求收起功能页；
+    // 主线程触发时同步关闭，彻底消除任何 1 帧叠影
+    NotificationCenter.default.publisher(for: Self.requestCloseNotification)
+      .sink { [weak self] _ in
+        if Thread.isMainThread {
+          self?.closePanel()
+        } else {
+          DispatchQueue.main.async { [weak self] in
+            self?.closePanel()
+          }
+        }
       }
       .store(in: &cancellables)
 
