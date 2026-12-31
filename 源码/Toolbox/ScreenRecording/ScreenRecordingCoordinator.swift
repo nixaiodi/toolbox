@@ -95,6 +95,7 @@ final class ScreenRecordingCoordinator {
             }
         }
         active?.forceCleanupAll()
+        NotificationCenter.default.post(name: MenuBarController.requestCloseNotification, object: nil)
         let coord = ScreenRecordingCoordinator(settings: settings)
         active = coord
         let target = RecordingTarget.region(
@@ -158,6 +159,7 @@ final class ScreenRecordingCoordinator {
 
     private func showLauncher() {
         guard let settings else { releaseIfIdle(); return }
+        NotificationCenter.default.post(name: MenuBarController.requestCloseNotification, object: nil)
         state = .selecting
         let panel = ScreenRecordingLauncherPanel(
             settingsService: settings,
@@ -210,6 +212,8 @@ final class ScreenRecordingCoordinator {
     }
 
     private func handlePickRegion() {
+        guard let settings else { releaseIfIdle(); return }
+        NotificationCenter.default.post(name: MenuBarController.requestCloseNotification, object: nil)
         dismissLauncher()
         let picker = ScreenRecordingRegionPicker()
         picker.onConfirm = { [weak self] globalRect, screen, displayID, scale in
@@ -229,7 +233,7 @@ final class ScreenRecordingCoordinator {
             self.showLauncher()
         }
         regionPicker = picker
-        picker.start()
+        picker.start(settingsService: settings)
     }
 
     private func handlePickWindow(_ candidate: RecordingWindowCandidate) {
