@@ -139,8 +139,9 @@ final class SystemMetricsService: ObservableObject {
     if visible {
       // 面板刚打开时瞬间把最新缓存快照同步到 @Published，确保首帧即准确无闪烁
       syncPublishedSnapshotsFromLatest()
-    } else {
-      runningApps = []
+    } else if !isPopoverShown {
+      // 仅在面板真正关闭时才清空列表与图标缓存（面板开着切 Tab 只停采样，避免切回闪烁转圈）
+      if !runningApps.isEmpty { runningApps = [] }
       workerQueue.async { [collector] in
         collector.clearIconCache()
       }

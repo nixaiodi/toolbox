@@ -30,9 +30,6 @@ struct CommonFeaturesSettingsView: View {
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
       refreshFinderExtensionStatus()
     }
-    .onReceive(NotificationCenter.default.publisher(for: NSPopover.willShowNotification)) { _ in
-      refreshFinderExtensionStatus()
-    }
     .onReceive(NotificationCenter.default.publisher(for: FinderEnhancementCoordinator.extensionStatusDidChangeNotification)) { _ in
       syncFinderExtensionStateSnapshot()
     }
@@ -46,7 +43,7 @@ struct CommonFeaturesSettingsView: View {
         HStack(spacing: 6) {
           Text("外接显示器")
             .font(.system(size: 10, weight: .semibold))
-            .foregroundColor(.white)
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
 
           HelpTooltipButton(
             title: "外接屏断开与息屏说明",
@@ -65,34 +62,34 @@ struct CommonFeaturesSettingsView: View {
             .foregroundColor(displayCapabilityColor)
             .padding(.horizontal, 7)
             .padding(.vertical, 2.5)
-            .background(Capsule().fill(Color.white.opacity(0.07)))
+            .background(Capsule().fill(ToolboxGlassTheme.swiftUIPlainWellFill))
         }
 
         if let first = controller.displays.first {
           HStack(spacing: 8) {
             Image(systemName: "display")
               .font(.system(size: 12))
-              .foregroundColor(.white.opacity(0.55))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
             Text(controller.displays.count > 1
               ? "\(first.name) 等 \(controller.displays.count) 台"
               : "\(first.name) · \(first.resolutionText)")
               .font(.system(size: 11))
-              .foregroundColor(.white.opacity(0.85))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
               .lineLimit(1)
               .truncationMode(.middle)
             Spacer()
             Circle()
-              .fill(controller.isSleeping ? Color.orange : Color.green)
+              .fill(controller.isSleeping ? ToolboxGlassTheme.swiftUIWarningOrange : ToolboxGlassTheme.swiftUISwitchGreen)
               .frame(width: 6, height: 6)
           }
         } else {
           HStack(spacing: 8) {
             Image(systemName: "display")
               .font(.system(size: 12))
-              .foregroundColor(.white.opacity(0.3))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelMuted)
             Text("未连接外接显示器")
               .font(.system(size: 11))
-              .foregroundColor(.white.opacity(0.5))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
             Spacer()
           }
         }
@@ -105,21 +102,21 @@ struct CommonFeaturesSettingsView: View {
               Text(controller.menuTitle)
                 .font(.system(size: 12, weight: .semibold))
             }
-            .foregroundColor(.white)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
-            .background(
-              RoundedRectangle(cornerRadius: 9)
-                .fill(actionColor.opacity(controller.canToggle ? 0.92 : 0.28))
-            )
           }
-          .buttonStyle(.plain)
+          .buttonStyle(
+            .toolboxGlass(
+              controller.canToggle ? .tinted(actionColor) : .clear,
+              cornerRadius: 9
+            )
+          )
           .disabled(!controller.canToggle)
 
           HStack(spacing: 5) {
             Text("仅遮黑")
               .font(.system(size: 11))
-              .foregroundColor(.white.opacity(0.75))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
             GlassToggle(isOn: $controller.softwareOnly)
           }
         }
@@ -128,8 +125,8 @@ struct CommonFeaturesSettingsView: View {
           Text(msg)
             .font(.system(size: 10))
             .foregroundColor(controller.lastMessage == nil
-              ? Color.white.opacity(0.55)
-              : Color(red: 0.4, green: 0.8, blue: 1).opacity(0.85))
+              ? ToolboxGlassTheme.swiftUILabelSecondary
+              : ToolboxGlassTheme.swiftUIAccentBlue)
             .frame(maxWidth: .infinity, alignment: .leading)
             .lineLimit(2)
         }
@@ -148,9 +145,9 @@ struct CommonFeaturesSettingsView: View {
 
   private var displayCapabilityColor: Color {
     if (!controller.softwareOnly && controller.disconnectAvailable) || controller.hardwareAvailable {
-      return Color(red: 0.188, green: 0.82, blue: 0.345)
+      return ToolboxGlassTheme.swiftUISwitchGreenText
     }
-    return Color.white.opacity(0.45)
+    return ToolboxGlassTheme.swiftUILabelSecondary
   }
 
   private var actionIconName: String {
@@ -161,8 +158,8 @@ struct CommonFeaturesSettingsView: View {
 
   private var actionColor: Color {
     controller.isSleeping
-      ? Color(red: 0.188, green: 0.82, blue: 0.345)
-      : Color(red: 0.25, green: 0.55, blue: 0.95)
+      ? ToolboxGlassTheme.swiftUISwitchGreen
+      : ToolboxGlassTheme.swiftUIAccentBlue
   }
 
   // MARK: - 2. 清理模式
@@ -170,16 +167,17 @@ struct CommonFeaturesSettingsView: View {
   private var cleaningModeCard: some View {
     GlassCard {
       HStack(spacing: 10) {
-        Text("🧹")
-          .font(.system(size: 18))
+        Image(systemName: "lock.rectangle.on.rectangle")
+          .font(.system(size: 13))
+          .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
           .frame(width: 26, height: 26)
-          .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.08)))
+          .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(ToolboxGlassTheme.swiftUIPlainWellFill))
 
         VStack(alignment: .leading, spacing: 2) {
           HStack(spacing: 5) {
             Text("锁定键盘")
               .font(.system(size: 13))
-              .foregroundColor(.white)
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
             HelpTooltipButton(
               title: "清理模式说明",
               tips: [
@@ -197,8 +195,8 @@ struct CommonFeaturesSettingsView: View {
             .font(.system(size: 10))
             .foregroundColor(
               settingsService.isCleaningModeActive
-                ? Color(red: 0.188, green: 0.82, blue: 0.345)
-                : Color.white.opacity(0.55)
+                ? ToolboxGlassTheme.swiftUISwitchGreenText
+                : ToolboxGlassTheme.swiftUILabelSecondary
             )
         }
 
@@ -246,15 +244,15 @@ struct CommonFeaturesSettingsView: View {
         HStack(spacing: 10) {
           Image(systemName: "sidebar.left")
             .font(.system(size: 13))
-            .foregroundColor(.white.opacity(0.6))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
             .frame(width: 26, height: 26)
-            .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.08)))
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(ToolboxGlassTheme.swiftUIPlainWellFill))
 
           VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
               Text("窗口吸附")
                 .font(.system(size: 13))
-                .foregroundColor(.white)
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
               HelpTooltipButton(
                 title: isOrbMode ? "窗口吸附（悬浮球）" : "窗口吸附说明",
                 tips: edgeDockTips
@@ -264,7 +262,7 @@ struct CommonFeaturesSettingsView: View {
               ? "拖拽窗口到屏幕左右边缘吸附"
               : "需先授予辅助功能与录屏权限")
               .font(.system(size: 10))
-              .foregroundColor(.white.opacity(0.55))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
           }
 
           Spacer()
@@ -280,23 +278,23 @@ struct CommonFeaturesSettingsView: View {
 
         if accessibilityService.allPermissionsGranted && settingsService.enableEdgeDock {
           Divider()
-            .background(Color.white.opacity(0.08))
+            .background(ToolboxGlassTheme.swiftUISubtleDivider)
             .padding(.horizontal, 14)
 
           HStack(spacing: 10) {
             Image(systemName: isOrbMode ? "circle.circle" : "line.3.horizontal")
               .font(.system(size: 12))
-              .foregroundColor(.white.opacity(0.5))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
               .frame(width: 26, height: 26)
-              .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.08)))
+              .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(ToolboxGlassTheme.swiftUIPlainWellFill))
 
             VStack(alignment: .leading, spacing: 1) {
               Text("收纳外观")
                 .font(.system(size: 12))
-                .foregroundColor(.white.opacity(0.92))
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
               Text(isOrbMode ? "桌面悬浮球 + 气泡列表" : "贴边 1pt 彩色细线")
                 .font(.system(size: 9.5))
-                .foregroundColor(.white.opacity(0.55))
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
             }
 
             Spacer()
@@ -307,8 +305,12 @@ struct CommonFeaturesSettingsView: View {
             }
             .padding(3)
             .background(
-              RoundedRectangle(cornerRadius: 8)
-                .fill(Color.white.opacity(0.08))
+              RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(ToolboxGlassTheme.swiftUIPlainWellFill)
+                .overlay(
+                  RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(ToolboxGlassTheme.swiftUISubtleDivider, lineWidth: 0.5)
+                )
             )
           }
           .padding(.horizontal, 14)
@@ -325,12 +327,12 @@ struct CommonFeaturesSettingsView: View {
     }) {
       Text(title)
         .font(.system(size: 11, weight: selected ? .semibold : .regular))
-        .foregroundColor(selected ? .white : .white.opacity(0.58))
+        .foregroundColor(selected ? ToolboxGlassTheme.swiftUIAccentBlue : ToolboxGlassTheme.swiftUILabelSecondary)
         .padding(.horizontal, 9)
         .padding(.vertical, 4.5)
         .background(
-          RoundedRectangle(cornerRadius: 6)
-            .fill(selected ? Color.white.opacity(0.18) : Color.clear)
+          RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(selected ? ToolboxGlassTheme.swiftUIAccentBlue.opacity(0.16) : Color.clear)
         )
         .contentShape(Rectangle())
     }
@@ -345,15 +347,15 @@ struct CommonFeaturesSettingsView: View {
         HStack(spacing: 10) {
           Image(systemName: "doc.badge.plus")
             .font(.system(size: 13))
-            .foregroundColor(.white.opacity(0.7))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
             .frame(width: 26, height: 26)
-            .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.08)))
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(ToolboxGlassTheme.swiftUIPlainWellFill))
 
           VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
               Text("访达增强")
                 .font(.system(size: 13))
-                .foregroundColor(.white)
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
               HelpTooltipButton(
                 title: "访达增强说明",
                 tips: [
@@ -361,13 +363,15 @@ struct CommonFeaturesSettingsView: View {
                   "选中文件或文件夹右键可「复制路径」，多选按行自动拼接",
                   "选中文件右键「剪切」，或直接按 ⌘X 剪切文件（重命名/搜索框内保留文本剪切）",
                   "在目标目录按 ⌘V 或右键「移动粘贴到此」即可直接移动文件",
-                  "首次使用右键菜单需在「系统设置 → 登录项与扩展」中开启「工具箱」（部分系统归类在「文件提供程序」或「访达扩展」）",
+                  "首次使用右键菜单需在「\(finderExtensionSettingsPathText)」中开启「工具箱」（部分系统归类在「文件提供程序」或「访达扩展」）",
                 ]
               )
             }
             Text(finderEnhancementSubtitle)
               .font(.system(size: 10))
               .foregroundColor(finderEnhancementSubtitleColor)
+              .lineLimit(1)
+              .minimumScaleFactor(0.88)
           }
 
           Spacer()
@@ -379,18 +383,18 @@ struct CommonFeaturesSettingsView: View {
 
         if settingsService.enableFinderEnhancement && (!isFinderExtensionEnabled || !accessibilityService.isAccessibilityTrusted || shadowedExtensionAppPath != nil) {
           Divider()
-            .background(Color.white.opacity(0.08))
+            .background(ToolboxGlassTheme.swiftUISubtleDivider)
             .padding(.horizontal, 14)
 
           HStack(spacing: 8) {
             if !isFinderExtensionEnabled || !accessibilityService.isAccessibilityTrusted {
               Image(systemName: "puzzlepiece.extension")
                 .font(.system(size: 11))
-                .foregroundColor(Color.orange.opacity(0.9))
+                .foregroundColor(ToolboxGlassTheme.swiftUIWarningOrange)
 
               Text(!isFinderExtensionEnabled ? "右键扩展尚未开启" : "⌘X/⌘V 需辅助功能权限")
                 .font(.system(size: 10))
-                .foregroundColor(.white.opacity(0.7))
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
 
               Spacer()
 
@@ -407,23 +411,22 @@ struct CommonFeaturesSettingsView: View {
                 }) {
                   Text("去开启")
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1))
+                    .foregroundColor(ToolboxGlassTheme.swiftUIAccentBlue)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
-                    .background(Capsule().fill(Color.white.opacity(0.1)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.toolboxGlass(.clear))
               } else if !accessibilityService.isAccessibilityTrusted {
                 permissionGrantChip
               }
             } else if let shadowedPath = shadowedExtensionAppPath {
               Image(systemName: "info.circle")
                 .font(.system(size: 11))
-                .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1).opacity(0.85))
+                .foregroundColor(ToolboxGlassTheme.swiftUIAccentBlue)
 
               Text("当前右键由 \((shadowedPath as NSString).deletingLastPathComponent) 下的工具箱提供")
                 .font(.system(size: 10))
-                .foregroundColor(.white.opacity(0.68))
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
 
@@ -437,28 +440,39 @@ struct CommonFeaturesSettingsView: View {
     }
   }
 
+  private var finderExtensionSettingsPathText: String {
+    if #available(macOS 15.0, *) {
+      return "系统设置 → 登录项与扩展"
+    }
+    return "系统设置 → 隐私与安全性 → 扩展 → 访达扩展"
+  }
+
   private var finderEnhancementSubtitle: String {
     if !settingsService.enableFinderEnhancement {
       return "已关闭访达右键增强与 ⌘X/⌘V 移动"
     }
     return isFinderExtensionEnabled
-      ? "右键新建/剪切/复制路径 · ⌘X/⌘V 移动已就绪"
+      ? "右键新建/剪切/复制路径 · ⌘X/⌘V 已就绪"
       : "右键扩展待启用 · ⌘X/⌘V 移动可用"
   }
 
   private var finderEnhancementSubtitleColor: Color {
     if !settingsService.enableFinderEnhancement {
-      return Color.white.opacity(0.55)
+      return ToolboxGlassTheme.swiftUILabelSecondary
     }
     return isFinderExtensionEnabled
-      ? Color(red: 0.188, green: 0.82, blue: 0.345).opacity(0.9)
-      : Color.orange.opacity(0.88)
+      ? ToolboxGlassTheme.swiftUISwitchGreenText
+      : ToolboxGlassTheme.swiftUIWarningOrange
   }
 
   private func syncFinderExtensionStateSnapshot() {
     let status = FinderEnhancementCoordinator.latestExtensionStatus
-    isFinderExtensionEnabled = status.isEnabled
-    shadowedExtensionAppPath = status.shadowedAppPath
+    if isFinderExtensionEnabled != status.isEnabled {
+      isFinderExtensionEnabled = status.isEnabled
+    }
+    if shadowedExtensionAppPath != status.shadowedAppPath {
+      shadowedExtensionAppPath = status.shadowedAppPath
+    }
   }
 
   private func refreshFinderExtensionStatus() {
@@ -478,11 +492,10 @@ struct CommonFeaturesSettingsView: View {
     }) {
       Text(!accessibilityService.isAccessibilityTrusted ? "授辅助功能" : "授录屏权限")
         .font(.system(size: 10.5, weight: .medium))
-        .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1))
+        .foregroundColor(ToolboxGlassTheme.swiftUIAccentBlue)
         .padding(.horizontal, 9)
         .padding(.vertical, 5)
-        .background(Capsule().fill(Color.white.opacity(0.1)))
     }
-    .buttonStyle(.plain)
+    .buttonStyle(.toolboxGlass(.clear))
   }
 }

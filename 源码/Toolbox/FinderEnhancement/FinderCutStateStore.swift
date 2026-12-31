@@ -17,6 +17,7 @@ enum FinderCutStateStore {
   private static let cutStatePasteboardName = NSPasteboard.Name("com.toolbox.finder.cut-state")
   private static let prefsPasteboardName = NSPasteboard.Name("com.toolbox.finder.prefs")
   private static let createFilePasteboardName = NSPasteboard.Name("com.toolbox.finder.create-file")
+  private static let movePastePasteboardName = NSPasteboard.Name("com.toolbox.finder.move-paste")
   private static let copyPathsPasteboardName = NSPasteboard.Name("com.toolbox.finder.copy-paths")
   private static let jsonPasteboardType = NSPasteboard.PasteboardType("com.toolbox.finder.json")
   private static let prefsPasteboardType = NSPasteboard.PasteboardType("com.toolbox.finder.active")
@@ -102,6 +103,28 @@ enum FinderCutStateStore {
   /// 读取并消费最新的「新建文件」跨进程请求
   static func consumeCreateFileRequest(now: TimeInterval = Date().timeIntervalSince1970) -> FinderCreateFileRequest? {
     guard let request = consumeBridgePayload(FinderCreateFileRequest.self, pasteboardName: createFilePasteboardName),
+          request.isValid(now: now) else {
+      return nil
+    }
+    return request
+  }
+
+  /// 发送「移动粘贴到此」跨进程请求（负载写入命名剪贴板，分布式通知不带 object/userInfo 以免被 App Sandbox 拦截）
+  static func postMovePasteRequest(
+    directoryPath: String,
+    now: TimeInterval = Date().timeIntervalSince1970
+  ) {
+    let request = FinderMovePasteRequest(directoryPath: directoryPath, createdAt: now)
+    postBridgePayload(
+      request,
+      pasteboardName: movePastePasteboardName,
+      notificationName: FinderEnhancementPolicy.requestExecuteCutMoveNotification
+    )
+  }
+
+  /// 读取并消费最新的「移动粘贴到此」跨进程请求
+  static func consumeMovePasteRequest(now: TimeInterval = Date().timeIntervalSince1970) -> FinderMovePasteRequest? {
+    guard let request = consumeBridgePayload(FinderMovePasteRequest.self, pasteboardName: movePastePasteboardName),
           request.isValid(now: now) else {
       return nil
     }

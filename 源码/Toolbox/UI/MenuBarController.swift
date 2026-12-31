@@ -13,14 +13,30 @@ import SwiftUI
 import AppKit
 import Combine
 
+/// 透明液态玻璃菜单栏面板（替代 NSPopover 实底壳，释放 macOS 27 真折射光学玻璃）
+private final class MenuBarGlassPanel: NSPanel {
+  override var canBecomeKey: Bool { true }
+  override var canBecomeMain: Bool { false }
+}
+
 /// 菜单栏控制器（ViewModel 角色）
-class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDelegate {
+class MenuBarController: NSObject, ObservableObject, NSMenuDelegate {
 
   // MARK: - Private Properties
 
   private var statusItem: NSStatusItem!
   private var statusBarMetricsController: StatusBarMetricsController?
-  private var popover: NSPopover!
+  private var glassPanel: MenuBarGlassPanel?
+  private var hostingController: NSHostingController<PopoverView>?
+  private var rootGlassView: NSView?
+  private var isPanelShown = false
+  private var isResizingPanel = false
+  private var resizeScheduled = false
+  private var lastGlobalDismissAt: TimeInterval = 0
+  private var currentTab: PopoverTab = .monitor
+  private var globalDismissMonitor: Any?
+  private var localDismissMonitor: Any?
+  private var anchoredTopRight: CGPoint?
   private var accessibilityService: AccessibilityService
   private var settingsService: SettingsService
   private var cancellables = Set<AnyCancellable>()
@@ -34,6 +50,7 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
   init(accessibilityService: AccessibilityService, settingsService: SettingsService) {
     self.accessibilityService = accessibilityService
     self.settingsService = settingsService
+    self.currentTab = PopoverTab.normalizedOrder(settingsService.popoverTabOrder).first ?? .monitor
     super.init()
 
     setupStatusItem()
@@ -57,12 +74,8 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
 
   /// 打开 Popover 并直接切换到「监控」Tab
   func openMonitorTab() {
-    NotificationCenter.default.post(
-      name: PopoverTab.selectTabNotification,
-      object: nil,
-      userInfo: ["tab": PopoverTab.monitor.rawValue]
-    )
-    if !popover.isShown {
+    selectTab(.monitor)
+    if !isPanelShown {
       showPopover()
     } else {
       SystemMetricsService.shared.setPopoverShown(true)
@@ -74,8 +87,11 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
 
   /// 切换 Popover 显示状态
   func togglePopover() {
-    if popover.isShown {
-      popover.performClose(nil)
+    if isPanelShown {
+      closePanel()
+    } else if CFAbsoluteTimeGetCurrent() - lastGlobalDismissAt < 0.25 {
+      // 兜底：若同一次点击的 mouseDown 已被 globalDismissMonitor 收起，则吞掉紧随其后的 mouseUp 复弹
+      return
     } else {
       showPopover()
     }
@@ -127,8 +143,8 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
       .receive(on: DispatchQueue.main)
       .sink { [weak self] active in
         guard let self = self else { return }
-        if active, self.popover.isShown {
-          self.popover.performClose(nil)
+        if active, self.isPanelShown {
+          self.closePanel()
         }
         self.updateMenuBarAppearance()
       }
@@ -150,7 +166,7 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     guard let event = NSApp.currentEvent else { return }
 
     if event.type == .rightMouseUp {
-      // 右键：显示右键菜单
+      // 右键：直接 popUp 弹菜单，避免首次不弹或残留 menu 劫持下次左键
       showContextMenu()
     } else {
       // 左键：切换 Popover
@@ -160,29 +176,240 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
 
   // MARK: - Private Methods - Popover
 
-  /// 设置 Popover
-  private func setupPopover() {
-    popover = NSPopover()
-    // 高度由 SwiftUI 内容自适应（sizingOptions=.preferredContentSize，macOS 13+）：
-    // 面板内容增删卡片时自动调整高度，不再被固定值裁切底部。
-    let hostingController = NSHostingController(
-      rootView: PopoverView(
-        accessibilityService: accessibilityService,
-        settingsService: settingsService
-      )
+  private func makePopoverView(selectedTab: PopoverTab) -> PopoverView {
+    PopoverView(
+      accessibilityService: accessibilityService,
+      settingsService: settingsService,
+      selectedTab: selectedTab,
+      onSelectTab: { [weak self] newTab in
+        self?.selectTab(newTab)
+      },
+      onLayoutChanged: { [weak self] in
+        self?.schedulePanelLayoutSync()
+      }
     )
-    hostingController.sizingOptions = .preferredContentSize
-    popover.contentViewController = hostingController
-    popover.contentSize = NSSize(width: 360, height: hostingController.view.fittingSize.height)
-    popover.behavior = .transient  // 点击外部自动关闭
-    popover.delegate = self
   }
 
-  /// 显示 Popover
+  /// 同步切换 Tab 并于同一无动画事务内完成高度测量与窗口调整（彻底消除跨帧跳闪）
+  private func selectTab(_ newTab: PopoverTab) {
+    guard currentTab != newTab else { return }
+    currentTab = newTab
+    guard let hc = hostingController else { return }
+    resizeScheduled = false
+    isResizingPanel = true
+
+    NSAnimationContext.beginGrouping()
+    NSAnimationContext.current.duration = 0
+    NSAnimationContext.current.allowsImplicitAnimation = false
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+
+    hc.rootView = makePopoverView(selectedTab: newTab)
+    hc.view.layoutSubtreeIfNeeded()
+
+    if isPanelShown, let panel = glassPanel, let anchor = anchoredTopRight {
+      let screen = panel.screen ?? NSScreen.main ?? NSScreen.screens.first
+      let fitH = measuredPanelHeight(for: screen)
+      if abs(panel.frame.height - fitH) > 0.5 {
+        panel.setFrame(
+          NSRect(x: anchor.x, y: anchor.y - fitH, width: 360, height: fitH),
+          display: false,
+          animate: false
+        )
+        hc.view.layoutSubtreeIfNeeded()
+      }
+    }
+
+    CATransaction.commit()
+    NSAnimationContext.endGrouping()
+    isResizingPanel = false
+  }
+
+  /// 设置透明液态玻璃下拉面板（AppKit 根层真玻璃 + 禁用 SwiftUI 自动改窗，杜绝 macOS 27 DesignLibrary 栈溢出）
+  private func setupPopover() {
+    let hc = NSHostingController(rootView: makePopoverView(selectedTab: currentTab))
+    hc.sizingOptions = []
+    hc.view.wantsLayer = true
+    hc.view.layer?.backgroundColor = NSColor.clear.cgColor
+    hc.view.translatesAutoresizingMaskIntoConstraints = false
+    self.hostingController = hc
+
+    let root = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 480))
+    root.wantsLayer = true
+    root.layer?.backgroundColor = NSColor.clear.cgColor
+    let installed = MainActor.assumeIsolated {
+      ToolboxGlass.installGlass(
+        in: root,
+        cornerRadius: 20,
+        style: .clear,
+        tint: ToolboxGlassTheme.panelTint
+      )
+    }
+    let host = installed.contentHost
+    host.addSubview(hc.view)
+    // 四边铺满 host；panel 与 PopoverView 自然高度精确同高，彻底消除通天拉长、居中跳闪与顶部裁切
+    NSLayoutConstraint.activate([
+      hc.view.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+      hc.view.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+      hc.view.topAnchor.constraint(equalTo: host.topAnchor),
+      hc.view.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+    ])
+    self.rootGlassView = root
+
+    let panel = MenuBarGlassPanel(
+      contentRect: NSRect(x: 0, y: 0, width: 360, height: 480),
+      styleMask: [.borderless, .nonactivatingPanel],
+      backing: .buffered,
+      defer: false
+    )
+    panel.isOpaque = false
+    panel.backgroundColor = .clear
+    panel.hasShadow = true
+    panel.level = .statusBar
+    panel.isMovable = false
+    panel.isReleasedWhenClosed = false
+    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+    panel.contentView = root
+    self.glassPanel = panel
+  }
+
+  /// 显示液态玻璃面板（仅在打开期临时挂外部点击与 Esc 监听，关闭即移除）
   private func showPopover() {
-    guard let button = statusItem.button else { return }
-    popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    guard let button = statusItem.button, let panel = glassPanel else { return }
+    let btnFrameOnScreen = button.window?.convertToScreen(button.convert(button.bounds, to: nil)) ?? .zero
+    let screen = NSScreen.screens.first(where: { $0.frame.intersects(btnFrameOnScreen) })
+      ?? button.window?.screen
+      ?? NSScreen.main
+      ?? NSScreen.screens.first
+
+    let panelSize = NSSize(width: 360, height: measuredPanelHeight(for: screen))
+    let screenFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    let idealX = btnFrameOnScreen.midX - panelSize.width * 0.5
+    let clampedX = max(screenFrame.minX + 8, min(idealX, screenFrame.maxX - panelSize.width - 8))
+    let topY = (btnFrameOnScreen.height > 0 ? btnFrameOnScreen.minY - 6 : screenFrame.maxY - 6)
+    let clampedTopY = min(screenFrame.maxY - 4, topY)
+    anchoredTopRight = CGPoint(x: clampedX, y: clampedTopY)
+
+    panel.setFrame(NSRect(x: clampedX, y: clampedTopY - panelSize.height, width: panelSize.width, height: panelSize.height), display: false)
+    WindowBackingScale.apply(panel, for: screen)
+    panel.alphaValue = 0
+    panel.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
+    NSAnimationContext.runAnimationGroup { ctx in
+      ctx.duration = 0.14
+      panel.animator().alphaValue = 1
+    }
+
+    isPanelShown = true
+    installDismissMonitors()
+    accessibilityService.refreshPermissionsNow()
+    SystemMetricsService.shared.setPopoverShown(true)
+    Logger.info("Popover shown (height=\(Int(panelSize.height)))", module: "MenuBar")
+  }
+
+  private func closePanel() {
+    guard isPanelShown || (glassPanel?.isVisible == true) else { return }
+    removeDismissMonitors()
+    HotkeyRecordingHelper.cancelAllRecording()
+    resizeScheduled = false
+    isPanelShown = false
+    MainActor.assumeIsolated {
+      HelpTooltipPanel.shared.hideAll()
+    }
+    SystemMetricsService.shared.setPopoverShown(false)
+    glassPanel?.orderOut(nil)
+    Logger.info("Popover closed", module: "MenuBar")
+  }
+
+  /// 计算并硬钳制面板自然高度（绝不传无限高，绝不会拉成通天长条）
+  private func measuredPanelHeight(for screen: NSScreen?) -> CGFloat {
+    guard let hc = hostingController else { return 520 }
+    hc.view.layoutSubtreeIfNeeded()
+    let fitSize = hc.sizeThatFits(in: CGSize(width: 360, height: 900))
+    let screenFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    let maxAllowed = max(240, screenFrame.height - 24)
+    guard fitSize.height.isFinite, fitSize.height > 100 else { return min(maxAllowed, 520) }
+    return min(maxAllowed, max(240, ceil(fitSize.height)))
+  }
+
+  /// 开关折叠/权限变化后合并单次同步窗口高度（锁顶边 + 禁用隐式动画 + 重入保护）
+  private func schedulePanelLayoutSync() {
+    guard !resizeScheduled else { return }
+    resizeScheduled = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.resizeScheduled = false
+      self.applyPendingPanelResize()
+    }
+  }
+
+  private func applyPendingPanelResize() {
+    guard isPanelShown,
+          !isResizingPanel,
+          let panel = glassPanel,
+          let anchor = anchoredTopRight else { return }
+    let screen = panel.screen ?? NSScreen.main ?? NSScreen.screens.first
+    let fitH = measuredPanelHeight(for: screen)
+    guard abs(panel.frame.height - fitH) > 0.5 else { return }
+    isResizingPanel = true
+    NSAnimationContext.beginGrouping()
+    NSAnimationContext.current.duration = 0
+    NSAnimationContext.current.allowsImplicitAnimation = false
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    panel.setFrame(NSRect(x: anchor.x, y: anchor.y - fitH, width: 360, height: fitH), display: false, animate: false)
+    hostingController?.view.layoutSubtreeIfNeeded()
+    CATransaction.commit()
+    NSAnimationContext.endGrouping()
+    isResizingPanel = false
+  }
+
+  private func isMouseInsideStatusItem() -> Bool {
+    guard let button = statusItem.button, let btnWindow = button.window else { return false }
+    let screenRect = btnWindow.convertToScreen(button.convert(button.bounds, to: nil))
+    return screenRect.insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation)
+  }
+
+  private func installDismissMonitors() {
+    removeDismissMonitors()
+    globalDismissMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+      guard let self, self.isPanelShown else { return }
+      // 点击状态栏图标本体时由 statusItemClicked 的 mouseUp 统一 toggle 收起，避免 mouseDown 先关、mouseUp 复弹
+      if self.isMouseInsideStatusItem() {
+        return
+      }
+      self.lastGlobalDismissAt = CFAbsoluteTimeGetCurrent()
+      self.closePanel()
+    }
+    localDismissMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+      guard let self, self.isPanelShown else { return event }
+      if event.type == .keyDown && event.keyCode == 53 && !HotkeyRecordingHelper.isRecording {
+        self.closePanel()
+        return nil
+      }
+      if event.type == .leftMouseDown || event.type == .rightMouseDown {
+        if event.window === self.glassPanel || event.window === self.statusItem.button?.window || self.isMouseInsideStatusItem() {
+          return event
+        }
+        // 允许提示气泡窗口内部交互，不误关面板
+        if event.window?.level == .popUpMenu || event.window?.level == .floating {
+          return event
+        }
+        self.closePanel()
+      }
+      return event
+    }
+  }
+
+  private func removeDismissMonitors() {
+    if let gm = globalDismissMonitor {
+      NSEvent.removeMonitor(gm)
+      globalDismissMonitor = nil
+    }
+    if let lm = localDismissMonitor {
+      NSEvent.removeMonitor(lm)
+      localDismissMonitor = nil
+    }
   }
 
   // MARK: - Private Methods - Context Menu
@@ -285,6 +512,31 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     diskItem.target = self
     menu.addItem(diskItem)
 
+    let junkItem = NSMenuItem(
+      title: "垃圾清理…",
+      action: #selector(openJunkCleanerAction),
+      keyEquivalent: ""
+    )
+    junkItem.target = self
+    menu.addItem(junkItem)
+
+    let appearanceMenuItem = NSMenuItem(title: "外观", action: nil, keyEquivalent: "")
+    let appearanceSubmenu = NSMenu()
+    let currentAppearance = ToolboxAppearanceMode.from(rawValue: settingsService.uiAppearanceMode)
+    for mode in ToolboxAppearanceMode.allCases {
+      let item = NSMenuItem(
+        title: mode.title,
+        action: #selector(selectAppearanceModeAction(_:)),
+        keyEquivalent: ""
+      )
+      item.target = self
+      item.representedObject = mode.rawValue
+      item.state = (mode == currentAppearance) ? .on : .off
+      appearanceSubmenu.addItem(item)
+    }
+    appearanceMenuItem.submenu = appearanceSubmenu
+    menu.addItem(appearanceMenuItem)
+
     let autoLaunchTitle = AutoLaunchService.shared.isEnabled ? "取消开机自动启动" : "开机自动启动"
     let autoLaunchItem = NSMenuItem(
       title: autoLaunchTitle,
@@ -344,7 +596,11 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     menu.addItem(quitItem)
 
     menu.delegate = self
-    statusItem.menu = menu
+    if let button = statusItem.button {
+      menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
+    } else {
+      statusItem.menu = menu
+    }
   }
 
   // MARK: - NSMenuDelegate
@@ -469,6 +725,15 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     DiskAnalyzerWindowController.shared.show()
   }
 
+  @objc private func openJunkCleanerAction() {
+    JunkCleanerWindowController.shared.show()
+  }
+
+  @objc private func selectAppearanceModeAction(_ sender: NSMenuItem) {
+    guard let raw = sender.representedObject as? String else { return }
+    settingsService.uiAppearanceMode = ToolboxAppearanceMode.from(rawValue: raw).rawValue
+  }
+
   @objc private func toggleAutoLaunch() {
     let newValue = !AutoLaunchService.shared.isEnabled
     settingsService.autoLaunch = newValue
@@ -482,21 +747,7 @@ class MenuBarController: NSObject, ObservableObject, NSMenuDelegate, NSPopoverDe
     quitApp()
   }
   
-  // MARK: - NSPopoverDelegate
-
-  func popoverDidShow(_ notification: Notification) {
-    SystemMetricsService.shared.setPopoverShown(true)
-    Logger.info("Popover shown", module: "MenuBar")
-  }
-
-  func popoverWillClose(_ notification: Notification) {
-    HelpTooltipPanel.shared.hideAll()
-    SystemMetricsService.shared.setPopoverShown(false)
-  }
-
-  func popoverDidClose(_ notification: Notification) {
-    HelpTooltipPanel.shared.hideAll()
-    SystemMetricsService.shared.setPopoverShown(false)
-    Logger.info("Popover closed", module: "MenuBar")
+  deinit {
+    removeDismissMonitors()
   }
 }

@@ -52,6 +52,7 @@ enum AppSettings {
   static let screenRecordCodec = "screenRecordCodec"
   static let screenRecordFPS = "screenRecordFPS"
   static let screenRecordQuality = "screenRecordQuality"
+  static let screenRecordResolutionCap = "screenRecordResolutionCap"
   static let screenRecordSystemAudio = "screenRecordSystemAudio"
   static let screenRecordMicrophone = "screenRecordMicrophone"
   static let screenRecordShowsCursor = "screenRecordShowsCursor"
@@ -65,6 +66,8 @@ enum AppSettings {
   static let screenRecordStopModifiers = "screenRecordStopModifiers"
   static let screenRecordPauseKeyCode = "screenRecordPauseKeyCode"
   static let screenRecordPauseModifiers = "screenRecordPauseModifiers"
+  static let screenRecordAnnotateKeyCode = "screenRecordAnnotateKeyCode"
+  static let screenRecordAnnotateModifiers = "screenRecordAnnotateModifiers"
 
   // MARK: - 调度中心关窗特效（实验）
 
@@ -106,6 +109,13 @@ enum AppSettings {
   static let showMonitorNetSpeed = "showMonitorNetSpeed"
   /// 状态栏显示电脑最高温度（仅 Apple Silicon，默认 false）
   static let showMonitorTemperature = "showMonitorTemperature"
+
+  // MARK: - 外观主题
+
+  /// 外观模式（"system"=跟随系统 / "light"=浅色 / "dark"=深色，默认 "system"）
+  static let uiAppearanceMode = "uiAppearanceMode"
+  /// Popover 顶部 Tab 页自定义顺序（PopoverTab rawValue 数组）
+  static let popoverTabOrder = "popoverTabOrder"
 
   // MARK: - 引导与反馈（阶段 B）
 

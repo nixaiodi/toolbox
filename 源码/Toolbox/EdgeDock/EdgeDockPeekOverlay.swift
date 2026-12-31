@@ -35,6 +35,10 @@ class EdgeDockPeekOverlay: NSWindow {
     iconV.onRestoreTap = { [weak self] in self?.onRestore?() }
     cv.addSubview(iconV)
     iconView = iconV
+
+    if let targetScreen = NSScreen.screens.first(where: { $0.frame.intersects(peekFrame) }) ?? NSScreen.main {
+      WindowBackingScale.apply(self, for: targetScreen)
+    }
   }
   
   func setLocked(_ locked: Bool) {
@@ -63,12 +67,41 @@ private class PeekOverlayIconView: NSView {
   var onRestoreTap: (() -> Void)?
   
   private var isLocked: Bool = false
+  private enum HoveredPart { case none, lock, restore }
+  private var hoveredPart: HoveredPart = .none
   
   private let lockIconSize = NSSize(width: 18, height: 18)
   private let restoreIconSize = NSSize(width: 18, height: 18)
   private let capsulePadH: CGFloat = 7
   private let capsulePadV: CGFloat = 5
   private let iconGap: CGFloat = 4
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    for area in trackingAreas { removeTrackingArea(area) }
+    addTrackingArea(NSTrackingArea(
+      rect: .zero,
+      options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+      owner: self,
+      userInfo: nil
+    ))
+  }
+
+  override func mouseMoved(with event: NSEvent) {
+    let pt = convert(event.locationInWindow, from: nil)
+    let next: HoveredPart = (pt.x < bounds.midX) ? .lock : .restore
+    if next != hoveredPart {
+      hoveredPart = next
+      needsDisplay = true
+    }
+  }
+
+  override func mouseExited(with event: NSEvent) {
+    if hoveredPart != .none {
+      hoveredPart = .none
+      needsDisplay = true
+    }
+  }
   
   func setLocked(_ locked: Bool, animated: Bool) {
     isLocked = locked
@@ -104,12 +137,22 @@ private class PeekOverlayIconView: NSView {
     // Lock icon position (left)
     let lockX = capsulePadH
     let lockY = (bounds.height - lockIconSize.height) / 2
-    drawLockIcon(at: NSRect(x: lockX, y: lockY, width: lockIconSize.width, height: lockIconSize.height))
+    let lockRect = NSRect(x: lockX, y: lockY, width: lockIconSize.width, height: lockIconSize.height)
+    if hoveredPart == .lock {
+      ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 0.18)
+      ctx.fillEllipse(in: lockRect.insetBy(dx: -3, dy: -3))
+    }
+    drawLockIcon(at: lockRect)
     
     // Restore icon position (right, symmetrically)
     let restoreX = bounds.width - capsulePadH - restoreIconSize.width
     let restoreY = (bounds.height - restoreIconSize.height) / 2
-    drawRestoreIcon(at: NSRect(x: restoreX, y: restoreY, width: restoreIconSize.width, height: restoreIconSize.height))
+    let restoreRect = NSRect(x: restoreX, y: restoreY, width: restoreIconSize.width, height: restoreIconSize.height)
+    if hoveredPart == .restore {
+      ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 0.18)
+      ctx.fillEllipse(in: restoreRect.insetBy(dx: -3, dy: -3))
+    }
+    drawRestoreIcon(at: restoreRect)
   }
   
   // MARK: - Lock Icon (Style 3 Rounded)
@@ -117,9 +160,10 @@ private class PeekOverlayIconView: NSView {
   private func drawLockIcon(at rect: NSRect) {
     guard let ctx = NSGraphicsContext.current?.cgContext else { return }
     
-    let bodyAlpha: CGFloat = isLocked ? 0.85 : 0.45
-    let strokeAlpha: CGFloat = isLocked ? 0.85 : 0.5
-    let dotAlpha: CGFloat = isLocked ? 0.8 : 0.5
+    let hovered = (hoveredPart == .lock)
+    let bodyAlpha: CGFloat = isLocked ? (hovered ? 1.0 : 0.92) : (hovered ? 0.95 : 0.78)
+    let strokeAlpha: CGFloat = isLocked ? (hovered ? 1.0 : 0.92) : (hovered ? 0.95 : 0.78)
+    let dotAlpha: CGFloat = isLocked ? 0.85 : 0.72
     
     // Map 14x14 HTML coords → rect, flipping Y (HTML: top-left, CG: bottom-left)
     ctx.saveGState()
@@ -172,7 +216,8 @@ private class PeekOverlayIconView: NSView {
     ctx.translateBy(x: rect.minX, y: rect.maxY)
     ctx.scaleBy(x: rect.width / 14.0, y: -rect.height / 14.0)
     
-    ctx.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 0.45)
+    let restoreAlpha: CGFloat = (hoveredPart == .restore) ? 0.98 : 0.78
+    ctx.setStrokeColor(red: 1, green: 1, blue: 1, alpha: restoreAlpha)
     ctx.setLineWidth(1.3)
     ctx.setLineCap(.round)
     ctx.setLineJoin(.round)

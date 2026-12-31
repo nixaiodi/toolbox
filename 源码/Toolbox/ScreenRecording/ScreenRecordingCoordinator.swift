@@ -40,6 +40,16 @@ final class ScreenRecordingCoordinator {
                 launcher.makeKeyAndOrderFront(nil)
             } else if existing.state == .recording || existing.state == .paused {
                 ToastHUD.show("正在录屏中，请先停止当前录制")
+            } else if existing.state == .finalizing {
+                ToastHUD.show("正在保存上一段录屏，请稍候")
+            } else if case .countdown = existing.state {
+                ToastHUD.show("即将开始录屏，按 Esc 可取消")
+            } else if existing.regionPicker != nil {
+                ToastHUD.show("正在框选录屏区域，请先完成或按 Esc 取消")
+            } else if existing.permissionGate != nil {
+                ToastHUD.show("正在等待系统授权，请先完成")
+            } else if let card = existing.cornerCardPanel {
+                card.orderFrontRegardless()
             } else if let preview = existing.previewPanel {
                 NSApp.activate(ignoringOtherApps: true)
                 preview.makeKeyAndOrderFront(nil)
@@ -69,9 +79,20 @@ final class ScreenRecordingCoordinator {
         scaleFactor: CGFloat,
         settings: SettingsService
     ) {
-        if let existing = active, existing.state == .recording || existing.state == .paused {
-            ToastHUD.show("正在录屏中，请先停止当前录制")
-            return
+        if let existing = active {
+            switch existing.state {
+            case .recording, .paused:
+                ToastHUD.show("正在录屏中，请先停止当前录制")
+                return
+            case .finalizing:
+                ToastHUD.show("正在保存上一段录屏，请稍候")
+                return
+            case .countdown:
+                ToastHUD.show("即将开始录屏，请先等待或按 Esc 取消")
+                return
+            default:
+                break
+            }
         }
         active?.forceCleanupAll()
         let coord = ScreenRecordingCoordinator(settings: settings)
@@ -112,6 +133,8 @@ final class ScreenRecordingCoordinator {
     private var countdownPanel: ScreenRecordingCountdownPanel?
     private var statusBarControl: ScreenRecordingStatusBarController?
     private var recordingHotkeys: ScreenRecordingHotkeys?
+    private var annotationController: ScreenRecordingAnnotationController?
+    private var activeTarget: RecordingTarget?
     private var cornerCardPanel: ScreenRecordingCornerCardPanel?
     private var previewPanel: ScreenRecordingPreviewPanel?
     private var lastHostScreenID: CGDirectDisplayID = CGMainDisplayID()
@@ -121,6 +144,9 @@ final class ScreenRecordingCoordinator {
     private var countdownLocalEscMonitor: Any?
     private var countdownGlobalEscMonitor: Any?
     private var sleepObserver: NSObjectProtocol?
+    private var screenLockObserver: NSObjectProtocol?
+    private var displayParamsObserver: NSObjectProtocol?
+    private var screenSnapshotAtStart: [(id: CGDirectDisplayID, frame: CGRect, scale: CGFloat)] = []
     private var sleepAssertion: NSObjectProtocol?
     private var permissionGate: PermissionGate?
 
@@ -298,6 +324,7 @@ final class ScreenRecordingCoordinator {
             panel.orderFront(nil)
             countdownPanel = panel
             state = .countdown(remaining: remaining)
+            installSystemEventObservers()
             let cTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] t in
                 Task { @MainActor in
                     guard let self else { t.invalidate(); return }
@@ -358,15 +385,16 @@ final class ScreenRecordingCoordinator {
         }
     }
 
-    private func cancelCountdown() {
+    private func cancelCountdown(notice: String = "已取消录屏") {
         guard case .countdown = state else { return }
         countdownTimer?.invalidate()
         countdownTimer = nil
         removeCountdownEscMonitors()
+        releaseSystemObservers()
         countdownPanel?.orderOut(nil)
         countdownPanel?.close()
         countdownPanel = nil
-        ToastHUD.show("已取消录屏", duration: 1.4)
+        ToastHUD.show(notice, duration: 1.6)
         releaseIfIdle()
     }
 
@@ -421,46 +449,52 @@ final class ScreenRecordingCoordinator {
 
         // 记录本次录制所在显示器，完成后把右下角卡片放到同一块屏的右下角
         lastHostScreenID = hostScreen.displayID
+        activeTarget = target
 
-        // 时间、暂停/继续、结束按钮全部放到顶部菜单栏（导航栏）临时状态项中，结束即销毁
+        // 时间、暂停/继续、结束、批注按钮全部放到顶部菜单栏临时状态项中，结束即销毁
         let stopCombo = settings?.screenRecordStopHotkey ?? HotkeyCombo(keyCode: 18, modifiers: HotkeyCombo.command)
         let pauseCombo = settings?.screenRecordPauseHotkey ?? HotkeyCombo(keyCode: 19, modifiers: HotkeyCombo.command)
+        let annotateCombo = settings?.screenRecordAnnotateHotkey ?? HotkeyCombo(keyCode: 2, modifiers: HotkeyCombo.control | HotkeyCombo.option)
 
         let barCtrl = ScreenRecordingStatusBarController()
         barCtrl.onTogglePause = { [weak self] in self?.togglePause() }
+        barCtrl.onToggleAnnotate = { [weak self] in self?.toggleAnnotation() }
         barCtrl.onStop = { [weak self] in self?.stopAndSave() }
         barCtrl.onCancel = { [weak self] in self?.cancelAndDiscard() }
-        barCtrl.show(stopHint: stopCombo.displayFull, pauseHint: pauseCombo.displayFull)
+        barCtrl.show(stopHint: stopCombo.displayFull, pauseHint: pauseCombo.displayFull, annotateHint: annotateCombo.displayFull)
         statusBarControl = barCtrl
 
-        // 仅在录制期间注册全局快捷键（默认 ⌘1 停止保存 / ⌘2 暂停继续），平时 0 监听
+        // 仅在录制期间注册全局快捷键（默认 ⌘1 停止保存 / ⌘2 暂停继续 / ⌃⌥D 屏幕批注），平时 0 监听
         let hotkeys = ScreenRecordingHotkeys()
         hotkeys.onStop = { [weak self] in self?.stopAndSave() }
         hotkeys.onTogglePause = { [weak self] in self?.togglePause() }
-        let regResult = hotkeys.register(stopCombo: stopCombo, pauseCombo: pauseCombo)
-        if !regResult.stopOK || !regResult.pauseOK {
+        hotkeys.onToggleAnnotate = { [weak self] in self?.toggleAnnotation() }
+        let regResult = hotkeys.register(stopCombo: stopCombo, pauseCombo: pauseCombo, annotateCombo: annotateCombo)
+        if !regResult.stopOK || !regResult.pauseOK || !regResult.annotateOK {
             var failed: [String] = []
             if !regResult.stopOK { failed.append("结束(\(stopCombo.displayFull))") }
             if !regResult.pauseOK { failed.append("暂停(\(pauseCombo.displayFull))") }
+            if !regResult.annotateOK { failed.append("批注(\(annotateCombo.displayFull))") }
             ToastHUD.show("快捷键被占用：\(failed.joined(separator: "、"))，请使用顶部菜单栏控制", duration: 3.2)
         }
         recordingHotkeys = hotkeys
 
         // 防睡眠断言（仅录屏会话期持有，停止即释放）
-        sleepAssertion = ProcessInfo.processInfo.beginActivity(
-            options: [.idleSystemSleepDisabled, .idleDisplaySleepDisabled],
-            reason: "工具箱正在进行屏幕录制"
-        )
-        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.stopAndSave(unexpected: true, notice: "系统即将休眠，已自动保存录屏")
-            }
+        if sleepAssertion == nil {
+            sleepAssertion = ProcessInfo.processInfo.beginActivity(
+                options: [.idleSystemSleepDisabled, .idleDisplaySleepDisabled],
+                reason: "工具箱正在进行屏幕录制"
+            )
         }
+        installSystemEventObservers()
 
         let svc = ScreenRecordingService()
         svc.onLog = { msg in Logger.info(msg, module: "ScreenRecording") }
+        svc.onNotice = { msg in
+            Task { @MainActor in
+                ToastHUD.show(msg, duration: 2.8)
+            }
+        }
         svc.onUnexpectedStop = { [weak self] err in
             self?.stopAndSave(unexpected: true, notice: "录制已结束：\(err.localizedDescription)")
         }
@@ -477,12 +511,58 @@ final class ScreenRecordingCoordinator {
                     config: config,
                     excludedOverlayWindowNumbers: excludedWinNums
                 )
+                if self.state == .recording,
+                   let ctrl = self.annotationController,
+                   ctrl.isOpen {
+                    await svc.updateAnnotationWindows(
+                        ctrl.activeOverlayWindowNumbers,
+                        excludingToolbarWindowNumbers: ctrl.activeToolbarWindowNumbers
+                    )
+                }
             } catch {
                 Logger.warning("启动录屏失败：\(error.localizedDescription)", module: "ScreenRecording")
                 ToastHUD.show("启动录屏失败：\(error.localizedDescription)", duration: 3.0)
                 self.forceCleanupAll()
             }
         }
+    }
+
+    private func toggleAnnotation() {
+        guard state == .recording || state == .paused, let target = activeTarget else { return }
+        let hostScreen: NSScreen?
+        let overlayFrame: CGRect?
+        switch target {
+        case .display(let displayID, _, _), .region(let displayID, _, _, _):
+            hostScreen = NSScreen.screens.first(where: { $0.displayID == displayID })
+                ?? NSScreen.screens.first(where: { $0.displayID == lastHostScreenID })
+                ?? NSScreen.main ?? NSScreen.screens.first
+            overlayFrame = nil
+        case .window(_, _, let winFrame, _, _):
+            let screen = NSScreen.screens.first(where: { $0.frame.intersects(winFrame) })
+                ?? NSScreen.screens.first(where: { $0.displayID == lastHostScreenID })
+                ?? NSScreen.main ?? NSScreen.screens.first
+            hostScreen = screen
+            if let screen {
+                let clipped = winFrame.intersection(screen.frame)
+                overlayFrame = clipped.isNull || clipped.width < 40 || clipped.height < 40 ? nil : clipped
+            } else {
+                overlayFrame = nil
+            }
+        }
+        guard let screen = hostScreen else { return }
+
+        if annotationController == nil {
+            let ctrl = ScreenRecordingAnnotationController()
+            ctrl.onWindowVisibilityChanged = { [weak self] included, excluded in
+                guard let svc = self?.service else { return }
+                Task {
+                    await svc.updateAnnotationWindows(included, excludingToolbarWindowNumbers: excluded)
+                }
+            }
+            annotationController = ctrl
+        }
+        let hint = settings?.screenRecordAnnotateHotkey.displayFull ?? "⌃⌥D"
+        annotationController?.toggle(on: screen, overlayFrame: overlayFrame, hotkeyHint: hint)
     }
 
     // MARK: - 3. 会话控制
@@ -615,6 +695,9 @@ final class ScreenRecordingCoordinator {
         countdownPanel?.orderOut(nil)
         countdownPanel?.close()
         countdownPanel = nil
+        annotationController?.tearDown()
+        annotationController = nil
+        activeTarget = nil
         borderPanel?.orderOut(nil)
         borderPanel?.close()
         borderPanel = nil
@@ -622,13 +705,89 @@ final class ScreenRecordingCoordinator {
         recordingHotkeys = nil
         statusBarControl?.hideAndDestroy()
         statusBarControl = nil
+        releaseSystemObservers()
     }
 
-    private func releaseSleepHooks() {
+    private static func captureScreenSnapshot() -> [(id: CGDirectDisplayID, frame: CGRect, scale: CGFloat)] {
+        NSScreen.screens.map { ($0.displayID, $0.frame, $0.backingScaleFactor) }
+    }
+
+    private static func screensChanged(from baseline: [(id: CGDirectDisplayID, frame: CGRect, scale: CGFloat)]) -> Bool {
+        let current = captureScreenSnapshot()
+        guard current.count == baseline.count else { return true }
+        for (a, b) in zip(baseline, current) {
+            if a.id != b.id || a.frame != b.frame || abs(a.scale - b.scale) > 0.001 {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func installSystemEventObservers() {
+        screenSnapshotAtStart = Self.captureScreenSnapshot()
+        if sleepObserver == nil {
+            sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if case .countdown = self.state {
+                        self.cancelCountdown(notice: "系统即将休眠，已取消录屏")
+                    } else {
+                        self.stopAndSave(unexpected: true, notice: "系统即将休眠，已自动保存录屏")
+                    }
+                }
+            }
+        }
+        if screenLockObserver == nil {
+            screenLockObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if case .countdown = self.state {
+                        self.cancelCountdown(notice: "系统已锁屏，已取消录屏")
+                    } else {
+                        self.stopAndSave(unexpected: true, notice: "系统已锁屏，已自动保存录屏")
+                    }
+                }
+            }
+        }
+        if displayParamsObserver == nil {
+            displayParamsObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    guard Self.screensChanged(from: self.screenSnapshotAtStart) else { return }
+                    if case .countdown = self.state {
+                        self.cancelCountdown(notice: "显示器配置已变化，已取消录屏")
+                    } else {
+                        self.stopAndSave(unexpected: true, notice: "显示器配置已变化，已自动保存录屏")
+                    }
+                }
+            }
+        }
+    }
+
+    private func releaseSystemObservers() {
         if let obs = sleepObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
             sleepObserver = nil
         }
+        if let obs = screenLockObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            screenLockObserver = nil
+        }
+        if let obs = displayParamsObserver {
+            NotificationCenter.default.removeObserver(obs)
+            displayParamsObserver = nil
+        }
+        screenSnapshotAtStart = []
+    }
+
+    private func releaseSleepHooks() {
+        releaseSystemObservers()
         if let act = sleepAssertion {
             ProcessInfo.processInfo.endActivity(act)
             sleepAssertion = nil

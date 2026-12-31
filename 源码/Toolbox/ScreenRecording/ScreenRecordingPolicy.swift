@@ -50,6 +50,54 @@ enum ScreenRecordingPolicy {
         isHEVC ? 7680 : 4096
     }
 
+    /// 输出分辨率长边上限档位（默认 `1080p`：兼顾文字锐度与小体积；小区域不放大）
+    enum ResolutionCap: String, CaseIterable, Identifiable {
+        case p1080
+        case p720
+        case native
+
+        var id: String { rawValue }
+
+        var displayName: String {
+            switch self {
+            case .p1080: return "1080p"
+            case .p720: return "720p"
+            case .native: return "原始 2x"
+            }
+        }
+
+        func maxLongEdge(isHEVC: Bool) -> Int {
+            switch self {
+            case .p1080: return 1920
+            case .p720: return 1280
+            case .native: return ScreenRecordingPolicy.recommendedMaxLongEdge(isHEVC: isHEVC)
+            }
+        }
+    }
+
+    /// 结合用户选择的输出清晰度档位计算实际长边像素上限
+    static func effectiveMaxLongEdge(isHEVC: Bool, capRawValue: String?) -> Int {
+        let cap = capRawValue.flatMap(ResolutionCap.init(rawValue:)) ?? .p1080
+        return cap.maxLongEdge(isHEVC: isHEVC)
+    }
+
+    /// HEVC 硬件画质优先（VBR）目标质量值（0.0–1.0）：静止画面自动降至极低码率，动态画面按需提升
+    static func hevcTargetQuality(qualityMultiplier: Double) -> Double {
+        let q = max(0.3, min(2.0, qualityMultiplier))
+        if q <= 0.65 {
+            return 0.45
+        } else if q <= 1.15 {
+            return 0.55
+        } else {
+            return 0.68
+        }
+    }
+
+    /// 推荐最大关键帧间隔（帧数）：屏幕录屏设为 6 秒，显著减少静态画面 I 帧体积占用
+    static func recommendedKeyFrameInterval(fps: Int) -> Int {
+        max(30, max(1, fps) * 6)
+    }
+
     /// 动态估算目标平均码率（bps）。
     /// - Parameter qualityMultiplier: 质量系数（低=0.6 / 中=1.0 / 高=1.5）
     static func estimatedBitrate(
@@ -343,21 +391,23 @@ enum ScreenRecordingPolicy {
         return sign * (threshold + headroom * tanh((absX - threshold) / headroom))
     }
 
-    /// 录制期快捷键冲突校验（纯 Carbon 参数，无 AppKit 依赖）。
+    /// 录制期快捷键冲突校验（多键互查版本，纯 Carbon 参数，无 AppKit 依赖）。
     /// - Parameters:
     ///   - keyCode: 新按键虚拟键码
     ///   - modifiers: 新修饰键位掩码（Carbon `cmdKey` = 256 等）
-    ///   - otherRecordingKey: 另一项录制快捷键（结束/暂停互查）
+    ///   - otherRecordingKeys: 其余录制期快捷键列表（结束/暂停/批注互查）
     ///   - otherAppHotkeys: 应用内其他已占用快捷键 `(名称, keyCode, modifiers)`
     /// - Returns: 冲突说明文案；无冲突返回 `nil`。
     static func hotkeyConflictMessage(
         keyCode: UInt32,
         modifiers: UInt32,
-        otherRecordingKey: (label: String, keyCode: UInt32, modifiers: UInt32),
+        otherRecordingKeys: [(label: String, keyCode: UInt32, modifiers: UInt32)],
         otherAppHotkeys: [(label: String, keyCode: UInt32, modifiers: UInt32)] = []
     ) -> String? {
-        if keyCode == otherRecordingKey.keyCode && modifiers == otherRecordingKey.modifiers {
-            return "不能与「\(otherRecordingKey.label)」使用相同快捷键"
+        for other in otherRecordingKeys {
+            if keyCode == other.keyCode && modifiers == other.modifiers {
+                return "不能与「\(other.label)」使用相同快捷键"
+            }
         }
         // 纯 Command（cmdKey = 0x0100）组合的系统高频保留键
         let cmdOnly: UInt32 = 0x0100
@@ -382,6 +432,21 @@ enum ScreenRecordingPolicy {
             }
         }
         return nil
+    }
+
+    /// 录制期快捷键冲突校验（兼容单对比项旧签名，转发至三键互查版本）。
+    static func hotkeyConflictMessage(
+        keyCode: UInt32,
+        modifiers: UInt32,
+        otherRecordingKey: (label: String, keyCode: UInt32, modifiers: UInt32),
+        otherAppHotkeys: [(label: String, keyCode: UInt32, modifiers: UInt32)] = []
+    ) -> String? {
+        hotkeyConflictMessage(
+            keyCode: keyCode,
+            modifiers: modifiers,
+            otherRecordingKeys: [otherRecordingKey],
+            otherAppHotkeys: otherAppHotkeys
+        )
     }
 }
 

@@ -1,33 +1,35 @@
 import AppKit
 
-/// 工具栏矢量图标：代码绘制（2026-09-02 重构，方案二「面性醒目」）。
-/// 统一规格：18pt 画布、内容域 12pt；实心剪影 + 镂空细节（evenOdd 孔洞）——
-/// 18px 小尺寸下面性剪影辨识度显著高于细线，橡皮擦/马赛克一眼可读。
-/// 颜色沿用 labelColor（浅色外观=黑，深色外观=白）自动适配；
-/// 不依赖 SF Symbols 可用性、不依赖字体内特殊字形——永不缺字，七工具 + 子模式态同一语言。
+/// 工具栏矢量图标：统一采用 macOS 原生线性 SF Symbols（14pt / regular），
+/// 与 OCR / 翻译 / 长截图 / 录屏 / 贴图 / 保存 / 复制 等动作按钮保持 100% 同一视觉语言；
+/// 缺失时自动回退至同线宽（1.25pt）线性矢量模板图标，零缺字、零私有 API。
 enum ToolbarIcons {
 
-    /// 默认描边线宽（面性方案的描边多为实心填充，线宽仅用于地面擦痕/波纹等点缀）
-    private static let stroke: CGFloat = 2.0
+    /// 全工具栏统一 SF Symbol 配置（线条粗细与视觉大小一致）
+    static let symbolConfig = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
 
-    /// 生成 18pt 图标
+    /// 矢量兜底默认线宽（对齐 SF Symbols 14pt regular 视觉笔触）
+    private static let stroke: CGFloat = 1.25
+
+    /// 优先生成统一样式的 SF Symbol 模板图标；缺失时回退至同规格线性矢量绘制
+    static func symbol(_ name: String, accessibility: String = "", fallback: @escaping (NSRect) -> Void) -> NSImage {
+        if let base = NSImage(systemSymbolName: name, accessibilityDescription: accessibility.isEmpty ? nil : accessibility) {
+            let configured = base.withSymbolConfiguration(symbolConfig) ?? base
+            configured.isTemplate = true
+            return configured
+        }
+        return draw(fallback)
+    }
+
+    /// 生成 18pt 线性矢量模板图标（仅兜底与复合子模式图标使用）
     private static func draw(_ body: @escaping (NSRect) -> Void) -> NSImage {
         let img = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
-            // F4-10b：图标色用标签色（浅色外观=黑，深色外观=白）——
-            // 玻璃底随系统外观明暗变化，写死白色在浅色底上不可见（2026-08-26 用户反馈）
             NSColor.labelColor.setFill()
             NSColor.labelColor.setStroke()
-            // 2026-09-08：图标整体放大约 25%（12pt 内容域 → 视觉 15pt），
-            // 用中心缩放变换实现，绘制坐标（3..15 体系）与描边宽度等比放大，无需逐个调整
-            let scale: CGFloat = 1.25
-            let t = NSAffineTransform()
-            t.translateX(by: rect.midX, yBy: rect.midY)
-            t.scale(by: scale)
-            t.translateX(by: -rect.midX, yBy: -rect.midY)
-            t.concat()
-            body(rect.insetBy(dx: 3, dy: 3))
+            body(rect.insetBy(dx: 2.5, dy: 2.5))
             return true
         }
+        img.isTemplate = true
         return img
     }
 
@@ -40,234 +42,195 @@ enum ToolbarIcons {
     }
 
     // MARK: - 几何小工具
-    // 坐标以「18 画布、SVG 式 y 向下」为基准书写（便于与设计稿对照），
-    // 此处换算到 NSImage（flipped:false，y 向上）的内容域 r 内。
+    // 坐标以「18 画布、SVG 式 y 向下」为基准书写，换算至 NSImage（flipped:false，y 向上）内容域 r 内。
     private static func pt(_ x: CGFloat, _ sy: CGFloat, _ r: NSRect) -> NSPoint {
-        NSPoint(x: r.minX + x - 3, y: r.minY + 15 - sy)
+        let sx = (x - 2.5) / 13.0 * r.width + r.minX
+        let y = (15.5 - sy) / 13.0 * r.height + r.minY
+        return NSPoint(x: sx, y: y)
     }
     private static func rct(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: NSRect) -> NSRect {
-        NSRect(x: r.minX + x - 3, y: r.minY + 15 - y - h, width: w, height: h)
-    }
-    /// 实心填充（无孔）
-    private static func fillSolid(_ path: NSBezierPath) {
-        path.windingRule = .nonZero
-        path.fill()
-    }
-    /// 实心 + 镂空填充（evenOdd 孔洞）
-    private static func fillKnockout(_ path: NSBezierPath) {
-        path.windingRule = .evenOdd
-        path.fill()
-    }
-    /// 绕中心点逆时针旋转 +45°（面性方案所有斜置元素统一此角度，y 向上坐标系）。
-    /// 直接构造旋转矩阵（平移-旋转-平移合并），返回新路径。
-    /// CGAffineTransform 语义：x' = m11·x + m21·y + tX，y' = m12·x + m22·y + tY
-    /// （m12 是 y 方程的 x 系数——2026-09-03 修复：此前 m12/m21 写反，旋转中心不守恒，
-    ///  所有斜置图形被平移出画布而"消失"）。
-    private static func rotated(_ path: NSBezierPath, around c: NSPoint) -> NSBezierPath {
-        let k: CGFloat = 0.7071067811865476   // cos/sin 45°
-        let cx = c.x
-        let cy = c.y
-        let tx = cx - cx * k + cy * k
-        let ty = cy - cx * k - cy * k
-        let t = AffineTransform(m11: k, m12: k, m21: -k, m22: k, tX: tx, tY: ty)
-        let copy = path.copy() as! NSBezierPath
-        copy.transform(using: t)
-        return copy
+        let rx = (x - 2.5) / 13.0 * r.width + r.minX
+        let ry = (15.5 - y - h) / 13.0 * r.height + r.minY
+        let rw = w / 13.0 * r.width
+        let rh = h / 13.0 * r.height
+        return NSRect(x: rx, y: ry, width: rw, height: rh)
     }
 
-    // MARK: - 七工具主图标
+    // MARK: - 七工具主图标（统一 SF Symbols 线性风格）
 
     static func icon(for kind: ToolKind) -> NSImage {
-        draw { r in
-            switch kind {
-            case .arrow:     drawArrow(r)
-            case .rectangle: drawRect(r)
-            case .text:      drawText(r)
-            case .mosaic:    drawMosaic(r, brush: false)
-            case .eraser:    drawEraserMain(r)
-            case .counter:   drawCounter(r)
-            case .callout:   drawCallout(r)
+        switch kind {
+        case .arrow:
+            return arrowIcon()
+        case .rectangle:
+            return rectIcon()
+        case .text:
+            // 纯几何线性「T」图标：避免 SF Symbol "textformat" 在 zh-Hans App 中被系统渲染为汉字「格式」
+            return draw { r in
+                let p = NSBezierPath()
+                // 横梁与两侧轻盈下垂短衬线
+                p.move(to: pt(4.3, 5.2, r))
+                p.line(to: pt(4.3, 3.8, r))
+                p.line(to: pt(13.7, 3.8, r))
+                p.line(to: pt(13.7, 5.2, r))
+                // 竖干
+                p.move(to: pt(9.0, 3.8, r))
+                p.line(to: pt(9.0, 14.2, r))
+                // 底部轻盈衬线
+                p.move(to: pt(7.0, 14.2, r))
+                p.line(to: pt(11.0, 14.2, r))
+                stroke(p, width: 1.35)
+            }
+        case .mosaic:
+            return stateIcon(kind: .mosaic, rect: true)
+        case .eraser:
+            return stateIcon(kind: .eraser, rect: true)
+        case .counter:
+            return symbol("1.circle", accessibility: "序号") { r in
+                stroke(NSBezierPath(ovalIn: rct(2.8, 2.8, 12.4, 12.4, r)))
+                let one = NSBezierPath()
+                one.move(to: pt(7.6, 7.6, r))
+                one.line(to: pt(9.3, 6.0, r))
+                one.line(to: pt(9.3, 12.2, r))
+                stroke(one)
+            }
+        case .callout:
+            return symbol("text.bubble", accessibility: "注释") { r in
+                let p = NSBezierPath()
+                p.move(to: pt(5.5, 3.6, r))
+                p.line(to: pt(12.5, 3.6, r))
+                p.curve(to: pt(14.8, 5.9, r), controlPoint1: pt(13.8, 3.6, r), controlPoint2: pt(14.8, 4.6, r))
+                p.line(to: pt(14.8, 9.8, r))
+                p.curve(to: pt(12.5, 12.1, r), controlPoint1: pt(14.8, 11.1, r), controlPoint2: pt(13.8, 12.1, r))
+                p.line(to: pt(7.8, 12.1, r))
+                p.line(to: pt(4.6, 14.6, r))
+                p.line(to: pt(5.1, 12.0, r))
+                p.curve(to: pt(3.2, 9.8, r), controlPoint1: pt(3.9, 11.7, r), controlPoint2: pt(3.2, 10.9, r))
+                p.line(to: pt(3.2, 5.9, r))
+                p.curve(to: pt(5.5, 3.6, r), controlPoint1: pt(3.2, 4.6, r), controlPoint2: pt(4.2, 3.6, r))
+                p.close()
+                stroke(p)
+                let line = NSBezierPath()
+                line.move(to: pt(6.2, 7.9, r))
+                line.line(to: pt(11.8, 7.9, r))
+                stroke(line, width: 1.15)
             }
         }
     }
 
-    /// 子模式态（工具激活时的两态）：马赛克/橡皮的画笔·框选，与主图标同一面性语言
+    /// 子模式态（工具激活时的两态）：马赛克/橡皮的画笔·框选，统一线性 SF Symbols 风格
     static func stateIcon(kind: ToolKind, rect: Bool) -> NSImage {
-        draw { r in
-            switch (kind, rect) {
-            case (.mosaic, true):  drawMosaic(r, brush: false)   // 方框遮盖
-            case (.mosaic, false): drawMosaic(r, brush: true)    // 画笔涂抹
-            case (.eraser, true):  drawEraserRect(r)             // 框选擦除
-            case (.eraser, false): drawEraserBrush(r)            // 画笔擦除
-            default: break
+        switch (kind, rect) {
+        case (.mosaic, true):
+            return symbol("checkerboard.rectangle", accessibility: "方框马赛克") { r in
+                stroke(NSBezierPath(roundedRect: rct(2.8, 3.8, 12.4, 10.4, r), xRadius: 2.0, yRadius: 2.0))
+                let pitch: CGFloat = 2.0
+                for row in 0..<4 {
+                    for col in 0..<5 where (row + col) % 2 == 0 {
+                        NSBezierPath(rect: rct(4.0 + CGFloat(col) * pitch,
+                                               5.0 + CGFloat(row) * pitch,
+                                               pitch, pitch, r)).fill()
+                    }
+                }
             }
+        case (.mosaic, false):
+            return draw { r in
+                // 细线左上小棋盘格 + 右下细线画笔，与 SF Symbols 14pt regular 同笔触
+                stroke(NSBezierPath(roundedRect: rct(2.6, 2.8, 8.6, 8.6, r), xRadius: 1.6, yRadius: 1.6), width: 1.15)
+                let pitch: CGFloat = 1.65
+                for row in 0..<4 {
+                    for col in 0..<4 where (row + col) % 2 == 0 {
+                        NSBezierPath(rect: rct(3.6 + CGFloat(col) * pitch,
+                                               3.8 + CGFloat(row) * pitch,
+                                               pitch, pitch, r)).fill()
+                    }
+                }
+                let pen = NSBezierPath()
+                pen.move(to: pt(10.6, 10.6, r))
+                pen.line(to: pt(14.9, 14.9, r))
+                stroke(pen, width: 1.6)
+                let tip = NSBezierPath()
+                tip.move(to: pt(9.8, 9.8, r))
+                tip.line(to: pt(11.3, 10.2, r))
+                tip.line(to: pt(10.2, 11.3, r))
+                tip.close()
+                tip.fill()
+            }
+        case (.eraser, true):
+            return symbol("eraser.line.dashed", accessibility: "框选橡皮擦") { r in
+                drawEraserOutline(r)
+                let dash = NSBezierPath()
+                dash.move(to: pt(3.2, 14.2, r))
+                dash.line(to: pt(14.8, 14.2, r))
+                dash.setLineDash([2.0, 1.6], count: 2, phase: 0)
+                stroke(dash, width: 1.15)
+            }
+        case (.eraser, false):
+            return symbol("eraser", accessibility: "画笔橡皮擦") { r in
+                drawEraserOutline(r)
+            }
+        default:
+            return rectIcon()
         }
     }
 
-    // MARK: - 各图标绘制（方案二：实心剪影 + 镂空）
-
-    /// 箭头：实心锥形剪影（细杆渐宽 + 三角头连成一体）
-    private static func drawArrow(_ r: NSRect) {
-        let a = NSBezierPath()
-        a.move(to: pt(3.9, 14.1, r))
-        a.line(to: pt(4.64, 14.84, r))
-        a.line(to: pt(11.90, 8.22, r))
-        a.line(to: pt(12.89, 9.21, r))
-        a.line(to: pt(14.3, 3.7, r))
-        a.line(to: pt(8.79, 5.11, r))
-        a.line(to: pt(9.78, 6.10, r))
-        a.line(to: pt(3.16, 13.36, r))
-        a.close()
-        fillSolid(a)
+    private static func drawEraserOutline(_ r: NSRect) {
+        let p = NSBezierPath()
+        p.move(to: pt(4.6, 10.8, r))
+        p.line(to: pt(9.8, 4.8, r))
+        p.curve(to: pt(12.2, 4.8, r), controlPoint1: pt(10.5, 4.0, r), controlPoint2: pt(11.5, 4.0, r))
+        p.line(to: pt(13.8, 6.4, r))
+        p.curve(to: pt(13.8, 8.8, r), controlPoint1: pt(14.5, 7.1, r), controlPoint2: pt(14.5, 8.1, r))
+        p.line(to: pt(9.0, 13.8, r))
+        p.line(to: pt(5.8, 13.8, r))
+        p.line(to: pt(4.6, 12.6, r))
+        p.curve(to: pt(4.6, 10.8, r), controlPoint1: pt(4.0, 12.0, r), controlPoint2: pt(4.0, 11.4, r))
+        p.close()
+        stroke(p)
+        let band = NSBezierPath()
+        band.move(to: pt(7.2, 7.8, r))
+        band.line(to: pt(11.2, 11.6, r))
+        stroke(band, width: 1.1)
     }
 
-    /// 矩形：粗边框（外实心 + 内镂空成环）
-    private static func drawRect(_ r: NSRect) {
-        let p = NSBezierPath(roundedRect: rct(3, 3, 12, 12, r), xRadius: 3.2, yRadius: 3.2)
-        p.append(NSBezierPath(roundedRect: rct(5.4, 5.4, 7.2, 7.2, r), xRadius: 1.6, yRadius: 1.6))
-        fillKnockout(p)
-    }
+    // MARK: - F4-12 二级面板形态图标（与主工具栏同一线性 SF Symbols 语言）
 
-    /// 文字 T：横梁 + 竖干合成单条路径一次填充
-    /// （避免两次独立填充在重叠区产生二次合成痕迹——2026-09-03 修复）
-    private static func drawText(_ r: NSRect) {
-        let t = NSBezierPath(roundedRect: rct(3.6, 3.8, 10.8, 2.7, r), xRadius: 1.2, yRadius: 1.2)
-        t.append(NSBezierPath(roundedRect: rct(7.7, 3.8, 2.6, 11.0, r), xRadius: 1.2, yRadius: 1.2))
-        fillSolid(t)
-    }
-
-    /// 马赛克：方框态=描边圆角框 + 内部棋盘格纹理（参照用户提供的参考图标，2026-09-08 更换）；
-    /// 画笔态=棋盘格方框缩小置左上 + 右下角斜置小画笔（2026-09-08 更换）
-    private static func drawMosaic(_ r: NSRect, brush: Bool) {
-        if brush {
-            // 主方框（缩小到左上）
-            let ring = NSBezierPath(roundedRect: rct(3, 3, 8.6, 8.6, r), xRadius: 2.0, yRadius: 2.0)
-            ring.append(NSBezierPath(roundedRect: rct(4.2, 4.2, 6.2, 6.2, r), xRadius: 0.7, yRadius: 0.7))
-            fillKnockout(ring)
-            let origin: CGFloat = 4.6
-            let pitch: CGFloat = 1.35
-            for row in 0..<4 {
-                for col in 0..<4 where (row + col) % 2 == 0 {
-                    fillSolid(NSBezierPath(rect: rct(
-                        origin + CGFloat(col) * pitch,
-                        origin + CGFloat(row) * pitch,
-                        pitch, pitch, r)))
-                }
-            }
-            // 右下角小画笔：实心笔头 + 尖锋，斜置 45°
-            let pen = NSBezierPath()
-            pen.move(to: pt(10.0, 11.6, r))
-            pen.line(to: pt(11.4, 10.7, r))
-            pen.line(to: pt(15.0, 10.7, r))
-            pen.line(to: pt(15.0, 12.5, r))
-            pen.line(to: pt(11.4, 12.5, r))
-            pen.close()
-            fillSolid(rotated(pen, around: pt(12.5, 11.6, r)))
-        } else {
-            // 外框：描边环（外圆角方 + 内圆角孔），边框 1.5pt 贴近参考图的细框比例
-            let ring = NSBezierPath(roundedRect: rct(3, 3, 12, 12, r), xRadius: 2.6, yRadius: 2.6)
-            ring.append(NSBezierPath(roundedRect: rct(4.5, 4.5, 9, 9, r), xRadius: 1.1, yRadius: 1.1))
-            fillKnockout(ring)
-            // 内部棋盘格：5×5 网格、(行+列) 为偶数的格子实心，格子角对角相接成菱形交织纹理
-            let origin: CGFloat = 5.25
-            let pitch: CGFloat = 1.5
-            for row in 0..<5 {
-                for col in 0..<5 where (row + col) % 2 == 0 {
-                    fillSolid(NSBezierPath(rect: rct(
-                        origin + CGFloat(col) * pitch,
-                        origin + CGFloat(row) * pitch,
-                        pitch, pitch, r)))
-                }
-            }
-        }
-    }
-
-    /// 橡皮擦主图标：描边圆角方框 + 框内斜置橡皮块（捆带镂空，2026-09-08 更换，外框与马赛克同规格）
-    private static func drawEraserMain(_ r: NSRect) {
-        let ring = NSBezierPath(roundedRect: rct(3, 3, 12, 12, r), xRadius: 2.6, yRadius: 2.6)
-        ring.append(NSBezierPath(roundedRect: rct(4.5, 4.5, 9, 9, r), xRadius: 1.1, yRadius: 1.1))
-        fillKnockout(ring)
-        let block = NSBezierPath(roundedRect: rct(5.2, 6.9, 7.6, 3.2, r), xRadius: 1.1, yRadius: 1.1)
-        block.append(NSBezierPath(rect: rct(7.2, 6.9, 0.7, 3.2, r)))   // 捆带（镂空）
-        fillKnockout(rotated(block, around: pt(9.0, 8.5, r)))
-    }
-
-    /// 橡皮擦·框选态：与主图标同款「描边方框 + 框内橡皮块」（2026-09-08 更换，替换旧款角置迷你橡皮）
-    private static func drawEraserRect(_ r: NSRect) {
-        let ring = NSBezierPath(roundedRect: rct(3, 3, 12, 12, r), xRadius: 2.6, yRadius: 2.6)
-        ring.append(NSBezierPath(roundedRect: rct(4.5, 4.5, 9, 9, r), xRadius: 1.1, yRadius: 1.1))
-        fillKnockout(ring)
-        let block = NSBezierPath(roundedRect: rct(5.2, 6.9, 7.6, 3.2, r), xRadius: 1.1, yRadius: 1.1)
-        block.append(NSBezierPath(rect: rct(7.2, 6.9, 0.7, 3.2, r)))   // 捆带（镂空）
-        fillKnockout(rotated(block, around: pt(9.0, 8.5, r)))
-    }
-
-    /// 橡皮擦·画笔态：实心橡皮块 + 捆带镂空 + 手涂波纹（自由擦除轨迹）
-    private static func drawEraserBrush(_ r: NSRect) {
-        let block = NSBezierPath(roundedRect: rct(5.2, 5.45, 9.6, 3.9, r), xRadius: 1.4, yRadius: 1.4)
-        block.append(NSBezierPath(rect: rct(7.75, 5.45, 0.8, 3.9, r)))
-        fillKnockout(rotated(block, around: pt(10.0, 7.4, r)))
-        // 手涂波纹（自由擦除轨迹）
-        let sq = NSBezierPath()
-        sq.move(to: pt(2.9, 13.5, r))
-        sq.curve(to: pt(5.3, 13.5, r), controlPoint1: pt(3.7, 12.7, r), controlPoint2: pt(4.5, 12.7, r))
-        sq.curve(to: pt(7.7, 13.5, r), controlPoint1: pt(6.1, 14.3, r), controlPoint2: pt(6.9, 14.3, r))
-        stroke(sq, width: 2)
-    }
-
-    /// 序号：实心圆环 + 镂空数字"1"
-    private static func drawCounter(_ r: NSRect) {
-        let p = NSBezierPath(ovalIn: rct(2.8, 2.8, 12.4, 12.4, r))   // 圆 r6.2
-        p.append(NSBezierPath(rect: rct(8.5, 6.3, 1.1, 5.4, r)))     // 竖
-        let flag = NSBezierPath()
-        flag.move(to: pt(7.1, 8.2, r))
-        flag.line(to: pt(8.5, 6.8, r))
-        flag.line(to: pt(8.5, 8.6, r))
-        flag.line(to: pt(7.1, 10.0, r))
-        flag.close()
-        p.append(flag)                                               // "1" 的斜角小旗
-        fillKnockout(p)
-    }
-
-    /// 注释气泡：实心圆角气泡 + 左下尾巴（共用底边成一体）+ 内部文字线镂空
-    private static func drawCallout(_ r: NSRect) {
-        let p = NSBezierPath(roundedRect: rct(3.2, 3.4, 11.6, 8, r), xRadius: 2.8, yRadius: 2.8)
-        let tail = NSBezierPath()
-        tail.move(to: pt(5.2, 11.4, r))
-        tail.line(to: pt(8.6, 11.4, r))
-        tail.line(to: pt(3.9, 15.0, r))
-        tail.close()
-        p.append(tail)
-        p.append(NSBezierPath(rect: rct(6.0, 6.95, 5.8, 0.9, r)))    // 文字线（镂空）
-        fillKnockout(p)
-    }
-
-    // MARK: - F4-12 二级面板形态图标（与主图标同一面性语言）
-
-    /// 直线 ╱：粗实心斜线（箭头的无头形态）
+    /// 直线 ╱：与箭头同角度的细线斜线
     static func lineIcon() -> NSImage {
-        draw { r in
+        symbol("line.diagonal", accessibility: "直线") { r in
+            let p = NSBezierPath()
+            p.move(to: pt(3.8, 14.2, r))
+            p.line(to: pt(14.2, 3.8, r))
+            stroke(p)
+        }
+    }
+
+    /// 椭圆 ◯：清透线性椭圆
+    static func ellipseIcon() -> NSImage {
+        symbol("oval", accessibility: "圆形") { r in
+            stroke(NSBezierPath(ovalIn: rct(2.5, 4.0, 13.0, 10.0, r)))
+        }
+    }
+
+    /// 箭头形态图标（右上线性箭头）
+    static func arrowIcon() -> NSImage {
+        symbol("arrow.up.right", accessibility: "箭头") { r in
             let p = NSBezierPath()
             p.move(to: pt(4.0, 14.0, r))
-            p.line(to: pt(14.0, 4.0, r))
-            stroke(p, width: 3)
+            p.line(to: pt(13.8, 4.2, r))
+            p.move(to: pt(7.8, 4.2, r))
+            p.line(to: pt(13.8, 4.2, r))
+            p.line(to: pt(13.8, 10.2, r))
+            stroke(p)
         }
     }
 
-    /// 椭圆 ◯：粗边框（内切椭圆镂空成环，矩形的圆形态）
-    static func ellipseIcon() -> NSImage {
-        draw { r in
-            let p = NSBezierPath(ovalIn: rct(2.5, 3.7, 13, 10.6, r))
-            p.append(NSBezierPath(ovalIn: rct(4.8, 6.0, 8.4, 6.0, r)))
-            fillKnockout(p)
+    /// 方框形态图标（清透线性圆角矩形）
+    static func rectIcon() -> NSImage {
+        symbol("rectangle", accessibility: "方框") { r in
+            stroke(NSBezierPath(roundedRect: rct(2.6, 3.8, 12.8, 10.4, r), xRadius: 2.0, yRadius: 2.0))
         }
     }
-
-    /// 箭头形态图标（面板形状段复用主图标）
-    static func arrowIcon() -> NSImage { icon(for: .arrow) }
-
-    /// 方框形态图标（面板形状段复用主图标）
-    static func rectIcon() -> NSImage { icon(for: .rectangle) }
 
     /// 翻译图标（文 / A + 对角拐角）：作为 SF Symbol "translate" 缺失时的矢量模板兜底
     static func translateIcon() -> NSImage {

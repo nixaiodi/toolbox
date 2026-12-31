@@ -685,9 +685,9 @@ extension SelectionView {
       for (idx, layout) in layouts.enumerated() {
         let hovered = (idx == translate.hoveredBlockIndex)
         let path = NSBezierPath(roundedRect: layout.hitRect, xRadius: 4, yRadius: 4)
-        NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: hovered ? 0.22 : 0.07).setFill()
+        ToolboxGlassTheme.accentBlue.withAlphaComponent(hovered ? 0.22 : 0.07).setFill()
         path.fill()
-        NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: hovered ? 0.85 : 0.34).setStroke()
+        ToolboxGlassTheme.accentBlue.withAlphaComponent(hovered ? 0.85 : 0.34).setStroke()
         path.lineWidth = hovered ? 1.2 : 0.75
         path.stroke()
       }
@@ -739,7 +739,7 @@ extension SelectionView {
     if hovered {
       let highlightRect = layout.hitRect.insetBy(dx: -1.5, dy: -1.5)
       let border = NSBezierPath(roundedRect: highlightRect, xRadius: 4, yRadius: 4)
-      NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: 0.85).setStroke()
+      ToolboxGlassTheme.accentBlue.withAlphaComponent(0.85).setStroke()
       border.lineWidth = 1.2
       border.stroke()
     }
@@ -760,7 +760,7 @@ extension SelectionView {
     NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114, alpha: 0.92).setFill()
     path.fill()
     (accent
-      ? NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: 0.65)
+      ? ToolboxGlassTheme.accentBlue.withAlphaComponent(0.65)
       : NSColor.white.withAlphaComponent(0.28)).setStroke()
     path.lineWidth = 1.0
     path.stroke()
@@ -873,7 +873,7 @@ extension SelectionView {
     let barPath = NSBezierPath(roundedRect: barRect, xRadius: barH / 2, yRadius: barH / 2)
     NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114, alpha: 0.92).setFill()
     barPath.fill()
-    NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: 0.42).setStroke()
+    ToolboxGlassTheme.accentBlue.withAlphaComponent(0.45).setStroke()
     barPath.lineWidth = 0.9
     barPath.stroke()
 
@@ -888,14 +888,14 @@ extension SelectionView {
     let toggleRect = layout.toggleRect
     let togglePath = NSBezierPath(roundedRect: toggleRect, xRadius: (barH - 8) / 2, yRadius: (barH - 8) / 2)
     (translate.showOriginal
-      ? NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: 0.30)
+      ? ToolboxGlassTheme.accentBlue.withAlphaComponent(0.32)
       : NSColor.white.withAlphaComponent(0.14)).setFill()
     togglePath.fill()
     layout.toggleStr.draw(at: NSPoint(x: toggleRect.midX - layout.toggleStr.size().width / 2, y: toggleRect.midY - layout.toggleStr.size().height / 2))
 
     let copyRect = layout.copyRect
     let copyPath = NSBezierPath(roundedRect: copyRect, xRadius: (barH - 8) / 2, yRadius: (barH - 8) / 2)
-    NSColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 0.85).setFill()
+    ToolboxGlassTheme.accentBlue.withAlphaComponent(0.90).setFill()
     copyPath.fill()
     layout.copyStr.draw(at: NSPoint(x: copyRect.midX - layout.copyStr.size().width / 2, y: copyRect.midY - layout.copyStr.size().height / 2))
 

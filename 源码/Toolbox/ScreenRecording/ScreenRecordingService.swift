@@ -13,6 +13,7 @@ import CoreMedia
 import CoreVideo
 import Darwin
 import Foundation
+import os
 import ScreenCaptureKit
 import VideoToolbox
 
@@ -208,21 +209,114 @@ private struct StereoFloatFIFO {
     }
 }
 
+/// 实时音频回调到 writerQueue 的固定容量无堆分配单声道环形缓冲
+private final class MicMonoRingBuffer: @unchecked Sendable {
+    private let capacity: Int
+    private var storage: [Float]
+    private var readIndex: Int = 0
+    private var writeIndex: Int = 0
+    private var count: Int = 0
+    private var sampleRate: Double = 48_000
+    private let lockPtr: UnsafeMutablePointer<os_unfair_lock>
+
+    init(capacity: Int = 48_000 * 2) {
+        let cap = max(4096, capacity)
+        self.capacity = cap
+        self.storage = [Float](repeating: 0, count: cap)
+        self.lockPtr = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
+        self.lockPtr.initialize(to: os_unfair_lock())
+    }
+
+    deinit {
+        lockPtr.deinitialize(count: 1)
+        lockPtr.deallocate()
+    }
+
+    func push(_ src: UnsafePointer<Float>, count n: Int, sampleRate: Double) {
+        guard n > 0 else { return }
+        let startOffset = n > capacity ? n - capacity : 0
+        let toCopy = n - startOffset
+
+        os_unfair_lock_lock(lockPtr)
+        self.sampleRate = sampleRate
+        for i in 0..<toCopy {
+            storage[writeIndex] = src[startOffset + i]
+            writeIndex += 1
+            if writeIndex == capacity { writeIndex = 0 }
+        }
+        let newCount = count + toCopy
+        if newCount > capacity {
+            let overflow = newCount - capacity
+            readIndex = (readIndex + overflow) % capacity
+            count = capacity
+        } else {
+            count = newCount
+        }
+        os_unfair_lock_unlock(lockPtr)
+    }
+
+    func popAll(into dst: inout [Float]) -> (count: Int, sampleRate: Double) {
+        // 锁外预先保证容量 >= capacity，彻底消除持锁期间的堆分配
+        if dst.count < capacity {
+            dst = [Float](repeating: 0, count: capacity)
+        }
+
+        os_unfair_lock_lock(lockPtr)
+        let n = count
+        let sr = sampleRate
+        if n > 0 {
+            var r = readIndex
+            for i in 0..<n {
+                dst[i] = storage[r]
+                r += 1
+                if r == capacity { r = 0 }
+            }
+            readIndex = r
+            count = 0
+        }
+        os_unfair_lock_unlock(lockPtr)
+        return (n, sr)
+    }
+
+    func clear() {
+        os_unfair_lock_lock(lockPtr)
+        readIndex = 0
+        writeIndex = 0
+        count = 0
+        os_unfair_lock_unlock(lockPtr)
+    }
+}
+
 /// 会话期录屏服务
 final class ScreenRecordingService: @unchecked Sendable {
+
+    private struct ElapsedSnapshot: Sendable {
+        var startWallTime: CFAbsoluteTime?
+        var pausedAccumulated: TimeInterval = 0
+        var pauseWallStart: CFAbsoluteTime?
+    }
 
     /// 录制过程中流被系统或窗口关闭意外终止时回调（主线程）
     var onUnexpectedStop: ((Error) -> Void)?
     var onLog: ((String) -> Void)?
+    /// 主线程轻量提醒（如单窗口降级提示 / 批注过滤更新失败）
+    var onNotice: ((String) -> Void)?
 
     private let writerQueue = DispatchQueue(label: "com.toolbox.screenrecording.writer", qos: .userInitiated)
+    private let elapsedLock = OSAllocatedUnfairLock(initialState: ElapsedSnapshot())
 
     // 以下状态仅在 writerQueue 上读写
     private var stream: SCStream?
     private var receiver: RecordingStreamReceiver?
+    private var activeTarget: RecordingTarget?
+    private var activeConfig: RecordingConfig?
+    private var activeStreamConfig: SCStreamConfiguration?
+    private var alwaysExcludedOverlayWindowNumbers: [Int] = []
+    private var annotationFilterGeneration: UInt64 = 0
     private var micSession: AVCaptureSession?
     private var micReceiver: MicCaptureReceiver?
     private var micEngine: AVAudioEngine?
+    private var micEngineRingBuffer: MicMonoRingBuffer?
     private var micEngineConverter: AVAudioConverter?
     private var micEngineInputFormat: AVAudioFormat?
     private var micOnlyAnchorPTS: CMTime?
@@ -236,6 +330,7 @@ final class ScreenRecordingService: @unchecked Sendable {
     private var micFIFO = StereoFloatFIFO()
     private var micCleaner = MicAudioCleaner()
     // 音频热路径复用临时缓冲（仅 writerQueue 读写，避免每秒数十次堆分配造成 Malloc Small 碎片）
+    private var scratchMicTapSamples: [Float] = []
     private var scratchMono: [Float] = []
     private var scratchLeft: [Float] = []
     private var scratchRight: [Float] = []
@@ -321,19 +416,26 @@ final class ScreenRecordingService: @unchecked Sendable {
         }
         writer.shouldOptimizeForNetworkUse = true
 
-        let bitrate = ScreenRecordingPolicy.estimatedBitrate(
-            width: outW,
-            height: outH,
-            fps: config.frameRate.rawValue,
-            qualityMultiplier: config.quality.multiplier,
-            isHEVC: config.codec.isHEVC
-        )
+        let keyFrameInterval = ScreenRecordingPolicy.recommendedKeyFrameInterval(fps: config.frameRate.rawValue)
         var compressionProps: [String: Any] = [
-            AVVideoAverageBitRateKey: bitrate,
             AVVideoExpectedSourceFrameRateKey: config.frameRate.rawValue,
-            AVVideoMaxKeyFrameIntervalKey: config.frameRate.rawValue * 2,
+            AVVideoMaxKeyFrameIntervalKey: keyFrameInterval,
+            AVVideoMaxKeyFrameIntervalDurationKey: 6.0,
         ]
-        if config.codec == .h264 {
+        if config.codec.isHEVC {
+            // H.265 启用硬件画质优先 VBR：静止画面自动压至极低码率，不再被硬性目标码率拉高体积
+            compressionProps[AVVideoQualityKey] = ScreenRecordingPolicy.hevcTargetQuality(
+                qualityMultiplier: config.quality.multiplier
+            )
+        } else {
+            let bitrate = ScreenRecordingPolicy.estimatedBitrate(
+                width: outW,
+                height: outH,
+                fps: config.frameRate.rawValue,
+                qualityMultiplier: config.quality.multiplier,
+                isHEVC: false
+            )
+            compressionProps[AVVideoAverageBitRateKey] = bitrate
             compressionProps[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
         }
         let videoSettings: [String: Any] = [
@@ -438,9 +540,19 @@ final class ScreenRecordingService: @unchecked Sendable {
         let singleWindow: Bool
         if case .window = target { singleWindow = true } else { singleWindow = false }
 
+        let startWallTime = CFAbsoluteTimeGetCurrent()
+        elapsedLock.withLock {
+            $0 = ElapsedSnapshot(startWallTime: startWallTime, pausedAccumulated: 0, pauseWallStart: nil)
+        }
+
         writerQueue.sync {
             self.stream = scStream
             self.receiver = recv
+            self.activeTarget = target
+            self.activeConfig = config
+            self.activeStreamConfig = streamConfig
+            self.alwaysExcludedOverlayWindowNumbers = excludedOverlayWindowNumbers
+            self.annotationFilterGeneration = 0
             self.micEngine = newMicEngine
             self.micSession = newMicSession
             self.micReceiver = newMicReceiver
@@ -461,7 +573,7 @@ final class ScreenRecordingService: @unchecked Sendable {
             self.isStopping = false
             self.didFinishWriting = false
             self.streamStoppedByUser = false
-            self.recordingStartWallTime = CFAbsoluteTimeGetCurrent()
+            self.recordingStartWallTime = startWallTime
             self.pausedWallAccumulated = 0
             self.pauseWallStart = nil
             self.sysAudioEnabled = config.recordSystemAudio
@@ -481,6 +593,7 @@ final class ScreenRecordingService: @unchecked Sendable {
         do {
             try await scStream.startCapture()
         } catch {
+            elapsedLock.withLock { $0 = ElapsedSnapshot() }
             writerQueue.sync {
                 self.streamStoppedByUser = true
                 self.isStopping = true
@@ -523,26 +636,18 @@ final class ScreenRecordingService: @unchecked Sendable {
         }
 
         let hwSummary = String(format: "VP:%.0fHz/%dch/bits=%d", hwFormat.sampleRate, hwFormat.channelCount, hwFormat.streamDescription.pointee.mBitsPerChannel)
+        let ring = MicMonoRingBuffer(capacity: max(16_384, Int(hwFormat.sampleRate.rounded()) * 2))
+        writerQueue.sync {
+            self.micEngineRingBuffer = ring
+        }
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: hwFormat) { [weak self] pcmBuffer, _ in
             guard let self else { return }
             let n = Int(pcmBuffer.frameLength)
-            guard n > 0 else { return }
-            // 在音频回调线程快速提取单声道副本，避免 AVAudioPCMBuffer 复用竞态；绝不同步阻塞音频线程
-            var samples = [Float](repeating: 0, count: n)
-            if let chPtrs = pcmBuffer.floatChannelData {
-                let src = chPtrs[0]
-                samples.withUnsafeMutableBytes { dst in
-                    if let base = dst.baseAddress {
-                        memcpy(base, src, n * MemoryLayout<Float>.size)
-                    }
-                }
-            } else {
-                return
-            }
-            let sr = pcmBuffer.format.sampleRate
+            guard n > 0, let chPtrs = pcmBuffer.floatChannelData else { return }
+            ring.push(chPtrs[0], count: n, sampleRate: pcmBuffer.format.sampleRate)
             self.writerQueue.async {
                 autoreleasepool {
-                    self.handleMicEngineSamplesLocked(samples, sampleRate: sr, summary: hwSummary)
+                    self.drainMicEngineRingLocked(ring: ring, summary: hwSummary)
                 }
             }
         }
@@ -554,12 +659,21 @@ final class ScreenRecordingService: @unchecked Sendable {
         } catch {
             inputNode.removeTap(onBus: 0)
             engine.stop()
+            writerQueue.sync {
+                self.micEngineRingBuffer = nil
+            }
             onLog?("AVAudioEngine 麦克风启动失败，回退直通采集：\(error.localizedDescription)")
             return nil
         }
     }
 
-    private func handleMicEngineSamplesLocked(_ inputSamples: [Float], sampleRate: Double, summary: String) {
+    private func drainMicEngineRingLocked(ring: MicMonoRingBuffer, summary: String) {
+        let (n, sr) = ring.popAll(into: &scratchMicTapSamples)
+        guard n > 0 else { return }
+        handleMicEngineSamplesLocked(sampleCount: n, sampleRate: sr, summary: summary)
+    }
+
+    private func handleMicEngineSamplesLocked(sampleCount: Int, sampleRate: Double, summary: String) {
         guard !isStopping, let writer = assetWriter, writer.status == .writing else { return }
 
         micCallbacks += 1
@@ -572,12 +686,12 @@ final class ScreenRecordingService: @unchecked Sendable {
 
         let frameCount: Int
         if abs(sampleRate - 48_000) < 1.0 {
-            frameCount = inputSamples.count
+            frameCount = sampleCount
             if scratchMono.count < frameCount {
                 scratchMono = [Float](repeating: 0, count: frameCount)
             }
             for i in 0..<frameCount {
-                scratchMono[i] = inputSamples[i]
+                scratchMono[i] = scratchMicTapSamples[i]
             }
         } else {
             // 非 48kHz 麦克风（如部分蓝牙耳机 16kHz/24kHz）重采样至 48kHz 单声道 Float32
@@ -590,11 +704,11 @@ final class ScreenRecordingService: @unchecked Sendable {
                 micEngineConverter = AVAudioConverter(from: inFmt, to: outFmt)
             }
             guard let converter = micEngineConverter else { return }
-            let srcCount = AVAudioFrameCount(inputSamples.count)
+            let srcCount = AVAudioFrameCount(sampleCount)
             guard let inPCM = AVAudioPCMBuffer(pcmFormat: inFmt, frameCapacity: srcCount),
                   let inCh = inPCM.floatChannelData?[0] else { return }
             inPCM.frameLength = srcCount
-            inputSamples.withUnsafeBytes { raw in
+            scratchMicTapSamples.withUnsafeBytes { raw in
                 if let base = raw.baseAddress {
                     memcpy(inCh, base, Int(srcCount) * MemoryLayout<Float>.size)
                 }
@@ -714,12 +828,19 @@ final class ScreenRecordingService: @unchecked Sendable {
             guard !self.isStopping, !self.pauseClock.isPaused else { return }
             self.pauseClock.pause()
             self.micFIFO.clear()
+            self.micEngineRingBuffer?.clear()
             self.micOnlyAnchorPTS = nil
             self.micOnlySampleCursor = 0
             if let last = self.lastRawVideoPTS {
                 self.pauseClock.recordPauseAnchorIfNeeded(last)
             }
-            self.pauseWallStart = CFAbsoluteTimeGetCurrent()
+            let now = CFAbsoluteTimeGetCurrent()
+            self.pauseWallStart = now
+            self.elapsedLock.withLock { snap in
+                if snap.pauseWallStart == nil {
+                    snap.pauseWallStart = now
+                }
+            }
         }
     }
 
@@ -727,22 +848,30 @@ final class ScreenRecordingService: @unchecked Sendable {
         writerQueue.async {
             guard !self.isStopping, self.pauseClock.isPaused else { return }
             self.micFIFO.clear()
+            self.micEngineRingBuffer?.clear()
             self.micOnlyAnchorPTS = nil
             self.micOnlySampleCursor = 0
             self.micCleaner.reset()
             self.pauseClock.resume()
+            let now = CFAbsoluteTimeGetCurrent()
             if let start = self.pauseWallStart {
-                self.pausedWallAccumulated += max(0, CFAbsoluteTimeGetCurrent() - start)
+                self.pausedWallAccumulated += max(0, now - start)
                 self.pauseWallStart = nil
+            }
+            self.elapsedLock.withLock { snap in
+                if let start = snap.pauseWallStart {
+                    snap.pausedAccumulated += max(0, now - start)
+                    snap.pauseWallStart = nil
+                }
             }
         }
     }
 
     var currentElapsedSeconds: TimeInterval {
-        writerQueue.sync {
-            guard let start = recordingStartWallTime else { return 0 }
-            let extraPause = pauseWallStart.map { max(0, CFAbsoluteTimeGetCurrent() - $0) } ?? 0
-            return max(0, CFAbsoluteTimeGetCurrent() - start - pausedWallAccumulated - extraPause)
+        elapsedLock.withLock { snap in
+            guard let start = snap.startWallTime else { return 0 }
+            let extraPause = snap.pauseWallStart.map { max(0, CFAbsoluteTimeGetCurrent() - $0) } ?? 0
+            return max(0, CFAbsoluteTimeGetCurrent() - start - snap.pausedAccumulated - extraPause)
         }
     }
 
@@ -751,11 +880,18 @@ final class ScreenRecordingService: @unchecked Sendable {
         let (scStream, recvRef, eng, ms, url, w, h, hasFrames, elapsed): (SCStream?, RecordingStreamReceiver?, AVAudioEngine?, AVCaptureSession?, URL?, Int, Int, Bool, TimeInterval) = writerQueue.sync {
             self.streamStoppedByUser = true
             self.isStopping = true
+            let now = CFAbsoluteTimeGetCurrent()
             if let ps = self.pauseWallStart {
-                self.pausedWallAccumulated += max(0, CFAbsoluteTimeGetCurrent() - ps)
+                self.pausedWallAccumulated += max(0, now - ps)
                 self.pauseWallStart = nil
             }
-            let elapsed = self.recordingStartWallTime.map { max(0, CFAbsoluteTimeGetCurrent() - $0 - self.pausedWallAccumulated) } ?? 0
+            self.elapsedLock.withLock { snap in
+                if let ps = snap.pauseWallStart {
+                    snap.pausedAccumulated += max(0, now - ps)
+                    snap.pauseWallStart = nil
+                }
+            }
+            let elapsed = self.recordingStartWallTime.map { max(0, now - $0 - self.pausedWallAccumulated) } ?? 0
             return (self.stream, self.receiver, self.micEngine, self.micSession, self.outputURL, self.pixelWidth, self.pixelHeight, self.hasWrittenVideoFrame, elapsed)
         }
 
@@ -943,7 +1079,7 @@ final class ScreenRecordingService: @unchecked Sendable {
                let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc)?.pointee {
                 sysFormatSummary = String(format: "%.0fHz/%dch/bits=%d/flags=0x%x", asbd.mSampleRate, asbd.mChannelsPerFrame, asbd.mBitsPerChannel, asbd.mFormatFlags)
             }
-            sysPeak = max(sysPeak, Self.measureFloatPeak(sampleBuffer))
+            sysPeak = max(sysPeak, measureFloatPeakLocked(sampleBuffer))
             if !sessionStarted {
                 audioDropped += 1
                 return
@@ -1423,8 +1559,8 @@ final class ScreenRecordingService: @unchecked Sendable {
         return createSt == noErr ? sb : nil
     }
 
-    /// 正确读取 Non-Interleaved 双声道 Float32 峰值（避免只测单声道）
-    private static func measureFloatPeak(_ sampleBuffer: CMSampleBuffer) -> Float {
+    /// 正确读取 Non-Interleaved 双声道 Float32 峰值（复用 scratchABLStorage 避免热路径堆分配）
+    private func measureFloatPeakLocked(_ sampleBuffer: CMSampleBuffer) -> Float {
         guard let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc)?.pointee,
               (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0,
@@ -1443,8 +1579,12 @@ final class ScreenRecordingService: @unchecked Sendable {
             blockBufferOut: nil
         )
         guard sizeNeeded > 0 else { return 0 }
-        let raw = UnsafeMutableRawPointer.allocate(byteCount: sizeNeeded, alignment: MemoryLayout<AudioBufferList>.alignment)
-        defer { raw.deallocate() }
+        if scratchABLCapacity < sizeNeeded || scratchABLStorage == nil {
+            scratchABLStorage?.deallocate()
+            scratchABLStorage = UnsafeMutableRawPointer.allocate(byteCount: sizeNeeded, alignment: MemoryLayout<AudioBufferList>.alignment)
+            scratchABLCapacity = sizeNeeded
+        }
+        guard let raw = scratchABLStorage else { return 0 }
         let ablPtr = raw.bindMemory(to: AudioBufferList.self, capacity: 1)
         var blockBuffer: CMBlockBuffer?
         let st = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
@@ -1504,12 +1644,155 @@ final class ScreenRecordingService: @unchecked Sendable {
         return status == noErr ? outBuffer : nil
     }
 
-    private func buildFilterAndConfig(
+    /// 动态更新录屏内容过滤（用于录制期开启/关闭批注叠加窗，或切换穿透态）
+    func updateAnnotationWindows(
+        _ includedWindowNumbers: [Int],
+        excludingToolbarWindowNumbers: [Int] = []
+    ) async {
+        let stateSnapshot: (SCStream?, RecordingTarget?, RecordingConfig?, SCStreamConfiguration?, [Int], UInt64, Bool) = writerQueue.sync {
+            self.annotationFilterGeneration &+= 1
+            return (
+                self.stream,
+                self.activeTarget,
+                self.activeConfig,
+                self.activeStreamConfig,
+                self.alwaysExcludedOverlayWindowNumbers,
+                self.annotationFilterGeneration,
+                self.isStopping
+            )
+        }
+        guard let scStream = stateSnapshot.0,
+              let target = stateSnapshot.1,
+              let config = stateSnapshot.2,
+              !stateSnapshot.6 else {
+            return
+        }
+        let baseStreamConfig = stateSnapshot.3
+        let myGen = stateSnapshot.5
+
+        func isStillCurrent() -> Bool {
+            writerQueue.sync {
+                !self.isStopping && self.annotationFilterGeneration == myGen
+            }
+        }
+
+        let excludedExtra = stateSnapshot.4 + excludingToolbarWindowNumbers
+        var built: (filter: SCContentFilter, display: SCDisplay?, window: SCWindow?, missingIncludedIDs: [Int], windowUnionRect: CGRect?)?
+        do {
+            var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            guard isStillCurrent() else { return }
+            var candidate = try buildContentFilter(
+                content: content,
+                target: target,
+                config: config,
+                includedOverlayWindowNumbers: includedWindowNumbers,
+                excludedExtraWindowNumbers: excludedExtra
+            )
+            if !includedWindowNumbers.isEmpty && !candidate.missingIncludedIDs.isEmpty {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                guard isStillCurrent() else { return }
+                content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                guard isStillCurrent() else { return }
+                candidate = try buildContentFilter(
+                    content: content,
+                    target: target,
+                    config: config,
+                    includedOverlayWindowNumbers: includedWindowNumbers,
+                    excludedExtraWindowNumbers: excludedExtra
+                )
+            }
+            if !includedWindowNumbers.isEmpty && !candidate.missingIncludedIDs.isEmpty {
+                onLog?("批注覆盖窗尚未出现在 SCShareableContent：\(candidate.missingIncludedIDs)")
+                DispatchQueue.main.async {
+                    self.onNotice?("未能将批注画面加入录制，请重试")
+                }
+                return
+            }
+            built = candidate
+        } catch {
+            guard isStillCurrent() else { return }
+            onLog?("枚举批注过滤窗口失败：\(error.localizedDescription)")
+            DispatchQueue.main.async {
+                self.onNotice?("未能将批注画面加入录制，请重试")
+            }
+            return
+        }
+
+        guard let result = built, isStillCurrent() else { return }
+        do {
+            try await scStream.updateContentFilter(result.filter)
+            if case .window = target, let baseCfg = baseStreamConfig {
+                if let unionRect = result.windowUnionRect, let scDisplay = result.display {
+                    let localX = max(0, unionRect.minX - scDisplay.frame.minX)
+                    let localY = max(0, unionRect.minY - scDisplay.frame.minY)
+                    let localW = max(2, min(scDisplay.frame.width - localX, unionRect.width))
+                    let localH = max(2, min(scDisplay.frame.height - localY, unionRect.height))
+                    let updatedCfg = makeStreamConfigCopy(
+                        from: baseCfg,
+                        sourceRect: CGRect(x: localX, y: localY, width: localW, height: localH),
+                        ignoreShadowsSingleWindow: false
+                    )
+                    try? await scStream.updateConfiguration(updatedCfg)
+                } else {
+                    let restoredCfg = makeStreamConfigCopy(
+                        from: baseCfg,
+                        sourceRect: .zero,
+                        ignoreShadowsSingleWindow: true
+                    )
+                    try? await scStream.updateConfiguration(restoredCfg)
+                }
+            }
+        } catch {
+            guard isStillCurrent() else { return }
+            if case .window = target, !includedWindowNumbers.isEmpty, let scWindow = result.window {
+                let fallback = SCContentFilter(desktopIndependentWindow: scWindow)
+                try? await scStream.updateContentFilter(fallback)
+                if let baseCfg = baseStreamConfig {
+                    let restoredCfg = makeStreamConfigCopy(from: baseCfg, sourceRect: .zero, ignoreShadowsSingleWindow: true)
+                    try? await scStream.updateConfiguration(restoredCfg)
+                }
+                onLog?("单窗口录制叠加批注失败，已回退单窗口过滤：\(error.localizedDescription)")
+                DispatchQueue.main.async {
+                    self.onNotice?("单窗口录制暂不支持叠加批注，请改用「录制区域」或「录制全屏」")
+                }
+            } else {
+                onLog?("更新批注内容过滤失败：\(error.localizedDescription)")
+                DispatchQueue.main.async {
+                    self.onNotice?("未能将批注画面加入录制，请重试")
+                }
+            }
+        }
+    }
+
+    private func makeStreamConfigCopy(
+        from base: SCStreamConfiguration,
+        sourceRect: CGRect,
+        ignoreShadowsSingleWindow: Bool
+    ) -> SCStreamConfiguration {
+        let cfg = SCStreamConfiguration()
+        cfg.pixelFormat = base.pixelFormat
+        cfg.showsCursor = base.showsCursor
+        cfg.capturesAudio = base.capturesAudio
+        cfg.excludesCurrentProcessAudio = base.excludesCurrentProcessAudio
+        cfg.sampleRate = base.sampleRate
+        cfg.channelCount = base.channelCount
+        cfg.queueDepth = base.queueDepth
+        cfg.scalesToFit = base.scalesToFit
+        cfg.minimumFrameInterval = base.minimumFrameInterval
+        cfg.width = base.width
+        cfg.height = base.height
+        cfg.sourceRect = sourceRect
+        cfg.ignoreShadowsSingleWindow = ignoreShadowsSingleWindow
+        return cfg
+    }
+
+    private func buildContentFilter(
         content: SCShareableContent,
         target: RecordingTarget,
         config: RecordingConfig,
-        excludedOverlayWindowNumbers: [Int]
-    ) throws -> (SCContentFilter, SCStreamConfiguration, Int, Int) {
+        includedOverlayWindowNumbers: [Int],
+        excludedExtraWindowNumbers: [Int]
+    ) throws -> (filter: SCContentFilter, display: SCDisplay?, window: SCWindow?, missingIncludedIDs: [Int], windowUnionRect: CGRect?) {
         let selfBundleID = Bundle.main.bundleIdentifier
         var configuredExcluded = config.excludedBundleIDs
         if config.excludeSelf, let selfBundleID {
@@ -1521,8 +1804,77 @@ final class ScreenRecordingService: @unchecked Sendable {
             excludeSelfBundleID: nil
         )
         let excludedApps = content.applications.filter { matchedIDs.contains($0.bundleIdentifier) }
-        let overlayWinSet = Set(excludedOverlayWindowNumbers.map { CGWindowID($0) })
-        let excludedOverlayWindows = content.windows.filter { overlayWinSet.contains($0.windowID) }
+        let isExcludingSelf = config.excludeSelf && selfBundleID.map { id in
+            excludedApps.contains(where: { $0.bundleIdentifier == id })
+        } ?? false
+
+        let excludedExtraSet = Set(excludedExtraWindowNumbers.map { CGWindowID($0) })
+        let excludedExtraSCWindows = content.windows.filter { excludedExtraSet.contains($0.windowID) }
+
+        let includedSet = Set(includedOverlayWindowNumbers.map { CGWindowID($0) })
+        let includedOverlaySCWindows = content.windows.filter { includedSet.contains($0.windowID) }
+        let foundIncludedIDs = Set(includedOverlaySCWindows.map { Int($0.windowID) })
+        let missingIncludedIDs = includedOverlayWindowNumbers.filter { !foundIncludedIDs.contains($0) }
+
+        switch target {
+        case .display(let displayID, _, _), .region(let displayID, _, _, _):
+            guard let scDisplay = content.displays.first(where: { $0.displayID == displayID }) else {
+                throw ScreenRecordingError.displayNotFound(displayID)
+            }
+            let filter: SCContentFilter
+            if isExcludingSelf {
+                filter = SCContentFilter(
+                    display: scDisplay,
+                    excludingApplications: excludedApps,
+                    exceptingWindows: includedOverlaySCWindows
+                )
+            } else if !excludedApps.isEmpty {
+                // Apple SCStream.h:180-186 语义：当排除特定应用列表时，exceptingWindows 实为"额外排除"语义
+                filter = SCContentFilter(
+                    display: scDisplay,
+                    excludingApplications: excludedApps,
+                    exceptingWindows: excludedExtraSCWindows
+                )
+            } else {
+                filter = SCContentFilter(display: scDisplay, excludingWindows: excludedExtraSCWindows)
+            }
+            return (filter, scDisplay, nil, missingIncludedIDs, nil)
+
+        case .window(let windowID, _, _, _, _):
+            guard let scWindow = content.windows.first(where: { $0.windowID == windowID }) else {
+                throw ScreenRecordingError.windowNotFound(windowID)
+            }
+            if includedOverlaySCWindows.isEmpty {
+                let filter = SCContentFilter(desktopIndependentWindow: scWindow)
+                return (filter, nil, scWindow, missingIncludedIDs, nil)
+            } else {
+                guard let scDisplay = content.displays.first(where: { $0.frame.intersects(scWindow.frame) }) ?? content.displays.first else {
+                    throw ScreenRecordingError.windowNotFound(windowID)
+                }
+                let filter = SCContentFilter(
+                    display: scDisplay,
+                    including: [scWindow] + includedOverlaySCWindows
+                )
+                let unionRect = includedOverlaySCWindows.reduce(scWindow.frame) { $0.union($1.frame) }
+                return (filter, scDisplay, scWindow, missingIncludedIDs, unionRect)
+            }
+        }
+    }
+
+    private func buildFilterAndConfig(
+        content: SCShareableContent,
+        target: RecordingTarget,
+        config: RecordingConfig,
+        excludedOverlayWindowNumbers: [Int]
+    ) throws -> (SCContentFilter, SCStreamConfiguration, Int, Int) {
+        let built = try buildContentFilter(
+            content: content,
+            target: target,
+            config: config,
+            includedOverlayWindowNumbers: [],
+            excludedExtraWindowNumbers: excludedOverlayWindowNumbers
+        )
+        let filter = built.filter
 
         let streamConfig = SCStreamConfiguration()
         streamConfig.pixelFormat = kCVPixelFormatType_32BGRA
@@ -1535,33 +1887,20 @@ final class ScreenRecordingService: @unchecked Sendable {
         streamConfig.scalesToFit = true
         streamConfig.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(config.frameRate.rawValue))
 
-        let maxLongEdge = ScreenRecordingPolicy.recommendedMaxLongEdge(isHEVC: config.codec.isHEVC)
-        let filter: SCContentFilter
+        let capRaw = UserDefaults.standard.string(forKey: AppSettings.screenRecordResolutionCap)
+        let maxLongEdge = ScreenRecordingPolicy.effectiveMaxLongEdge(
+            isHEVC: config.codec.isHEVC,
+            capRawValue: capRaw
+        )
         let dims: (width: Int, height: Int)
 
         switch target {
-        case .display(let displayID, let frame, let scaleFactor):
-            guard let scDisplay = content.displays.first(where: { $0.displayID == displayID }) else {
-                throw ScreenRecordingError.displayNotFound(displayID)
-            }
-            if !excludedApps.isEmpty {
-                filter = SCContentFilter(display: scDisplay, excludingApplications: excludedApps, exceptingWindows: [])
-            } else {
-                filter = SCContentFilter(display: scDisplay, excludingWindows: excludedOverlayWindows)
-            }
+        case .display(_, let frame, let scaleFactor):
             dims = ScreenRecordingPolicy.pixelDimensions(pointSize: frame.size, scaleFactor: scaleFactor, maxLongEdge: maxLongEdge)
             streamConfig.width = dims.width
             streamConfig.height = dims.height
 
-        case .region(let displayID, let globalRect, let screenFrame, let scaleFactor):
-            guard let scDisplay = content.displays.first(where: { $0.displayID == displayID }) else {
-                throw ScreenRecordingError.displayNotFound(displayID)
-            }
-            if !excludedApps.isEmpty {
-                filter = SCContentFilter(display: scDisplay, excludingApplications: excludedApps, exceptingWindows: [])
-            } else {
-                filter = SCContentFilter(display: scDisplay, excludingWindows: excludedOverlayWindows)
-            }
+        case .region(_, let globalRect, let screenFrame, let scaleFactor):
             let localX = max(0, globalRect.minX - screenFrame.minX)
             let localY = max(0, screenFrame.maxY - globalRect.maxY)
             let localW = max(2, min(screenFrame.width - localX, globalRect.width))
@@ -1571,11 +1910,7 @@ final class ScreenRecordingService: @unchecked Sendable {
             streamConfig.width = dims.width
             streamConfig.height = dims.height
 
-        case .window(let windowID, _, let frame, let scaleFactor, _):
-            guard let scWindow = content.windows.first(where: { $0.windowID == windowID }) else {
-                throw ScreenRecordingError.windowNotFound(windowID)
-            }
-            filter = SCContentFilter(desktopIndependentWindow: scWindow)
+        case .window(_, _, let frame, let scaleFactor, _):
             dims = ScreenRecordingPolicy.pixelDimensions(pointSize: frame.size, scaleFactor: scaleFactor, maxLongEdge: maxLongEdge)
             streamConfig.width = dims.width
             streamConfig.height = dims.height
@@ -1605,8 +1940,15 @@ final class ScreenRecordingService: @unchecked Sendable {
             }
             self.stream = nil
             self.receiver = nil
+            self.activeTarget = nil
+            self.activeConfig = nil
+            self.activeStreamConfig = nil
+            self.alwaysExcludedOverlayWindowNumbers = []
+            self.annotationFilterGeneration &+= 1
             self.micSession = nil
             self.micReceiver = nil
+            self.micEngineRingBuffer?.clear()
+            self.micEngineRingBuffer = nil
             self.micConverter = nil
             self.micInputFormat = nil
             self.micOutputFormat = nil
@@ -1617,6 +1959,7 @@ final class ScreenRecordingService: @unchecked Sendable {
             self.micOnlyAnchorPTS = nil
             self.micOnlySampleCursor = 0
             self.micCleaner.reset()
+            self.scratchMicTapSamples.removeAll(keepingCapacity: false)
             self.scratchMono.removeAll(keepingCapacity: false)
             self.scratchLeft.removeAll(keepingCapacity: false)
             self.scratchRight.removeAll(keepingCapacity: false)

@@ -15,12 +15,13 @@ struct ScreenshotSettingsView: View {
 
   @ObservedObject var settingsService: SettingsService
 
-  /// 生效热键表（持久化覆盖优先于启动注册表）
-  @State private var combos: [HotkeyAction: HotkeyCombo] = [:]
+  /// 生效热键表（持久化覆盖优先于启动注册表；首帧即读取避免「未注册 → 快捷键」闪烁）
+  @State private var combos: [HotkeyAction: HotkeyCombo] = ScreenshotModule.active?.effectiveCombos ?? [:]
   /// 当前处于录制态的动作（nil = 未在录制）
   @State private var recordingAction: HotkeyAction?
   @State private var recordHint: String?
   @State private var keyMonitor: Any?
+  @State private var recordingOwnerID = UUID()
 
   var body: some View {
     VStack(spacing: 10) {
@@ -33,6 +34,9 @@ struct ScreenshotSettingsView: View {
     }
     .onAppear { refresh() }
     .onDisappear { stopRecording() }
+    .onReceive(NotificationCenter.default.publisher(for: HotkeyRecordingHelper.cancelRecordingNotification)) { _ in
+      stopRecording()
+    }
     // 两参数闭包：macOS 14 起单参数 onChange(of:perform:) 已废弃（2026-09-09 P2-3）
     // 异步到下一轮主循环，确保 ScreenshotModule 已完成 start() 并挂好 active 引用
     .onChange(of: settingsService.enableScreenshot) { _, _ in
@@ -51,7 +55,7 @@ struct ScreenshotSettingsView: View {
             HStack(spacing: 5) {
               Text("启用截图")
                 .font(.system(size: 13))
-                .foregroundColor(.white)
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
               HelpTooltipButton(
                 title: "截图与贴图说明",
                 tips: [
@@ -63,7 +67,7 @@ struct ScreenshotSettingsView: View {
             }
             Text("区域 / 贴图")
               .font(.system(size: 10))
-              .foregroundColor(.white.opacity(0.6))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
           }
         }
 
@@ -88,7 +92,7 @@ struct ScreenshotSettingsView: View {
             HStack(spacing: 5) {
               Text("屏幕录制")
                 .font(.system(size: 13))
-                .foregroundColor(.white)
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
               HelpTooltipButton(
                 title: "屏幕录制说明",
                 tips: [
@@ -102,7 +106,7 @@ struct ScreenshotSettingsView: View {
             let formatName = (RecordingContainer(rawValue: settingsService.screenRecordContainer) ?? .mp4).displayName
             Text("\(codecName) · \(settingsService.screenRecordFPS)fps · \(formatName)")
               .font(.system(size: 10))
-              .foregroundColor(.white.opacity(0.6))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
           }
         }
 
@@ -114,24 +118,20 @@ struct ScreenshotSettingsView: View {
           } label: {
             Text("设置")
               .font(.system(size: 11, weight: .medium))
-              .foregroundColor(.white.opacity(0.85))
               .padding(.horizontal, 10)
               .padding(.vertical, 5)
-              .background(Capsule().fill(Color.white.opacity(0.11)))
           }
-          .buttonStyle(.plain)
+          .buttonStyle(.toolboxGlass(.clear))
 
           Button {
             ScreenRecordingCoordinator.toggleFromMenuBar(settings: settingsService)
           } label: {
             Text(ScreenRecordingCoordinator.isActivelyRecording ? "停止" : "开始录屏")
               .font(.system(size: 11, weight: .semibold))
-              .foregroundColor(.white)
               .padding(.horizontal, 11)
               .padding(.vertical, 5)
-              .background(Capsule().fill(Color(red: 0.94, green: 0.27, blue: 0.27).opacity(0.9)))
           }
-          .buttonStyle(.plain)
+          .buttonStyle(.toolboxGlass(.tinted(ToolboxGlassTheme.swiftUIDangerRed)))
         }
       }
       .padding(.horizontal, 16)
@@ -156,11 +156,11 @@ struct ScreenshotSettingsView: View {
           if recordingAction != nil {
             Text(recordHint ?? "正在录制「\(recordingAction?.displayName ?? "")」…新组合键需含 ⌘ / ⌥ / ⌃，或直接按 F1–F12 单键；Esc 取消")
               .font(.system(size: 10))
-              .foregroundColor(recordHint != nil ? Color.orange.opacity(0.9) : .white.opacity(0.55))
+              .foregroundColor(recordHint != nil ? ToolboxGlassTheme.swiftUIWarningOrange : ToolboxGlassTheme.swiftUILabelSecondary)
           } else {
             Text("点击对应格即可录制；单键支持 F1–F12")
               .font(.system(size: 10))
-              .foregroundColor(.white.opacity(0.45))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
           }
           Spacer()
           Button(action: {
@@ -170,12 +170,10 @@ struct ScreenshotSettingsView: View {
           }) {
             Text("恢复默认")
               .font(.system(size: 10, weight: .medium))
-              .foregroundColor(.white.opacity(0.75))
               .padding(.horizontal, 8)
               .padding(.vertical, 3)
-              .background(Capsule().fill(Color.white.opacity(0.1)))
           }
-          .buttonStyle(.plain)
+          .buttonStyle(.toolboxGlass(.clear))
         }
       }
       .padding(.horizontal, 12)
@@ -193,21 +191,24 @@ struct ScreenshotSettingsView: View {
           .font(.system(size: 10))
           .lineLimit(1)
           .minimumScaleFactor(0.8)
-          .foregroundColor(.white.opacity(isRecording ? 1 : 0.7))
+          .foregroundColor(isRecording ? ToolboxGlassTheme.swiftUIDangerRed : ToolboxGlassTheme.swiftUILabelSecondary)
         Text(isRecording ? "Esc 取消" : comboText(for: action))
           .font(.system(size: 12, weight: .semibold))
           .lineLimit(1)
           .minimumScaleFactor(0.7)
-          .foregroundColor(isRecording ? Color.red.opacity(0.95) : .white)
+          .foregroundColor(isRecording ? ToolboxGlassTheme.swiftUIDangerRed : ToolboxGlassTheme.swiftUILabelPrimary)
       }
       .frame(maxWidth: .infinity)
       .padding(.vertical, 8)
       .background(
-        RoundedRectangle(cornerRadius: 9)
-          .fill(isRecording ? Color.red.opacity(0.18) : Color.white.opacity(0.08))
+        RoundedRectangle(cornerRadius: 9, style: .continuous)
+          .fill(isRecording ? ToolboxGlassTheme.swiftUIDangerRed.opacity(0.14) : ToolboxGlassTheme.swiftUIPlainWellFill)
           .overlay(
-            RoundedRectangle(cornerRadius: 9)
-              .stroke(Color.white.opacity(isRecording ? 0.28 : 0.1), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+              .strokeBorder(
+                isRecording ? ToolboxGlassTheme.swiftUIDangerRed.opacity(0.36) : ToolboxGlassTheme.swiftUISubtleDivider,
+                lineWidth: 0.6
+              )
           )
       )
     }
@@ -236,7 +237,7 @@ struct ScreenshotSettingsView: View {
         }
 
         Divider()
-          .background(Color.white.opacity(0.08))
+          .background(ToolboxGlassTheme.swiftUISubtleDivider)
           .padding(.horizontal, 16)
 
         RetentionPeriodPickerSection(
@@ -260,10 +261,10 @@ struct ScreenshotSettingsView: View {
         VStack(alignment: .leading, spacing: 2) {
           Text(label)
             .font(.system(size: 13))
-            .foregroundColor(.white)
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
           Text(subtitle)
             .font(.system(size: 10))
-            .foregroundColor(.white.opacity(0.6))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
             .lineLimit(1)
             .truncationMode(.middle)
         }
@@ -272,12 +273,10 @@ struct ScreenshotSettingsView: View {
       Button(action: action) {
         Text("打开")
           .font(.system(size: 11, weight: .medium))
-          .foregroundColor(.white)
           .padding(.horizontal, 12)
           .padding(.vertical, 5)
-          .background(Capsule().fill(Color.white.opacity(0.12)))
       }
-      .buttonStyle(.plain)
+      .buttonStyle(.toolboxGlass(.clear))
     }
     .padding(.horizontal, 16)
     .padding(.vertical, 9)
@@ -296,7 +295,7 @@ struct ScreenshotSettingsView: View {
 
   private func startRecording(_ action: HotkeyAction) {
     recordingAction = action
-    HotkeyRecordingHelper.isRecording = true
+    HotkeyRecordingHelper.beginRecording(owner: recordingOwnerID)
     recordHint = nil
     keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
       guard recordingAction != nil else { return event }
@@ -320,7 +319,7 @@ struct ScreenshotSettingsView: View {
       }
 
       let combo = HotkeyCombo(keyCode: UInt32(event.keyCode), modifiers: modifiers)
-      let target = recordingAction ?? .region
+      guard let target = recordingAction else { return nil }
       if ScreenshotModule.active?.applyCombo(target, combo: combo) == true {
         refresh()
         stopRecording()
@@ -333,7 +332,7 @@ struct ScreenshotSettingsView: View {
 
   private func stopRecording() {
     recordingAction = nil
-    HotkeyRecordingHelper.isRecording = false
+    HotkeyRecordingHelper.endRecording(owner: recordingOwnerID)
     recordHint = nil
     if let monitor = keyMonitor {
       NSEvent.removeMonitor(monitor)
@@ -343,7 +342,10 @@ struct ScreenshotSettingsView: View {
 
   private func refresh() {
     guard settingsService.enableScreenshot else { return }
-    combos = ScreenshotModule.active?.effectiveCombos ?? [:]
+    let latest = ScreenshotModule.active?.effectiveCombos ?? [:]
+    if combos != latest {
+      combos = latest
+    }
   }
 
   // MARK: - 卡片容器（与其他 tab 同款样式语言）
@@ -354,7 +356,7 @@ struct ScreenshotSettingsView: View {
         HStack {
           Text(title)
             .font(.system(size: 10, weight: .semibold))
-            .foregroundColor(.white)
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
             .textCase(.uppercase)
           Spacer()
         }
@@ -370,8 +372,8 @@ struct ScreenshotSettingsView: View {
   private func rowIcon(_ name: String) -> some View {
     Image(systemName: name)
       .font(.system(size: 13))
-      .foregroundColor(.white.opacity(0.5))
+      .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
       .frame(width: 28, height: 28)
-      .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.08)))
+      .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(ToolboxGlassTheme.swiftUIPlainWellFill))
   }
 }

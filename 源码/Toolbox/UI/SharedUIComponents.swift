@@ -7,7 +7,7 @@ import AppKit
 import Carbon.HIToolbox
 import SwiftUI
 
-/// 统一的半透明磨砂设置卡片容器
+/// 统一的安静内衬设置卡片容器（Plain Well，适配明暗双外观）
 struct GlassCard<Content: View>: View {
   let content: Content
 
@@ -16,23 +16,42 @@ struct GlassCard<Content: View>: View {
   }
 
   var body: some View {
-    content
-      .background(
-        RoundedRectangle(cornerRadius: 14)
-          .fill(Color.black.opacity(0.4))
-          .overlay(
-            RoundedRectangle(cornerRadius: 14)
-              .stroke(Color.white.opacity(0.1), lineWidth: 0.5)
-          )
-      )
+    ToolboxPlainWell(cornerRadius: 14) {
+      content
+    }
   }
 }
 
 /// 快捷键录制与冲突校验公共工具
 enum HotkeyRecordingHelper {
 
-  /// 全局正在录制快捷键（仅在主线程读写）
-  nonisolated(unsafe) static var isRecording = false
+  /// 通知：菜单栏面板收起时广播，确保录制态监听器立即卸载（防幽灵拦截）
+  static let cancelRecordingNotification = Notification.Name("com.toolbox.hotkey.cancelRecording")
+
+  /// 正在录制的 owner 集合（仅主线程读写，避免多处录制互相清零）
+  nonisolated(unsafe) private static var recordingOwners: Set<UUID> = []
+
+  static var isRecording: Bool {
+    get { !recordingOwners.isEmpty }
+    set {
+      if !newValue {
+        recordingOwners.removeAll()
+      }
+    }
+  }
+
+  static func beginRecording(owner: UUID) {
+    recordingOwners.insert(owner)
+  }
+
+  static func endRecording(owner: UUID) {
+    recordingOwners.remove(owner)
+  }
+
+  static func cancelAllRecording() {
+    recordingOwners.removeAll()
+    NotificationCenter.default.post(name: cancelRecordingNotification, object: nil)
+  }
 
   /// NSEvent 修饰键掩码 → Carbon 修饰键掩码
   static func carbonModifiers(from flags: NSEvent.ModifierFlags) -> UInt32 {
@@ -97,11 +116,11 @@ struct RetentionPeriodPickerSection: View {
       HStack(spacing: 6) {
         Text(title)
           .font(.system(size: 11))
-          .foregroundColor(.white.opacity(0.82))
+          .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
         Spacer()
         Text(subtitle)
           .font(.system(size: 10))
-          .foregroundColor(selection == .never ? .white.opacity(0.45) : Color(red: 0.4, green: 0.8, blue: 1).opacity(0.85))
+          .foregroundColor(selection == .never ? ToolboxGlassTheme.swiftUILabelSecondary : ToolboxGlassTheme.swiftUIAccentBlue)
           .lineLimit(1)
           .truncationMode(.tail)
       }
@@ -114,12 +133,19 @@ struct RetentionPeriodPickerSection: View {
           }
           .buttonStyle(.plain)
           .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
-          .foregroundColor(selected ? .white : .white.opacity(0.55))
+          .foregroundColor(selected ? ToolboxGlassTheme.swiftUIAccentBlueText : ToolboxGlassTheme.swiftUILabelSecondary)
           .frame(maxWidth: .infinity)
           .padding(.vertical, 4.5)
           .background(
-            RoundedRectangle(cornerRadius: 6)
-              .fill(selected ? Color.white.opacity(0.18) : Color.white.opacity(0.06))
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+              .fill(selected ? ToolboxGlassTheme.swiftUIAccentBlue.opacity(0.20) : ToolboxGlassTheme.swiftUIPlainWellFill)
+              .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                  .strokeBorder(
+                    selected ? ToolboxGlassTheme.swiftUIAccentBlueText.opacity(0.42) : ToolboxGlassTheme.swiftUISubtleDivider,
+                    lineWidth: 0.65
+                  )
+              )
           )
         }
       }

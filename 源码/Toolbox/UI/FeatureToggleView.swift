@@ -17,7 +17,7 @@ struct FeatureToggleView: View {
           HStack(spacing: 5) {
             Text("快捷键功能")
               .font(.system(size: 10, weight: .semibold))
-              .foregroundColor(.white)
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
               .textCase(.uppercase)
             HelpTooltipButton(
               title: "调度中心快捷操作说明",
@@ -39,7 +39,7 @@ struct FeatureToggleView: View {
           )
 
           Divider()
-            .background(Color.white.opacity(0.08))
+            .background(ToolboxGlassTheme.swiftUISubtleDivider)
             .padding(.horizontal, 16)
 
           settingRow(
@@ -55,7 +55,7 @@ struct FeatureToggleView: View {
           HStack(spacing: 5) {
             Text("关窗动效（实验）")
               .font(.system(size: 10, weight: .semibold))
-              .foregroundColor(.white)
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
             HelpTooltipButton(
               title: "关窗 Metal 特效说明",
               tips: [
@@ -64,12 +64,15 @@ struct FeatureToggleView: View {
               ]
             )
             Spacer()
-            Button("预览效果") {
+            Button {
               MCExitEffectCoordinator.shared.previewEffect()
+            } label: {
+              Text("预览效果")
+                .font(.system(size: 10, weight: .medium))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
             }
-            .buttonStyle(.plain)
-            .font(.system(size: 10, weight: .medium))
-            .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1))
+            .buttonStyle(.toolboxGlass(.clear))
           }
           .padding(.horizontal, 16)
           .padding(.top, 12)
@@ -78,7 +81,7 @@ struct FeatureToggleView: View {
           HStack {
             Text("关窗/退出特效")
               .font(.system(size: 13))
-              .foregroundColor(.white)
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
             Spacer()
             GlassToggle(isOn: $settingsService.enableMCCloseEffect)
           }
@@ -87,13 +90,13 @@ struct FeatureToggleView: View {
 
           if settingsService.enableMCCloseEffect {
             Divider()
-              .background(Color.white.opacity(0.08))
+              .background(ToolboxGlassTheme.swiftUISubtleDivider)
               .padding(.horizontal, 16)
 
             HStack {
               Text("特效样式")
                 .font(.system(size: 12))
-                .foregroundColor(.white.opacity(0.85))
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
               Spacer()
               Picker("", selection: $settingsService.mcCloseEffectID) {
                 Text("随机轮播").tag(MCExitEffectPolicy.randomEffectID)
@@ -109,13 +112,13 @@ struct FeatureToggleView: View {
             .padding(.vertical, 8)
 
             Divider()
-              .background(Color.white.opacity(0.08))
+              .background(ToolboxGlassTheme.swiftUISubtleDivider)
               .padding(.horizontal, 16)
 
             HStack(spacing: 6) {
               Text("动效速度")
                 .font(.system(size: 12))
-                .foregroundColor(.white.opacity(0.85))
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
               Spacer()
               ForEach(MCExitEffectPolicy.speedPresets, id: \.value) { preset in
                 let selected = abs(settingsService.mcCloseEffectSpeed - preset.value) < 0.05
@@ -123,13 +126,20 @@ struct FeatureToggleView: View {
                   settingsService.mcCloseEffectSpeed = preset.value
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundColor(selected ? .white : .white.opacity(0.55))
+                .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
+                .foregroundColor(selected ? ToolboxGlassTheme.swiftUIAccentBlue : ToolboxGlassTheme.swiftUILabelSecondary)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
                 .background(
-                  RoundedRectangle(cornerRadius: 6)
-                    .fill(selected ? Color.white.opacity(0.18) : Color.white.opacity(0.06))
+                  RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(selected ? ToolboxGlassTheme.swiftUIAccentBlue.opacity(0.16) : ToolboxGlassTheme.swiftUIPlainWellFill)
+                    .overlay(
+                      RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(
+                          selected ? ToolboxGlassTheme.swiftUIAccentBlue.opacity(0.38) : ToolboxGlassTheme.swiftUISubtleDivider,
+                          lineWidth: 0.5
+                        )
+                    )
                 )
               }
             }
@@ -151,16 +161,20 @@ struct FeatureToggleView: View {
       HStack(spacing: 8) {
         Text(shortcut)
           .font(.system(size: 10, weight: .medium, design: .monospaced))
-          .foregroundColor(.white)
+          .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
           .padding(.horizontal, 7)
           .padding(.vertical, 3)
           .background(
-            RoundedRectangle(cornerRadius: 4)
-              .fill(Color.white.opacity(0.15))
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+              .fill(ToolboxGlassTheme.swiftUIPlainWellFill)
+              .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                  .strokeBorder(ToolboxGlassTheme.swiftUISubtleDivider, lineWidth: 0.5)
+              )
           )
         Text(label)
           .font(.system(size: 13))
-          .foregroundColor(.white)
+          .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
       }
 
       Spacer()

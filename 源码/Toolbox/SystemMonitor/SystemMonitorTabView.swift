@@ -19,9 +19,9 @@ struct SystemMonitorTabView: View {
 
   private var memoryAccentColor: Color {
     let pct = metricsService.memory.roundedPercent
-    if pct >= 85 { return Color(red: 1.0, green: 0.38, blue: 0.35) }
-    if pct >= 65 { return Color(red: 1.0, green: 0.68, blue: 0.22) }
-    return Color(red: 0.188, green: 0.82, blue: 0.345)
+    if pct >= 85 { return ToolboxGlassTheme.swiftUIDangerRed }
+    if pct >= 65 { return ToolboxGlassTheme.swiftUIWarningOrange }
+    return ToolboxGlassTheme.swiftUISwitchGreen
   }
 
   var body: some View {
@@ -48,7 +48,7 @@ struct SystemMonitorTabView: View {
         HStack(spacing: 6) {
           Text("状态栏显示")
             .font(.system(size: 11, weight: .semibold))
-            .foregroundColor(.white)
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
 
           HelpTooltipButton(
             title: "状态栏监控说明",
@@ -64,7 +64,7 @@ struct SystemMonitorTabView: View {
 
           Text(activeCountText)
             .font(.system(size: 9.5, weight: .medium))
-            .foregroundColor(.white.opacity(0.55))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
         }
 
         HStack(spacing: 5) {
@@ -120,22 +120,25 @@ struct SystemMonitorTabView: View {
       VStack(spacing: 2) {
         Text(title)
           .font(.system(size: 11, weight: isOn.wrappedValue ? .semibold : .regular))
-          .foregroundColor(isOn.wrappedValue ? .white : .white.opacity(0.55))
+          .foregroundColor(isOn.wrappedValue ? ToolboxGlassTheme.swiftUIAccentBlue : ToolboxGlassTheme.swiftUILabelSecondary)
         Text(isOn.wrappedValue ? value : "关闭")
           .font(.system(size: 9.5).monospacedDigit())
-          .foregroundColor(isOn.wrappedValue ? Color(red: 0.4, green: 0.85, blue: 1.0) : .white.opacity(0.32))
+          .foregroundColor(isOn.wrappedValue ? ToolboxGlassTheme.swiftUIAccentBlue : ToolboxGlassTheme.swiftUILabelMuted)
           .lineLimit(1)
           .minimumScaleFactor(0.75)
       }
       .frame(maxWidth: .infinity)
       .padding(.vertical, 6)
       .background(
-        RoundedRectangle(cornerRadius: 8)
-          .fill(isOn.wrappedValue ? Color(red: 0.22, green: 0.52, blue: 0.92).opacity(0.28) : Color.white.opacity(0.05))
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .fill(isOn.wrappedValue ? ToolboxGlassTheme.swiftUIAccentBlue.opacity(0.16) : ToolboxGlassTheme.swiftUIPlainWellFill)
       )
       .overlay(
-        RoundedRectangle(cornerRadius: 8)
-          .stroke(isOn.wrappedValue ? Color(red: 0.4, green: 0.78, blue: 1.0).opacity(0.5) : Color.white.opacity(0.08), lineWidth: 0.8)
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .strokeBorder(
+            isOn.wrappedValue ? ToolboxGlassTheme.swiftUIAccentBlue.opacity(0.42) : ToolboxGlassTheme.swiftUISubtleDivider,
+            lineWidth: 0.7
+          )
       )
     }
     .buttonStyle(.plain)
@@ -149,11 +152,11 @@ struct SystemMonitorTabView: View {
         HStack(spacing: 7) {
           Image(systemName: "memorychip")
             .font(.system(size: 12))
-            .foregroundColor(.white.opacity(0.78))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
 
           Text("内存占用")
             .font(.system(size: 12, weight: .semibold))
-            .foregroundColor(.white.opacity(0.92))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
 
           Text("\(metricsService.memory.roundedPercent)%")
             .font(.system(size: 13, weight: .bold).monospacedDigit())
@@ -163,18 +166,16 @@ struct SystemMonitorTabView: View {
 
           Text(SystemMetricsPolicy.formatBytes(metricsService.memory.usedBytes))
             .font(.system(size: 10).monospacedDigit())
-            .foregroundColor(.white.opacity(0.45))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
 
           Button(action: {
             metricsService.refreshNow(includeProcesses: true)
           }) {
             Image(systemName: "arrow.clockwise")
               .font(.system(size: 10.5, weight: .medium))
-              .foregroundColor(.white.opacity(0.65))
               .frame(width: 22, height: 22)
-              .background(Circle().fill(Color.white.opacity(0.08)))
           }
-          .buttonStyle(.plain)
+          .buttonStyle(.toolboxGlass(.clear))
           .help("立即刷新进程列表")
         }
         .padding(.horizontal, 12)
@@ -182,7 +183,7 @@ struct SystemMonitorTabView: View {
         .padding(.bottom, 8)
 
         Divider()
-          .background(Color.white.opacity(0.08))
+          .background(ToolboxGlassTheme.swiftUISubtleDivider)
           .padding(.horizontal, 12)
 
         if metricsService.runningApps.isEmpty {
@@ -191,10 +192,10 @@ struct SystemMonitorTabView: View {
               .scaleEffect(0.7)
             Text("正在读取运行中的应用…")
               .font(.system(size: 11))
-              .foregroundColor(.white.opacity(0.48))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
           }
           .frame(maxWidth: .infinity)
-          .frame(height: 220)
+          .frame(height: 174)
         } else {
           ScrollView(.vertical, showsIndicators: true) {
             LazyVStack(spacing: 3) {
@@ -205,7 +206,7 @@ struct SystemMonitorTabView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
           }
-          .frame(height: 204)
+          .frame(height: 174)
         }
       }
     }
@@ -218,8 +219,8 @@ struct SystemMonitorTabView: View {
     return ZStack(alignment: .leading) {
       // 底层内存占比条（还原参考截图层次感）
       GeometryReader { geo in
-        RoundedRectangle(cornerRadius: 7)
-          .fill(Color.white.opacity(isHovered ? 0.11 : 0.06))
+        RoundedRectangle(cornerRadius: 7, style: .continuous)
+          .fill(ToolboxGlassTheme.swiftUIAccentBlue.opacity(isHovered ? 0.16 : 0.08))
           .frame(width: max(36, geo.size.width * ratio))
       }
 
@@ -233,13 +234,13 @@ struct SystemMonitorTabView: View {
         } else {
           Image(systemName: "app.fill")
             .font(.system(size: 16))
-            .foregroundColor(.white.opacity(0.5))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
             .frame(width: 20, height: 20)
         }
 
         Text(app.name)
           .font(.system(size: 12))
-          .foregroundColor(.white.opacity(0.92))
+          .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
           .lineLimit(1)
           .truncationMode(.tail)
 
@@ -253,16 +254,15 @@ struct SystemMonitorTabView: View {
             }) {
               Text("关闭")
                 .font(.system(size: 11.5, weight: .semibold))
-                .foregroundColor(Color(red: 0.36, green: 0.74, blue: 1.0))
+                .foregroundColor(ToolboxGlassTheme.swiftUIAccentBlue)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
-                .background(RoundedRectangle(cornerRadius: 5).fill(Color(red: 0.25, green: 0.55, blue: 0.95).opacity(0.18)))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.toolboxGlass(.subtle, cornerRadius: 5))
 
             Image(systemName: "info.circle")
               .font(.system(size: 12.5))
-              .foregroundColor(Color(red: 0.36, green: 0.74, blue: 1.0).opacity(0.9))
+              .foregroundColor(ToolboxGlassTheme.swiftUIAccentBlue)
               .onHover { hovering in
                 hoveredInfoAppID = hovering ? app.id : nil
               }
@@ -275,16 +275,16 @@ struct SystemMonitorTabView: View {
               ) {
                 Text("关闭将直接退出程序，请先保存重要数据\n（按住 ⌥Option 点击可强制终止）")
                   .font(.system(size: 11))
-                  .foregroundColor(.white)
+                  .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
                   .padding(.horizontal, 10)
                   .padding(.vertical, 7)
-                  .background(Color(white: 0.14))
+                  .toolboxGlassBackground(cornerRadius: 12, style: .regular)
               }
           }
         } else {
           Text(SystemMetricsPolicy.formatBytes(app.memoryBytes))
             .font(.system(size: 11.5).monospacedDigit())
-            .foregroundColor(.white.opacity(0.75))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
         }
       }
       .padding(.horizontal, 8)
@@ -327,33 +327,33 @@ struct SystemMonitorTabView: View {
           HStack(spacing: 10) {
             Image(systemName: "trash.square.fill")
               .font(.system(size: 17))
-              .foregroundColor(Color(red: 1.0, green: 0.45, blue: 0.42))
+              .foregroundColor(ToolboxGlassTheme.swiftUIDangerRed)
               .frame(width: 26, height: 26)
-              .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.08)))
+              .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(ToolboxGlassTheme.swiftUIPlainWellFill))
 
             VStack(alignment: .leading, spacing: 1) {
               Text("卸载软件")
                 .font(.system(size: 12.5, weight: .medium))
-                .foregroundColor(.white)
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
               Text("扫描关联文件夹，支持勾选、全选与彻底删除")
                 .font(.system(size: 10))
-                .foregroundColor(.white.opacity(0.55))
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
             }
 
             Spacer()
 
             Image(systemName: "chevron.right")
               .font(.system(size: 11, weight: .semibold))
-              .foregroundColor(.white.opacity(0.45))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelMuted)
           }
           .padding(.horizontal, 12)
           .padding(.vertical, 9)
           .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.toolboxGlass(.subtle, cornerRadius: 10))
 
         Divider()
-          .background(Color.white.opacity(0.08))
+          .background(ToolboxGlassTheme.swiftUISubtleDivider)
           .padding(.horizontal, 12)
 
         Button(action: {
@@ -362,30 +362,65 @@ struct SystemMonitorTabView: View {
           HStack(spacing: 10) {
             Image(systemName: "internaldrive.fill")
               .font(.system(size: 15))
-              .foregroundColor(Color(red: 0.36, green: 0.78, blue: 1.0))
+              .foregroundColor(ToolboxGlassTheme.swiftUIAccentBlue)
               .frame(width: 26, height: 26)
-              .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.08)))
+              .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(ToolboxGlassTheme.swiftUIPlainWellFill))
 
             VStack(alignment: .leading, spacing: 1) {
               Text("磁盘分析")
                 .font(.system(size: 12.5, weight: .medium))
-                .foregroundColor(.white)
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
               Text("可视化扫描硬盘空间，定位占用最大的文件夹")
                 .font(.system(size: 10))
-                .foregroundColor(.white.opacity(0.55))
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
             }
 
             Spacer()
 
             Image(systemName: "chevron.right")
               .font(.system(size: 11, weight: .semibold))
-              .foregroundColor(.white.opacity(0.45))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelMuted)
           }
           .padding(.horizontal, 12)
           .padding(.vertical, 9)
           .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.toolboxGlass(.subtle, cornerRadius: 10))
+
+        Divider()
+          .background(ToolboxGlassTheme.swiftUISubtleDivider)
+          .padding(.horizontal, 12)
+
+        Button(action: {
+          JunkCleanerWindowController.shared.show()
+        }) {
+          HStack(spacing: 10) {
+            Image(systemName: "sparkles")
+              .font(.system(size: 15))
+              .foregroundColor(ToolboxGlassTheme.swiftUISwitchGreen)
+              .frame(width: 26, height: 26)
+              .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(ToolboxGlassTheme.swiftUIPlainWellFill))
+
+            VStack(alignment: .leading, spacing: 1) {
+              Text("垃圾清理")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
+              Text("安全清理缓存、更新残留、旧日志与废纸篓")
+                .font(.system(size: 10))
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
+            }
+
+            Spacer()
+
+            Image(systemName: "chevron.right")
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelMuted)
+          }
+          .padding(.horizontal, 12)
+          .padding(.vertical, 9)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.toolboxGlass(.subtle, cornerRadius: 10))
       }
     }
   }

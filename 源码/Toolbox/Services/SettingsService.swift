@@ -7,6 +7,7 @@
 // 使用 UserDefaults 进行持久化，@Published 属性支持 SwiftUI 绑定。
 // autoLaunch 的变更会同步到 AutoLaunchService。
 
+import AppKit
 import Foundation
 import Combine
 
@@ -130,6 +131,9 @@ class SettingsService: ObservableObject {
   @Published var screenRecordQuality: String {
     didSet { UserDefaults.standard.set(screenRecordQuality, forKey: AppSettings.screenRecordQuality) }
   }
+  @Published var screenRecordResolutionCap: String {
+    didSet { UserDefaults.standard.set(screenRecordResolutionCap, forKey: AppSettings.screenRecordResolutionCap) }
+  }
   @Published var screenRecordSystemAudio: Bool {
     didSet { UserDefaults.standard.set(screenRecordSystemAudio, forKey: AppSettings.screenRecordSystemAudio) }
   }
@@ -169,6 +173,35 @@ class SettingsService: ObservableObject {
     didSet {
       UserDefaults.standard.set(Int(screenRecordPauseHotkey.keyCode), forKey: AppSettings.screenRecordPauseKeyCode)
       UserDefaults.standard.set(Int(screenRecordPauseHotkey.modifiers), forKey: AppSettings.screenRecordPauseModifiers)
+    }
+  }
+  /// 录屏屏幕批注热键（仅录制期监听，默认 ⌃⌥D）
+  @Published var screenRecordAnnotateHotkey: HotkeyCombo {
+    didSet {
+      UserDefaults.standard.set(Int(screenRecordAnnotateHotkey.keyCode), forKey: AppSettings.screenRecordAnnotateKeyCode)
+      UserDefaults.standard.set(Int(screenRecordAnnotateHotkey.modifiers), forKey: AppSettings.screenRecordAnnotateModifiers)
+    }
+  }
+
+  // MARK: - 外观主题（跟随系统 / 浅色 / 深色）
+
+  /// 外观模式："system"（跟随系统）/ "light"（浅色）/ "dark"（深色）
+  @Published var uiAppearanceMode: String {
+    didSet {
+      let normalized = ToolboxAppearanceMode.from(rawValue: uiAppearanceMode).rawValue
+      if uiAppearanceMode != normalized {
+        uiAppearanceMode = normalized
+        return
+      }
+      UserDefaults.standard.set(normalized, forKey: AppSettings.uiAppearanceMode)
+      ToolboxAppearance.apply(mode: ToolboxAppearanceMode.from(rawValue: normalized))
+    }
+  }
+
+  /// Popover 顶部 Tab 自定义顺序（PopoverTab rawValue 数组）
+  @Published var popoverTabOrder: [Int] {
+    didSet {
+      UserDefaults.standard.set(popoverTabOrder, forKey: AppSettings.popoverTabOrder)
     }
   }
 
@@ -310,6 +343,7 @@ class SettingsService: ObservableObject {
     let savedFPS = UserDefaults.standard.object(forKey: AppSettings.screenRecordFPS) as? Int
     self.screenRecordFPS = savedFPS == 30 ? 30 : 60
     self.screenRecordQuality = UserDefaults.standard.string(forKey: AppSettings.screenRecordQuality) ?? RecordingQuality.medium.rawValue
+    self.screenRecordResolutionCap = UserDefaults.standard.string(forKey: AppSettings.screenRecordResolutionCap) ?? ScreenRecordingPolicy.ResolutionCap.p1080.rawValue
     self.screenRecordSystemAudio = UserDefaults.standard.object(forKey: AppSettings.screenRecordSystemAudio) as? Bool ?? true
     self.screenRecordMicrophone = UserDefaults.standard.object(forKey: AppSettings.screenRecordMicrophone) as? Bool ?? true
     self.screenRecordShowsCursor = UserDefaults.standard.object(forKey: AppSettings.screenRecordShowsCursor) as? Bool ?? true
@@ -325,6 +359,9 @@ class SettingsService: ObservableObject {
     let pauseKC = UserDefaults.standard.object(forKey: AppSettings.screenRecordPauseKeyCode) as? Int ?? 19 // '2'
     let pauseMods = UserDefaults.standard.object(forKey: AppSettings.screenRecordPauseModifiers) as? Int ?? Int(HotkeyCombo.command)
     self.screenRecordPauseHotkey = HotkeyCombo(keyCode: UInt32(pauseKC), modifiers: UInt32(pauseMods))
+    let annotateKC = UserDefaults.standard.object(forKey: AppSettings.screenRecordAnnotateKeyCode) as? Int ?? 2 // 'D' (kVK_ANSI_D = 0x02)
+    let annotateMods = UserDefaults.standard.object(forKey: AppSettings.screenRecordAnnotateModifiers) as? Int ?? Int(HotkeyCombo.control | HotkeyCombo.option)
+    self.screenRecordAnnotateHotkey = HotkeyCombo(keyCode: UInt32(annotateKC), modifiers: UInt32(annotateMods))
     self.enableClipboard = UserDefaults.standard.object(forKey: AppSettings.enableClipboard) as? Bool ?? true
     self.enableClipboardText = UserDefaults.standard.object(forKey: AppSettings.enableClipboardText) as? Bool ?? true
     self.enableClipboardLinks = UserDefaults.standard.object(forKey: AppSettings.enableClipboardLinks) as? Bool ?? true
@@ -345,6 +382,12 @@ class SettingsService: ObservableObject {
     self.mcCloseEffectID = UserDefaults.standard.string(forKey: AppSettings.mcCloseEffectID) ?? MCExitEffectPolicy.randomEffectID
     let savedSpeed = UserDefaults.standard.object(forKey: AppSettings.mcCloseEffectSpeed) as? Double
     self.mcCloseEffectSpeed = savedSpeed ?? MCExitEffectPolicy.defaultSpeed
+    self.uiAppearanceMode = ToolboxAppearanceMode.from(
+      rawValue: UserDefaults.standard.string(forKey: AppSettings.uiAppearanceMode)
+    ).rawValue
+    let savedTabOrder = (UserDefaults.standard.array(forKey: AppSettings.popoverTabOrder) as? [Int]) ?? []
+    self.popoverTabOrder = PopoverTab.normalizedOrder(savedTabOrder).map(\.rawValue)
+    ToolboxAppearance.apply(mode: ToolboxAppearanceMode.from(rawValue: self.uiAppearanceMode))
     // A-2：启动时对已有数据目录补一次 700（旧版创建的可能是 755）
     ToolboxStorage.ensureProtectedDirectory(ToolboxStorage.root)
     ToolboxStorage.ensureProtectedDirectory(ToolboxStorage.screenshotSaveDirectory)
@@ -357,6 +400,75 @@ class SettingsService: ObservableObject {
       "fs.lastRegion.v1",
     ] {
       UserDefaults.standard.removeObject(forKey: obsoleteKey)
+    }
+  }
+}
+
+/// 工具箱外观模式枚举（默认跟随系统，手动模式支持随时切回跟随系统）
+enum ToolboxAppearanceMode: String, CaseIterable, Identifiable {
+  case system
+  case light
+  case dark
+
+  var id: String { rawValue }
+
+  static func from(rawValue: String?) -> ToolboxAppearanceMode {
+    guard let rawValue, let mode = ToolboxAppearanceMode(rawValue: rawValue) else {
+      return .system
+    }
+    return mode
+  }
+
+  var title: String {
+    switch self {
+    case .system: return "跟随系统"
+    case .light: return "浅色"
+    case .dark: return "深色"
+    }
+  }
+
+  var shortTitle: String {
+    switch self {
+    case .system: return "自动"
+    case .light: return "浅色"
+    case .dark: return "深色"
+    }
+  }
+
+  var iconName: String {
+    switch self {
+    case .system: return "circle.lefthalf.filled"
+    case .light: return "sun.max.fill"
+    case .dark: return "moon.fill"
+    }
+  }
+
+  var next: ToolboxAppearanceMode {
+    switch self {
+    case .system: return .light
+    case .light: return .dark
+    case .dark: return .system
+    }
+  }
+}
+
+/// 外观模式应用器（直接驱动 NSApp.appearance，全应用窗口与液态玻璃底座即时同步）
+enum ToolboxAppearance {
+  static func apply(mode: ToolboxAppearanceMode) {
+    let applyBlock = {
+      switch mode {
+      case .system:
+        NSApp.appearance = nil
+      case .light:
+        NSApp.appearance = NSAppearance(named: .aqua)
+      case .dark:
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+      }
+    }
+    if Thread.isMainThread {
+      applyBlock()
+    } else {
+      DispatchQueue.main.async(execute: applyBlock)
     }
   }
 }

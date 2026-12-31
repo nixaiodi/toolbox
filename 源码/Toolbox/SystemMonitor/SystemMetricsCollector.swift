@@ -169,11 +169,12 @@ final class SystemMetricsCollector: @unchecked Sendable {
     guard estimatedCount > 0 else { return [] }
     let bufferCount = Int(estimatedCount) + 128
     var pids = [Int32](repeating: 0, count: bufferCount)
-    let actualBytes = pids.withUnsafeMutableBufferPointer { buf -> Int32 in
+    // proc_listallpids 返回的是 PID 个数（不是字节数！误除 stride 会丢掉后 3/4 进程）
+    let actualCount = pids.withUnsafeMutableBufferPointer { buf -> Int32 in
       guard let base = buf.baseAddress else { return 0 }
       return proc_listallpids(base, Int32(buf.count * MemoryLayout<Int32>.stride))
     }
-    let pidCount = Int(actualBytes) / MemoryLayout<Int32>.stride
+    let pidCount = Int(actualCount)
     guard pidCount > 0 else { return [] }
 
     var samples: [RawProcessSample] = []
@@ -207,9 +208,11 @@ final class SystemMetricsCollector: @unchecked Sendable {
     for usage in aggregated {
       let isRegular = regularByPath[usage.appBundlePath] != nil
       let matchedApp = regularByPath[usage.appBundlePath] ?? anyByPath[usage.appBundlePath]
-      // 对非 regular 的后台组件：若属于 /System/ 下的系统服务则隐藏，保持列表像腾讯柠檬一样干净专注
+      // 对非 regular 的后台组件：隐藏 /System/ 与 /Library/Apple/System/ 下的系统底层服务（如 MobileDeviceUpdater）
       if !isRegular {
-        if usage.appBundlePath.hasPrefix("/System/") { continue }
+        if usage.appBundlePath.hasPrefix("/System/") || usage.appBundlePath.hasPrefix("/Library/Apple/System/") {
+          continue
+        }
         guard let app = matchedApp, app.activationPolicy != .prohibited else { continue }
       }
 

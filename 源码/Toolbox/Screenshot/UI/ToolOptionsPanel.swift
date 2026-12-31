@@ -63,9 +63,8 @@ final class ToolOptionsContentView: NSView {
         self.kind = kind
         super.init(frame: .zero)
         wantsLayer = true
-        // macOS 26+ 原生液态玻璃底座（圆角 14）；14–15 自动回退直角深空玻璃
-        let tint = NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114, alpha: 0.62)
-        let backdrop = GlassBackdrop.install(in: self, cornerRadius: 14, tintColor: tint)
+        // 自适应液态玻璃底座
+        let backdrop = GlassBackdrop.install(in: self, cornerRadius: 14, tintColor: .clear)
         let host = backdrop.contentHost
 
         contentStack.orientation = .vertical
@@ -230,7 +229,7 @@ final class ColorDotsRow: NSView {
             let rgb = entry.rgb
             b.layer?.backgroundColor = NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1).cgColor
             b.layer?.borderWidth = 1
-            b.layer?.borderColor = NSColor.white.withAlphaComponent(0.25).cgColor
+            b.layer?.borderColor = ToolboxGlassTheme.panelBorder.cgColor
             b.toolTip = "颜色：\(entry.name)"
             dots.append(b)
             stack.addArrangedSubview(b)
@@ -252,8 +251,8 @@ final class ColorDotsRow: NSView {
     func setSelected(_ index: Int) {
         for (i, d) in dots.enumerated() {
             let on = (i == index)
-            d.layer?.borderWidth = on ? 2 : 1
-            d.layer?.borderColor = NSColor.white.withAlphaComponent(on ? 0.95 : 0.25).cgColor
+            d.layer?.borderWidth = on ? 2.2 : 1
+            d.layer?.borderColor = (on ? ToolboxGlassTheme.labelPrimary : ToolboxGlassTheme.panelBorder).cgColor
         }
     }
 
@@ -285,7 +284,8 @@ final class ShapeSegmentRow: NSView {
             b.layer?.cornerRadius = 8
             b.layer?.backgroundColor = NSColor.clear.cgColor
             b.layer?.borderWidth = 1
-            b.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+            b.layer?.borderColor = ToolboxGlassTheme.subtleDivider.cgColor
+            b.contentTintColor = ToolboxGlassTheme.labelPrimary
             b.toolTip = entry.tip
             buttons.append(b)
             stack.addArrangedSubview(b)
@@ -316,13 +316,11 @@ final class ShapeSegmentRow: NSView {
             CATransaction.begin()
             CATransaction.setAnimationDuration(0.16)
             b.layer?.backgroundColor = on
-                ? NSColor(srgbRed: 0.04, green: 0.52, blue: 1.00, alpha: 0.85).cgColor   // Spectrum.blue
-                : NSColor.white.withAlphaComponent(0.06).cgColor
-            b.layer?.borderColor = NSColor.white.withAlphaComponent(on ? 0.85 : 0.14).cgColor
-            b.layer?.shadowColor = NSColor(srgbRed: 0.04, green: 0.52, blue: 1.00, alpha: 1).cgColor
-            b.layer?.shadowOpacity = on ? 0.45 : 0
-            b.layer?.shadowRadius = on ? 6 : 0
-            b.layer?.shadowOffset = .zero
+                ? ToolboxGlassTheme.accentBlue.withAlphaComponent(0.88).cgColor
+                : ToolboxGlassTheme.plainWellFill.cgColor
+            b.layer?.borderColor = (on ? NSColor.white.withAlphaComponent(0.35) : ToolboxGlassTheme.subtleDivider).cgColor
+            b.contentTintColor = on ? .white : ToolboxGlassTheme.labelPrimary
+            b.layer?.shadowOpacity = 0
             CATransaction.commit()
         }
     }
@@ -354,7 +352,7 @@ final class MosaicStyleRow: NSView {
             b.isBordered = false
             b.wantsLayer = true
             b.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-            b.contentTintColor = .white
+            b.contentTintColor = ToolboxGlassTheme.labelPrimary
             b.layer?.cornerRadius = 7
             b.layer?.borderWidth = 1
             b.toolTip = "打码样式：\(style.displayName)"
@@ -387,13 +385,11 @@ final class MosaicStyleRow: NSView {
             CATransaction.begin()
             CATransaction.setAnimationDuration(0.16)
             b.layer?.backgroundColor = on
-                ? NSColor(srgbRed: 0.04, green: 0.52, blue: 1.00, alpha: 0.85).cgColor
-                : NSColor.white.withAlphaComponent(0.08).cgColor
-            b.layer?.borderColor = NSColor.white.withAlphaComponent(on ? 0.85 : 0.14).cgColor
-            b.layer?.shadowColor = NSColor(srgbRed: 0.04, green: 0.52, blue: 1.00, alpha: 1).cgColor
-            b.layer?.shadowOpacity = on ? 0.42 : 0
-            b.layer?.shadowRadius = on ? 5 : 0
-            b.layer?.shadowOffset = .zero
+                ? ToolboxGlassTheme.accentBlue.withAlphaComponent(0.88).cgColor
+                : ToolboxGlassTheme.plainWellFill.cgColor
+            b.layer?.borderColor = (on ? NSColor.white.withAlphaComponent(0.35) : ToolboxGlassTheme.subtleDivider).cgColor
+            b.contentTintColor = on ? .white : ToolboxGlassTheme.labelPrimary
+            b.layer?.shadowOpacity = 0
             CATransaction.commit()
         }
     }
@@ -433,7 +429,7 @@ final class SliderRow: NSView {
 
         valueLabel.translatesAutoresizingMaskIntoConstraints = false
         valueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        valueLabel.textColor = NSColor.white.withAlphaComponent(0.85)
+        valueLabel.textColor = ToolboxGlassTheme.labelPrimary
 
         addSubview(slider)
         addSubview(valueLabel)
@@ -448,7 +444,7 @@ final class SliderRow: NSView {
         if showsCaption {
             let cap = NSTextField(labelWithString: "大小")
             cap.font = NSFont.systemFont(ofSize: 11)
-            cap.textColor = NSColor.white.withAlphaComponent(0.6)
+            cap.textColor = ToolboxGlassTheme.labelSecondary
             cap.translatesAutoresizingMaskIntoConstraints = false
             addSubview(cap)
             constraints += [

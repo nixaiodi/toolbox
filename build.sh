@@ -134,6 +134,27 @@ swiftc \
 "$SCREEN_RECORD_TEST_BINARY"
 rm -f "$SCREEN_RECORD_TEST_BINARY"
 
+# Run the screen recording edit policy gate（录屏预览剪辑/变速/导出路由与采样门禁）.
+SCREEN_RECORD_EDIT_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-screen-recording-edit-tests"
+swiftc \
+  "$SRC_DIR/ScreenRecording/ScreenRecordingPolicy.swift" \
+  "$SRC_DIR/ScreenRecording/ScreenRecordingEditPolicy.swift" \
+  "$TEST_DIR/ScreenRecordingEditPolicyTests.swift" \
+  -o "$SCREEN_RECORD_EDIT_TEST_BINARY"
+"$SCREEN_RECORD_EDIT_TEST_BINARY"
+rm -f "$SCREEN_RECORD_EDIT_TEST_BINARY"
+
+# Run the screen recording annotation model gate（录屏批注模型/热键冲突/采样过滤门禁）.
+SCREEN_RECORD_ANNOTATE_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-screen-recording-annotate-tests"
+swiftc \
+  "$SRC_DIR/Screenshot/HotkeyKit/HotkeyCombo.swift" \
+  "$SRC_DIR/ScreenRecording/ScreenRecordingPolicy.swift" \
+  "$SRC_DIR/ScreenRecording/ScreenRecordingAnnotationModel.swift" \
+  "$TEST_DIR/ScreenRecordingAnnotationTests.swift" \
+  -o "$SCREEN_RECORD_ANNOTATE_TEST_BINARY"
+"$SCREEN_RECORD_ANNOTATE_TEST_BINARY"
+rm -f "$SCREEN_RECORD_ANNOTATE_TEST_BINARY"
+
 # Run the pure compatibility regression check before touching the running app.
 # This protects the Xiaomi jump-peek rule from being silently removed during
 # later EdgeDock refactors.
@@ -372,6 +393,15 @@ swiftc \
 "$DISK_POLICY_TEST_BINARY"
 rm -f "$DISK_POLICY_TEST_BINARY"
 
+# Run the junk cleaner policy gate（硬黑名单保护、更新残留/开发缓存分类、运行中匹配、删除路径越界防护）.
+JUNK_POLICY_TEST_BINARY="${TMPDIR:-/tmp}/toolbox-junkpolicy-tests"
+swiftc \
+  "$SRC_DIR/SystemMonitor/JunkCleanerPolicy.swift" \
+  "$TEST_DIR/JunkCleanerPolicyTests.swift" \
+  -o "$JUNK_POLICY_TEST_BINARY"
+"$JUNK_POLICY_TEST_BINARY"
+rm -f "$JUNK_POLICY_TEST_BINARY"
+
 # ============================================================
 # 截图模块回归门禁（F3，原轻截图 SelfTest 并入）：
 # 82 个像素级/坐标语义用例（外接屏基准、渲染方向、橡皮擦时序、序号回收等
@@ -410,7 +440,7 @@ rm -f "$SCREENSHOT_SELFTEST_BIN"
 # ============================================================
 SCREENSHOT_UI_PROBE_BIN="${TMPDIR:-/tmp}/toolbox-ui-probe"
 UI_SOURCES=()
-while IFS= read -r f; do UI_SOURCES+=("$f"); done < <(find "$SRC_DIR/Screenshot" "$SRC_DIR/Core/ToolboxStorage.swift" "$SRC_DIR/Models/AppSettings.swift" "$SRC_DIR/Utils/Logger.swift" "$SRC_DIR/Utils/WindowBackingScale.swift" "$SRC_DIR/Utils/ClosureMenuItem.swift" -name "*.swift" -type f ! -name "ScreenshotModule.swift" | sort)
+while IFS= read -r f; do UI_SOURCES+=("$f"); done < <(find "$SRC_DIR/Screenshot" "$SRC_DIR/Core/ToolboxStorage.swift" "$SRC_DIR/Models/AppSettings.swift" "$SRC_DIR/Utils/Logger.swift" "$SRC_DIR/Utils/WindowBackingScale.swift" "$SRC_DIR/Utils/ClosureMenuItem.swift" "$SRC_DIR/UI/ToolboxLiquidGlass.swift" -name "*.swift" -type f ! -name "ScreenshotModule.swift" | sort)
 if swiftc -target "$TARGET" "${UI_SOURCES[@]}" \
   "$TEST_DIR/ScreenshotUIProbe/main.swift" \
   -o "$SCREENSHOT_UI_PROBE_BIN" 2> "${TMPDIR:-/tmp}/toolbox-uiprobe-err.txt"; then

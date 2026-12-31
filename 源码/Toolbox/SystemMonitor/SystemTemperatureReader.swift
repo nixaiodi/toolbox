@@ -18,8 +18,8 @@ final class SystemTemperatureReader: @unchecked Sendable {
 
   private typealias CreateFn = @convention(c) (CFAllocator?) -> Unmanaged<AnyObject>?
   private typealias SetMatchingFn = @convention(c) (AnyObject, CFDictionary?) -> Void
-  private typealias CopyServicesFn = @convention(c) (AnyObject) -> CFArray?
-  private typealias CopyPropertyFn = @convention(c) (AnyObject, CFString) -> CFTypeRef?
+  private typealias CopyServicesFn = @convention(c) (AnyObject) -> Unmanaged<CFArray>?
+  private typealias CopyPropertyFn = @convention(c) (AnyObject, CFString) -> Unmanaged<CFTypeRef>?
   private typealias CopyEventFn = @convention(c) (AnyObject, Int64, Int32, Int64) -> Unmanaged<AnyObject>?
   private typealias GetFloatValueFn = @convention(c) (AnyObject, Int32) -> Double
 
@@ -69,12 +69,16 @@ final class SystemTemperatureReader: @unchecked Sendable {
   private var client: AnyObject?
   private var cachedDieServices: [(name: String, service: AnyObject)] = []
   private var hasAttemptedSetup = false
+  private var nextRetryAt: TimeInterval = 0
 
   /// 读取当前 M 芯片片上最高温度（°C）；失败或不可用返回 nil
   func readMaxTemperatureCelsius() -> Double? {
     guard let syms = Self.symbols else { return nil }
-    if !hasAttemptedSetup {
-      setupClientAndCache(syms: syms)
+    if cachedDieServices.isEmpty {
+      let now = CFAbsoluteTimeGetCurrent()
+      if !hasAttemptedSetup || now >= nextRetryAt {
+        setupClientAndCache(syms: syms, now: now)
+      }
     }
     guard !cachedDieServices.isEmpty else { return nil }
 
@@ -94,10 +98,12 @@ final class SystemTemperatureReader: @unchecked Sendable {
     cachedDieServices.removeAll()
     client = nil
     hasAttemptedSetup = false
+    nextRetryAt = 0
   }
 
-  private func setupClientAndCache(syms: Symbols) {
+  private func setupClientAndCache(syms: Symbols, now: TimeInterval) {
     hasAttemptedSetup = true
+    nextRetryAt = now + 30.0
     guard let clientRef = syms.create(kCFAllocatorDefault) else {
       return
     }
@@ -108,13 +114,14 @@ final class SystemTemperatureReader: @unchecked Sendable {
     ]
     syms.setMatching(newClient, matching as CFDictionary)
 
-    guard let servicesCF = syms.copyServices(newClient) else {
+    guard let servicesRef = syms.copyServices(newClient) else {
       return
     }
-    let services = servicesCF as [AnyObject]
+    let services = servicesRef.takeRetainedValue() as [AnyObject]
     var dieList: [(name: String, service: AnyObject)] = []
     for svc in services {
-      guard let name = syms.copyProperty(svc, "Product" as CFString) as? String else { continue }
+      guard let nameRef = syms.copyProperty(svc, "Product" as CFString),
+            let name = nameRef.takeRetainedValue() as? String else { continue }
       if SystemMetricsPolicy.isChipDieTemperatureSensor(name: name) {
         dieList.append((name, svc))
       }
@@ -122,6 +129,7 @@ final class SystemTemperatureReader: @unchecked Sendable {
     if !dieList.isEmpty {
       self.client = newClient
       self.cachedDieServices = dieList
+      self.nextRetryAt = 0
     }
   }
 }

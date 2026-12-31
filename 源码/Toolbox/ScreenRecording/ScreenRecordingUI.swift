@@ -1,7 +1,7 @@
 // Copyright 2026 Toolbox. All rights reserved.
 //
 // ScreenRecordingUI.swift
-// 录屏会话期 UI 组件集合（统一工具箱 BlurView + GlassCard + GlassToggle 深色毛玻璃风格）：
+// 录屏会话期 UI 组件集合（Apple Liquid Glass 明暗自适应风格）：
 // - ScreenRecordingLauncherPanel：原生可拖拽窗口，含一级「全屏 / 区域 / 窗口」与二级「选择显示器」「选择窗口（缩略图网格 + 搜索）」
 // - ScreenRecordingRegionPicker：跨屏暗幕拖拽选区（双屏联动清空）+ 刘海安全避让尺寸/确认条
 // - ScreenRecordingBorderPanel：鼠标穿透的录制边框（hasShadow = false）
@@ -73,18 +73,27 @@ private struct ScreenRecordingLauncherView: View {
     }
 
     var body: some View {
-        ZStack {
-            BlurView()
-                .ignoresSafeArea()
+        let panelCornerRadius: CGFloat = {
+            if #available(macOS 26.0, *) { return 16 }
+            return 10
+        }()
+        return ZStack {
+            ToolboxGlassBackdrop(
+                cornerRadius: panelCornerRadius,
+                style: .regular,
+                tint: ToolboxGlassTheme.panelTint
+            )
+            .ignoresSafeArea()
 
             VStack(spacing: 0) {
                 headerBar
                 contentBody
-                Divider().background(Color.white.opacity(0.08))
+                Rectangle()
+                    .fill(ToolboxGlassTheme.swiftUISubtleDivider)
+                    .frame(height: 0.75)
                 footerBar
             }
         }
-        .preferredColorScheme(.dark)
         .onAppear {
             displays = ScreenRecordingService.fetchDisplays()
             refreshMicAuthStatus()
@@ -172,17 +181,15 @@ private struct ScreenRecordingLauncherView: View {
                         Text("返回")
                             .font(.system(size: 12, weight: .medium))
                     }
-                    .foregroundColor(.white.opacity(0.85))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(Capsule().fill(Color.white.opacity(0.10)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.toolboxGlass(.clear))
             }
 
             Text(headerTitle)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundColor(.white.opacity(0.94))
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
 
             Spacer()
 
@@ -196,11 +203,9 @@ private struct ScreenRecordingLauncherView: View {
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(.white.opacity(0.8))
                         .frame(width: 26, height: 26)
-                        .background(Circle().fill(Color.white.opacity(0.09)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.toolboxGlass(.clear))
                 .help("刷新列表")
             }
 
@@ -210,12 +215,10 @@ private struct ScreenRecordingLauncherView: View {
                     Text("设置")
                 }
                 .font(.system(size: 11.5, weight: .medium))
-                .foregroundColor(.white.opacity(0.88))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(Capsule().fill(Color.white.opacity(0.10)))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.toolboxGlass(.clear))
         }
         .padding(.leading, 20)
         .padding(.trailing, 18)
@@ -252,7 +255,7 @@ private struct ScreenRecordingLauncherView: View {
                     title: "录制全屏",
                     subtitle: displays.count > 1 ? "共 \(displays.count) 块显示器可选" : "选择显示器全屏录制",
                     symbol: "display",
-                    tint: Color(red: 0.4, green: 0.8, blue: 1.0)
+                    tint: ToolboxGlassTheme.swiftUIAccentBlue
                 ) {
                     nav.step = .displays
                 }
@@ -261,7 +264,7 @@ private struct ScreenRecordingLauncherView: View {
                     title: "录制区域",
                     subtitle: "拖拽框选指定区域",
                     symbol: "viewfinder.rectangular",
-                    tint: Color(red: 0.36, green: 0.88, blue: 0.72)
+                    tint: Color(red: 0.08, green: 0.72, blue: 0.56)
                 ) {
                     onSelectRegion()
                 }
@@ -270,7 +273,7 @@ private struct ScreenRecordingLauncherView: View {
                     title: "录制窗口",
                     subtitle: "选定单窗隔离录制",
                     symbol: "macwindow",
-                    tint: Color(red: 0.75, green: 0.45, blue: 1.0)
+                    tint: Color(red: 0.62, green: 0.34, blue: 0.92)
                 ) {
                     nav.step = .windows
                 }
@@ -279,16 +282,16 @@ private struct ScreenRecordingLauncherView: View {
             .padding(.top, 6)
             .padding(.bottom, 12)
 
-            GlassCard {
+            ToolboxPlainWell(cornerRadius: 12) {
                 HStack(spacing: 8) {
                     HStack(spacing: 5) {
                         Image(systemName: settingsService.screenRecordSystemAudio ? "speaker.wave.2.fill" : "speaker.slash")
                             .font(.system(size: 11.5))
-                            .foregroundColor(settingsService.screenRecordSystemAudio ? Color(red: 0.4, green: 0.8, blue: 1.0) : .white.opacity(0.4))
+                            .foregroundColor(settingsService.screenRecordSystemAudio ? ToolboxGlassTheme.swiftUIAccentBlue : ToolboxGlassTheme.swiftUILabelMuted)
                         Text("系统音")
                             .font(.system(size: 11.5))
-                            .foregroundColor(.white.opacity(0.9))
-                        GlassToggle(isOn: $settingsService.screenRecordSystemAudio)
+                            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
+                        ToolboxGlassToggle(isOn: $settingsService.screenRecordSystemAudio, size: .mini)
                     }
 
                     Spacer(minLength: 4)
@@ -297,25 +300,26 @@ private struct ScreenRecordingLauncherView: View {
                         let micActive = settingsService.screenRecordMicrophone && !micAuthDenied
                         Image(systemName: micActive ? "mic.fill" : "mic.slash")
                             .font(.system(size: 11.5))
-                            .foregroundColor(micActive ? Color(red: 0.4, green: 0.8, blue: 1.0) : (micAuthDenied && settingsService.screenRecordMicrophone ? Color.orange : .white.opacity(0.4)))
+                            .foregroundColor(micActive ? ToolboxGlassTheme.swiftUIAccentBlue : (micAuthDenied && settingsService.screenRecordMicrophone ? ToolboxGlassTheme.swiftUIWarningOrange : ToolboxGlassTheme.swiftUILabelMuted))
                         Text("麦克风")
                             .font(.system(size: 11.5))
-                            .foregroundColor(.white.opacity(0.9))
+                            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
                         if micAuthDenied {
-                            Button("未授权") {
+                            Button {
                                 if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
                                     NSWorkspace.shared.open(url)
                                 }
+                            } label: {
+                                Text("未授权")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundColor(ToolboxGlassTheme.swiftUIWarningOrange)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
                             }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundColor(Color(red: 1.0, green: 0.78, blue: 0.30))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.orange.opacity(0.18)))
+                            .buttonStyle(.toolboxGlass(.subtle, cornerRadius: 10))
                             .help("点击打开系统设置授予麦克风权限")
                         } else {
-                            GlassToggle(isOn: $settingsService.screenRecordMicrophone)
+                            ToolboxGlassToggle(isOn: $settingsService.screenRecordMicrophone, size: .mini)
                         }
                     }
 
@@ -324,11 +328,11 @@ private struct ScreenRecordingLauncherView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "cursorarrow")
                             .font(.system(size: 11.5))
-                            .foregroundColor(settingsService.screenRecordShowsCursor ? Color(red: 0.4, green: 0.8, blue: 1.0) : .white.opacity(0.4))
+                            .foregroundColor(settingsService.screenRecordShowsCursor ? ToolboxGlassTheme.swiftUIAccentBlue : ToolboxGlassTheme.swiftUILabelMuted)
                         Text("光标")
                             .font(.system(size: 11.5))
-                            .foregroundColor(.white.opacity(0.9))
-                        GlassToggle(isOn: $settingsService.screenRecordShowsCursor)
+                            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
+                        ToolboxGlassToggle(isOn: $settingsService.screenRecordShowsCursor, size: .mini)
                     }
 
                     Spacer(minLength: 4)
@@ -343,12 +347,10 @@ private struct ScreenRecordingLauncherView: View {
                             Text(settingsService.screenRecordCountdown == 0 ? "无倒数" : "\(settingsService.screenRecordCountdown)s")
                                 .font(.system(size: 11, weight: .medium))
                         }
-                        .foregroundColor(.white.opacity(0.88))
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
-                        .background(Capsule().fill(Color.white.opacity(0.10)))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.toolboxGlass(.clear))
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
@@ -360,29 +362,35 @@ private struct ScreenRecordingLauncherView: View {
 
     private func modeCard(title: String, subtitle: String, symbol: String, tint: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            GlassCard {
-                VStack(spacing: 10) {
-                    Image(systemName: symbol)
-                        .font(.system(size: 24, weight: .medium))
-                        .foregroundColor(tint)
-                        .frame(width: 48, height: 48)
-                        .background(RoundedRectangle(cornerRadius: 12).fill(tint.opacity(0.14)))
-                    VStack(spacing: 3) {
-                        Text(title)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundColor(.white)
-                        Text(subtitle)
-                            .font(.system(size: 10.5))
-                            .foregroundColor(.white.opacity(0.55))
-                            .lineLimit(1)
-                    }
+            VStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 24, weight: .medium))
+                    .foregroundColor(tint)
+                    .frame(width: 48, height: 48)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(tint.opacity(0.14)))
+                VStack(spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
+                    Text(subtitle)
+                        .font(.system(size: 10.5))
+                        .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
+                        .lineLimit(1)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 18)
-                .padding(.horizontal, 8)
             }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 18)
+            .padding(.horizontal, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(ToolboxGlassTheme.swiftUIPlainWellFill)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(ToolboxGlassTheme.swiftUISubtleDivider, lineWidth: 0.75)
+                    )
+            )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.toolboxGlass(.clear, cornerRadius: 14))
     }
 
     // MARK: 二级：选择全屏显示器（单击高亮选中，必须点击「开始录制」才启动）
@@ -398,12 +406,16 @@ private struct ScreenRecordingLauncherView: View {
                         Button {
                             selectedDisplayID = info.id
                         } label: {
-                            GlassCard {
+                            ToolboxPlainWell(cornerRadius: 14) {
                                 VStack(alignment: .leading, spacing: 8) {
                                     ZStack {
-                                        RoundedRectangle(cornerRadius: 9)
-                                            .fill(Color.black.opacity(0.35))
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .fill(Color.black.opacity(0.24))
                                             .frame(height: 128)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                    .strokeBorder(ToolboxGlassTheme.swiftUISubtleDivider, lineWidth: 0.75)
+                                            )
                                         if let img = displayThumbs[info.id] {
                                             Image(nsImage: img)
                                                 .resizable()
@@ -413,7 +425,7 @@ private struct ScreenRecordingLauncherView: View {
                                         } else {
                                             Image(systemName: "display")
                                                 .font(.system(size: 32))
-                                                .foregroundColor(.white.opacity(0.35))
+                                                .foregroundColor(.white.opacity(0.45))
                                         }
                                         VStack {
                                             HStack {
@@ -422,13 +434,13 @@ private struct ScreenRecordingLauncherView: View {
                                                     .foregroundColor(.white)
                                                     .padding(.horizontal, 7)
                                                     .padding(.vertical, 3)
-                                                    .background(Capsule().fill(info.isMain ? Color(red: 0.16, green: 0.56, blue: 1.0).opacity(0.9) : Color.black.opacity(0.6)))
+                                                    .background(Capsule().fill(info.isMain ? ToolboxGlassTheme.swiftUIAccentBlue.opacity(0.9) : Color.black.opacity(0.6)))
                                                 Spacer()
                                                 if isSelected {
                                                     Image(systemName: "checkmark.circle.fill")
                                                         .font(.system(size: 18))
-                                                        .foregroundColor(Color(red: 0.35, green: 0.78, blue: 1.0))
-                                                        .background(Circle().fill(Color.black.opacity(0.6)))
+                                                        .foregroundColor(ToolboxGlassTheme.swiftUIAccentBlue)
+                                                        .background(Circle().fill(Color.white))
                                                 }
                                             }
                                             Spacer()
@@ -440,28 +452,28 @@ private struct ScreenRecordingLauncherView: View {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(info.name)
                                                 .font(.system(size: 13, weight: .semibold))
-                                                .foregroundColor(.white)
+                                                .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
                                                 .lineLimit(1)
                                             Text("\(info.pixelWidth)×\(info.pixelHeight) · \(Int(info.scaleFactor))x")
                                                 .font(.system(size: 10.5))
-                                                .foregroundColor(.white.opacity(0.55))
+                                                .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
                                         }
                                         Spacer()
                                         if isSelected {
                                             Text("已选中")
                                                 .font(.system(size: 10.5, weight: .semibold))
-                                                .foregroundColor(Color(red: 0.4, green: 0.82, blue: 1.0))
+                                                .foregroundColor(ToolboxGlassTheme.swiftUIAccentBlue)
                                         }
                                     }
                                 }
                                 .padding(10)
                             }
                             .overlay(
-                                RoundedRectangle(cornerRadius: 14)
-                                    .stroke(isSelected ? Color(red: 0.35, green: 0.78, blue: 1.0) : Color.clear, lineWidth: 2)
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .stroke(isSelected ? ToolboxGlassTheme.swiftUIAccentBlue : Color.clear, lineWidth: 2)
                             )
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.toolboxGlass(.subtle, cornerRadius: 14, isActive: isSelected))
                         .simultaneousGesture(TapGesture(count: 2).onEnded {
                             selectedDisplayID = info.id
                             onSelectDisplay(info)
@@ -475,7 +487,7 @@ private struct ScreenRecordingLauncherView: View {
             HStack {
                 Text(selectedDisplay.map { "已选择：\($0.name)（\($0.pixelWidth)×\($0.pixelHeight)）· 双击或按回车直接开始" } ?? "请先点击选择一块要录制的显示器")
                     .font(.system(size: 11.5))
-                    .foregroundColor(.white.opacity(selectedDisplay == nil ? 0.5 : 0.88))
+                    .foregroundColor(selectedDisplay == nil ? ToolboxGlassTheme.swiftUILabelSecondary : ToolboxGlassTheme.swiftUILabelPrimary)
                     .lineLimit(1)
                 Spacer()
                 Button {
@@ -488,12 +500,12 @@ private struct ScreenRecordingLauncherView: View {
                         Text("开始录制")
                     }
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.white)
+                    .foregroundColor(selectedDisplay == nil ? ToolboxGlassTheme.swiftUILabelMuted : .white)
+                    .opacity(selectedDisplay == nil ? 0.55 : 1.0)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 7)
-                    .background(Capsule().fill(selectedDisplay == nil ? Color.white.opacity(0.14) : Color(red: 0.94, green: 0.27, blue: 0.27)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.toolboxGlass(selectedDisplay == nil ? .clear : .tinted(ToolboxGlassTheme.swiftUIDangerRed)))
                 .disabled(selectedDisplay == nil)
             }
             .padding(.horizontal, 16)
@@ -510,11 +522,11 @@ private struct ScreenRecordingLauncherView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11))
-                        .foregroundColor(.white.opacity(0.45))
+                        .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
                     TextField("搜索应用或窗口标题…", text: $searchText)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
-                        .foregroundColor(.white)
+                        .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
                         .focused($isSearchFocused)
                     if !searchText.isEmpty {
                         Button {
@@ -522,16 +534,22 @@ private struct ScreenRecordingLauncherView: View {
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: 12))
-                                .foregroundColor(.white.opacity(0.45))
+                                .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.toolboxGlass(.subtle, cornerRadius: 10))
                         .help("清空搜索")
                     }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.35)))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.1), lineWidth: 0.5))
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(ToolboxGlassTheme.swiftUIPlainWellFill)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(ToolboxGlassTheme.swiftUISubtleDivider, lineWidth: 0.75)
+                        )
+                )
             }
             .padding(.horizontal, 16)
 
@@ -541,13 +559,13 @@ private struct ScreenRecordingLauncherView: View {
                     .controlSize(.small)
                 Text("正在获取窗口列表…")
                     .font(.system(size: 11))
-                    .foregroundColor(.white.opacity(0.55))
+                    .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
                 Spacer()
             } else if filteredWindows.isEmpty {
                 Spacer()
                 Text(searchText.isEmpty ? "未找到可录制的窗口" : "没有匹配「\(searchText)」的窗口")
                     .font(.system(size: 12))
-                    .foregroundColor(.white.opacity(0.5))
+                    .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
                 Spacer()
             } else {
                 ScrollView {
@@ -560,7 +578,7 @@ private struct ScreenRecordingLauncherView: View {
                             } label: {
                                 windowCard(cand, isSelected: isSelected)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.toolboxGlass(.subtle, cornerRadius: 14, isActive: isSelected))
                             .simultaneousGesture(TapGesture(count: 2).onEnded {
                                 selectedWindowID = cand.windowID
                                 onSelectWindow(cand)
@@ -575,7 +593,7 @@ private struct ScreenRecordingLauncherView: View {
             HStack {
                 Text(selectedWindow.map { "已选择：\($0.appName)\($0.title.isEmpty ? "" : " · \($0.title)") · 双击或按回车开始" } ?? "请先点击选择一个窗口（单窗隔离：覆盖其他窗口也录不到）")
                     .font(.system(size: 11))
-                    .foregroundColor(.white.opacity(selectedWindow == nil ? 0.5 : 0.88))
+                    .foregroundColor(selectedWindow == nil ? ToolboxGlassTheme.swiftUILabelSecondary : ToolboxGlassTheme.swiftUILabelPrimary)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer()
@@ -589,12 +607,12 @@ private struct ScreenRecordingLauncherView: View {
                         Text("开始录制")
                     }
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.white)
+                    .foregroundColor(selectedWindow == nil ? ToolboxGlassTheme.swiftUILabelMuted : .white)
+                    .opacity(selectedWindow == nil ? 0.55 : 1.0)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 7)
-                    .background(Capsule().fill(selectedWindow == nil ? Color.white.opacity(0.14) : Color(red: 0.94, green: 0.27, blue: 0.27)))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.toolboxGlass(selectedWindow == nil ? .clear : .tinted(ToolboxGlassTheme.swiftUIDangerRed)))
                 .disabled(selectedWindow == nil)
             }
             .padding(.horizontal, 16)
@@ -608,12 +626,16 @@ private struct ScreenRecordingLauncherView: View {
             scaleFactor: cand.scaleFactor,
             maxLongEdge: ScreenRecordingPolicy.recommendedMaxLongEdge(isHEVC: true)
         )
-        return GlassCard {
+        return ToolboxPlainWell(cornerRadius: 14) {
             VStack(alignment: .leading, spacing: 6) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.black.opacity(0.38))
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.black.opacity(0.24))
                         .frame(height: 110)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(ToolboxGlassTheme.swiftUISubtleDivider, lineWidth: 0.75)
+                        )
                     if let thumb = windowThumbs[cand.windowID] {
                         Image(nsImage: thumb)
                             .resizable()
@@ -623,15 +645,15 @@ private struct ScreenRecordingLauncherView: View {
                     } else {
                         Image(systemName: "macwindow")
                             .font(.system(size: 26))
-                            .foregroundColor(.white.opacity(0.28))
+                            .foregroundColor(.white.opacity(0.35))
                     }
                     VStack {
                         HStack {
                             if isSelected {
                                 Image(systemName: "checkmark.circle.fill")
                                     .font(.system(size: 17))
-                                    .foregroundColor(Color(red: 0.35, green: 0.78, blue: 1.0))
-                                    .background(Circle().fill(Color.black.opacity(0.6)))
+                                    .foregroundColor(ToolboxGlassTheme.swiftUIAccentBlue)
+                                    .background(Circle().fill(Color.white))
                             }
                             Spacer()
                             if !cand.isOnScreen {
@@ -656,17 +678,17 @@ private struct ScreenRecordingLauncherView: View {
                     } else {
                         Image(systemName: "app")
                             .font(.system(size: 13))
-                            .foregroundColor(.white.opacity(0.6))
+                            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
                             .frame(width: 18, height: 18)
                     }
                     VStack(alignment: .leading, spacing: 1) {
                         Text(cand.appName)
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundColor(.white)
+                            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
                             .lineLimit(1)
                         Text(ScreenRecordingPolicy.windowSubtitle(title: cand.title, width: dims.width, height: dims.height))
                             .font(.system(size: 10))
-                            .foregroundColor(.white.opacity(0.55))
+                            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
@@ -676,8 +698,8 @@ private struct ScreenRecordingLauncherView: View {
             .padding(8)
         }
         .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(isSelected ? Color(red: 0.35, green: 0.78, blue: 1.0) : Color.clear, lineWidth: 2)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(isSelected ? ToolboxGlassTheme.swiftUIAccentBlue : Color.clear, lineWidth: 2)
         )
     }
 
@@ -691,13 +713,13 @@ private struct ScreenRecordingLauncherView: View {
         return HStack(spacing: 8) {
             Text("\(codecName) · \(settingsService.screenRecordFPS)fps · \(containerName) · \(displayOutputPath)")
                 .font(.system(size: 10.5))
-                .foregroundColor(.white.opacity(0.5))
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer()
             Text("\(stopHint) 结束 · \(pauseHint) 暂停 · Esc \(nav.step == .modes ? "关闭" : "返回")")
                 .font(.system(size: 10))
-                .foregroundColor(.white.opacity(0.42))
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelMuted)
                 .lineLimit(1)
         }
         .padding(.horizontal, 18)
@@ -793,8 +815,7 @@ final class ScreenRecordingLauncherPanel: NSWindow, NSWindowDelegate {
         self.standardWindowButton(.miniaturizeButton)?.isHidden = true
         self.standardWindowButton(.zoomButton)?.isHidden = true
         self.level = .floating
-        self.appearance = NSAppearance(named: .darkAqua)
-        self.backgroundColor = NSColor(white: 0.1, alpha: 0.92)
+        self.backgroundColor = .clear
         self.isOpaque = false
         self.hasShadow = true
         self.isReleasedWhenClosed = false
@@ -835,11 +856,13 @@ final class ScreenRecordingLauncherPanel: NSWindow, NSWindowDelegate {
             clamped = desired
         }
         setFrame(clamped, display: true, animate: true)
+        WindowBackingScale.apply(self, for: targetScreen)
     }
 
     func present() {
         NSApp.activate(ignoringOtherApps: true)
         makeKeyAndOrderFront(nil)
+        WindowBackingScale.apply(self, for: screen ?? NSScreen.main ?? NSScreen.screens.first)
         if keyMonitor == nil {
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, self.isKeyWindow else { return event }
@@ -931,6 +954,7 @@ final class ScreenRecordingRegionPicker {
                 self.onCancel?()
             }
             panel.contentView = view
+            WindowBackingScale.apply(panel, for: screen)
             panel.makeKeyAndOrderFront(nil)
             panels.append(panel)
             views.append(view)
@@ -970,7 +994,7 @@ private final class RegionPickerCanvasView: NSView {
 
     private var dragStart: CGPoint?
     private var selectionRect: CGRect?
-    private var actionBar: NSStackView?
+    private var actionBar: ToolboxGlassView?
 
     init(frame: NSRect, screen: NSScreen) {
         self.screen = screen
@@ -998,7 +1022,7 @@ private final class RegionPickerCanvasView: NSView {
 
         let path = NSBezierPath(rect: sel.insetBy(dx: -1, dy: -1))
         path.lineWidth = 2.0
-        NSColor(srgbRed: 1.0, green: 0.34, blue: 0.32, alpha: 0.95).setStroke()
+        ToolboxGlassTheme.dangerRed.setStroke()
         path.stroke()
 
         let dims = ScreenRecordingPolicy.pixelDimensions(
@@ -1010,14 +1034,22 @@ private final class RegionPickerCanvasView: NSView {
     }
 
     private func drawHint(_ text: String, at center: CGPoint) {
+        let dark = ToolboxGlassTheme.isDark(effectiveAppearance)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 15, weight: .medium),
-            .foregroundColor: NSColor.white.withAlphaComponent(0.92),
+            .foregroundColor: ToolboxGlassTheme.labelPrimary,
         ]
         let size = (text as NSString).size(withAttributes: attrs)
         let pill = NSRect(x: center.x - size.width / 2 - 16, y: center.y - size.height / 2 - 8, width: size.width + 32, height: size.height + 16)
-        NSColor(srgbRed: 0.08, green: 0.08, blue: 0.11, alpha: 0.78).setFill()
-        NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
+        let bg = dark
+            ? NSColor(srgbRed: 0.10, green: 0.11, blue: 0.14, alpha: 0.84)
+            : NSColor.white.withAlphaComponent(0.86)
+        bg.setFill()
+        let path = NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2)
+        path.fill()
+        ToolboxGlassTheme.panelBorder.setStroke()
+        path.lineWidth = 0.75
+        path.stroke()
         (text as NSString).draw(at: CGPoint(x: pill.minX + 16, y: pill.minY + 8), withAttributes: attrs)
     }
 
@@ -1030,9 +1062,10 @@ private final class RegionPickerCanvasView: NSView {
     }
 
     private func drawSizeBadge(_ text: String, above sel: CGRect) {
+        let dark = ToolboxGlassTheme.isDark(effectiveAppearance)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold),
-            .foregroundColor: NSColor.white,
+            .foregroundColor: ToolboxGlassTheme.labelPrimary,
         ]
         let size = (text as NSString).size(withAttributes: attrs)
         let badgeSize = CGSize(width: size.width + 16, height: size.height + 8)
@@ -1042,8 +1075,15 @@ private final class RegionPickerCanvasView: NSView {
             safeFrame: safeLocalFrame()
         )
         let pill = NSRect(origin: origin, size: badgeSize)
-        NSColor(srgbRed: 0.08, green: 0.08, blue: 0.11, alpha: 0.85).setFill()
-        NSBezierPath(roundedRect: pill, xRadius: 6, yRadius: 6).fill()
+        let bg = dark
+            ? NSColor(srgbRed: 0.10, green: 0.11, blue: 0.14, alpha: 0.86)
+            : NSColor.white.withAlphaComponent(0.88)
+        bg.setFill()
+        let path = NSBezierPath(roundedRect: pill, xRadius: 7, yRadius: 7)
+        path.fill()
+        ToolboxGlassTheme.panelBorder.setStroke()
+        path.lineWidth = 0.75
+        path.stroke()
         (text as NSString).draw(at: CGPoint(x: pill.minX + 8, y: pill.minY + 4), withAttributes: attrs)
     }
 
@@ -1089,19 +1129,31 @@ private final class RegionPickerCanvasView: NSView {
 
     private func showActionBar(for sel: CGRect) {
         hideActionBar()
-        let startBtn = makeActionButton("开始录制", color: NSColor(srgbRed: 0.94, green: 0.27, blue: 0.27, alpha: 1.0), action: #selector(confirmTapped))
-        let reselectBtn = makeActionButton("重选", color: NSColor.white.withAlphaComponent(0.16), action: #selector(reselectTapped))
-        let cancelBtn = makeActionButton("取消", color: NSColor.white.withAlphaComponent(0.12), action: #selector(cancelTapped))
+        let startBtn = makeActionButton("开始录制", variant: .tinted(ToolboxGlassTheme.dangerRed), action: #selector(confirmTapped))
+        let reselectBtn = makeActionButton("重选", variant: .clear, action: #selector(reselectTapped))
+        let cancelBtn = makeActionButton("取消", variant: .clear, action: #selector(cancelTapped))
+
+        let bar = ToolboxGlassView(
+            frame: .zero,
+            cornerRadius: 19,
+            style: .regular,
+            tint: ToolboxGlassTheme.panelTint,
+            interactive: true,
+            mouseDownCanMoveWindow: false
+        )
 
         let stack = NSStackView(views: [startBtn, reselectBtn, cancelBtn])
         stack.orientation = .horizontal
-        stack.spacing = 8
-        stack.edgeInsets = NSEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
-        stack.wantsLayer = true
-        stack.layer?.backgroundColor = NSColor(srgbRed: 0.09, green: 0.09, blue: 0.12, alpha: 0.92).cgColor
-        stack.layer?.cornerRadius = 18
-        stack.layer?.borderWidth = 0.6
-        stack.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        stack.spacing = 6
+        stack.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        bar.contentHost.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: bar.contentHost.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: bar.contentHost.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: bar.contentHost.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bar.contentHost.bottomAnchor),
+        ])
 
         let fit = stack.fittingSize
         let origin = ScreenRecordingPolicy.regionActionBarOrigin(
@@ -1109,22 +1161,24 @@ private final class RegionPickerCanvasView: NSView {
             barSize: fit,
             safeFrame: safeLocalFrame()
         )
-        stack.frame = NSRect(origin: origin, size: fit)
-        addSubview(stack)
-        actionBar = stack
+        bar.frame = NSRect(origin: origin, size: fit)
+        addSubview(bar)
+        actionBar = bar
     }
 
-    private func makeActionButton(_ title: String, color: NSColor, action: Selector) -> NSButton {
-        let btn = NSButton(title: title, target: self, action: action)
-        btn.isBordered = false
-        btn.wantsLayer = true
-        btn.layer?.backgroundColor = color.cgColor
-        btn.layer?.cornerRadius = 12
+    private func makeActionButton(_ title: String, variant: ToolboxGlassButton.Variant, action: Selector) -> ToolboxGlassButton {
+        let btn = ToolboxGlassButton(
+            title: title,
+            variant: variant,
+            isPullEnabled: false,
+            target: self,
+            action: action
+        )
         btn.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        btn.contentTintColor = .white
+        btn.contentInsets = NSEdgeInsets(top: 4, left: 12, bottom: 4, right: 12)
         btn.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            btn.heightAnchor.constraint(equalToConstant: 24),
+            btn.heightAnchor.constraint(equalToConstant: 26),
             btn.widthAnchor.constraint(greaterThanOrEqualToConstant: 56),
         ])
         return btn
@@ -1178,6 +1232,8 @@ final class ScreenRecordingBorderPanel: NSPanel {
         self.ignoresMouseEvents = true
         self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         self.contentView = RecordingBorderView(frame: NSRect(origin: .zero, size: panelFrame.size), padding: pad)
+        let hostScreen = NSScreen.screens.first(where: { $0.frame.intersects(globalRect) }) ?? NSScreen.main ?? NSScreen.screens.first
+        WindowBackingScale.apply(self, for: hostScreen)
     }
 
     override var canBecomeKey: Bool { false }
@@ -1200,7 +1256,7 @@ private final class RecordingBorderView: NSView {
         let path = NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3)
         path.lineWidth = 2.0
         path.setLineDash([6, 4], count: 2, phase: 0)
-        NSColor(srgbRed: 1.0, green: 0.30, blue: 0.30, alpha: 0.85).setStroke()
+        ToolboxGlassTheme.dangerRed.withAlphaComponent(0.90).setStroke()
         path.stroke()
     }
 }
@@ -1232,19 +1288,22 @@ final class ScreenRecordingCountdownPanel: NSPanel {
         self.ignoresMouseEvents = true
         self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
-        let box = NSView(frame: NSRect(origin: .zero, size: size))
-        box.wantsLayer = true
-        box.layer?.backgroundColor = NSColor(white: 0.08, alpha: 0.86).cgColor
-        box.layer?.cornerRadius = 28
-        box.layer?.borderWidth = 0.8
-        box.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        let box = ToolboxGlassView(
+            frame: NSRect(origin: .zero, size: size),
+            cornerRadius: 28,
+            style: .regular,
+            tint: ToolboxGlassTheme.panelTint,
+            interactive: false,
+            mouseDownCanMoveWindow: false
+        )
 
         label.font = NSFont.monospacedDigitSystemFont(ofSize: 64, weight: .bold)
-        label.textColor = .white
+        label.textColor = ToolboxGlassTheme.labelPrimary
         label.alignment = .center
         label.frame = NSRect(x: 0, y: 30, width: size.width, height: 80)
-        box.addSubview(label)
+        box.contentHost.addSubview(label)
         self.contentView = box
+        WindowBackingScale.apply(self, for: screen)
     }
 
     override var canBecomeKey: Bool { false }
@@ -1292,14 +1351,7 @@ final class ScreenRecordingCornerCardPanel: NSPanel {
         self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
 
         let root = CornerCardHostView(frame: NSRect(origin: .zero, size: size))
-        root.material = .hudWindow
-        root.blendingMode = .behindWindow
-        root.state = .active
-        root.wantsLayer = true
-        root.layer?.cornerRadius = 14
-        root.layer?.masksToBounds = true
-        root.layer?.borderWidth = 0.6
-        root.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        let contentHost = root.contentHost
         root.onHoverChanged = { [weak self] hovering in
             self?.handleHover(hovering)
         }
@@ -1313,11 +1365,13 @@ final class ScreenRecordingCornerCardPanel: NSPanel {
         // 上半部缩略图容器（纯 CALayer 渲染，零 intrinsicContentSize 撑爆风险）
         let thumbBox = NSView()
         thumbBox.wantsLayer = true
-        thumbBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.45).cgColor
+        thumbBox.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.22).cgColor
         thumbBox.layer?.cornerRadius = 9
+        thumbBox.layer?.borderWidth = 0.75
         thumbBox.layer?.masksToBounds = true
         thumbBox.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(thumbBox)
+        contentHost.addSubview(thumbBox)
+        root.borderedThumbBox = thumbBox
 
         posterLayerView.wantsLayer = true
         posterLayerView.layer?.contentsGravity = .resizeAspectFill
@@ -1373,42 +1427,42 @@ final class ScreenRecordingCornerCardPanel: NSPanel {
 
         let titleLabel = NSTextField(labelWithString: result.fileURL.lastPathComponent)
         titleLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-        titleLabel.textColor = .white
+        titleLabel.textColor = ToolboxGlassTheme.labelPrimary
         titleLabel.lineBreakMode = .byTruncatingMiddle
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(titleLabel)
+        contentHost.addSubview(titleLabel)
 
         let metaText = "\(result.pixelWidth)×\(result.pixelHeight) · \(ScreenRecordingPolicy.formatFileSize(result.fileSizeBytes))"
         statusHintLabel.stringValue = metaText
         statusHintLabel.font = NSFont.systemFont(ofSize: 10)
-        statusHintLabel.textColor = NSColor.white.withAlphaComponent(0.70)
+        statusHintLabel.textColor = ToolboxGlassTheme.labelSecondary
         statusHintLabel.lineBreakMode = .byTruncatingTail
         statusHintLabel.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(statusHintLabel)
+        contentHost.addSubview(statusHintLabel)
 
         let actionHintLabel = NSTextField(labelWithString: "单击预览 · 右键更多")
         actionHintLabel.font = NSFont.systemFont(ofSize: 9.5)
-        actionHintLabel.textColor = NSColor.white.withAlphaComponent(0.46)
+        actionHintLabel.textColor = ToolboxGlassTheme.labelMuted
         actionHintLabel.lineBreakMode = .byTruncatingTail
         actionHintLabel.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(actionHintLabel)
+        contentHost.addSubview(actionHintLabel)
 
         var noticeLabel: NSTextField?
         if let notice = result.notice, !notice.isEmpty {
             let nl = NSTextField(labelWithString: notice)
             nl.font = NSFont.systemFont(ofSize: 9.5, weight: .medium)
-            nl.textColor = NSColor(srgbRed: 1.0, green: 0.78, blue: 0.30, alpha: 0.96)
+            nl.textColor = ToolboxGlassTheme.warningOrange
             nl.lineBreakMode = .byTruncatingTail
             nl.toolTip = notice
             nl.translatesAutoresizingMaskIntoConstraints = false
-            root.addSubview(nl)
+            contentHost.addSubview(nl)
             noticeLabel = nl
         }
 
         var constraints: [NSLayoutConstraint] = [
-            thumbBox.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
-            thumbBox.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 8),
-            thumbBox.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -8),
+            thumbBox.topAnchor.constraint(equalTo: contentHost.topAnchor, constant: 8),
+            thumbBox.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor, constant: 8),
+            thumbBox.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor, constant: -8),
             thumbBox.heightAnchor.constraint(equalToConstant: 126),
 
             posterLayerView.topAnchor.constraint(equalTo: thumbBox.topAnchor),
@@ -1436,28 +1490,29 @@ final class ScreenRecordingCornerCardPanel: NSPanel {
             closeButton.heightAnchor.constraint(equalToConstant: 22),
 
             titleLabel.topAnchor.constraint(equalTo: thumbBox.bottomAnchor, constant: 6),
-            titleLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
-            titleLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+            titleLabel.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor, constant: 10),
+            titleLabel.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor, constant: -10),
 
             statusHintLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
-            statusHintLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
-            statusHintLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+            statusHintLabel.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor, constant: 10),
+            statusHintLabel.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor, constant: -10),
 
             actionHintLabel.topAnchor.constraint(equalTo: statusHintLabel.bottomAnchor, constant: 1),
-            actionHintLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
-            actionHintLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+            actionHintLabel.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor, constant: 10),
+            actionHintLabel.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor, constant: -10),
         ]
         if let nl = noticeLabel {
             constraints.append(contentsOf: [
                 nl.topAnchor.constraint(equalTo: actionHintLabel.bottomAnchor, constant: 2),
-                nl.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
-                nl.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+                nl.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor, constant: 10),
+                nl.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor, constant: -10),
             ])
         }
         NSLayoutConstraint.activate(constraints)
 
         self.contentView = root
         self.setFrame(NSRect(origin: origin, size: size), display: true)
+        WindowBackingScale.apply(self, for: screen)
         loadPosterAsync()
     }
 
@@ -1639,11 +1694,48 @@ final class ScreenRecordingCornerCardPanel: NSPanel {
     }
 }
 
-private final class CornerCardHostView: NSVisualEffectView {
+private final class CornerCardHostView: NSView {
+    let contentHost: NSView
+    weak var borderedThumbBox: NSView? {
+        didSet { syncThumbBorder() }
+    }
     var onHoverChanged: ((Bool) -> Void)?
     var onLeftClick: (() -> Void)?
     var onRightClick: ((NSEvent, NSView) -> Void)?
     private var tracking: NSTrackingArea?
+
+    override init(frame frameRect: NSRect) {
+        let temp = NSView(frame: NSRect(origin: .zero, size: frameRect.size))
+        let installed = ToolboxGlass.installGlass(
+            in: temp,
+            cornerRadius: 16,
+            style: .clear,
+            tint: ToolboxGlassTheme.panelTint,
+            interactive: true
+        )
+        self.contentHost = installed.contentHost
+        super.init(frame: frameRect)
+        wantsLayer = true
+        for sub in temp.subviews {
+            sub.removeFromSuperview()
+            sub.frame = bounds
+            addSubview(sub)
+        }
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        syncThumbBorder()
+    }
+
+    private func syncThumbBorder() {
+        guard let thumb = borderedThumbBox else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            thumb.layer?.borderColor = ToolboxGlassTheme.subtleDivider.cgColor
+        }
+    }
 
     override func resetCursorRects() {
         super.resetCursorRects()
@@ -1680,20 +1772,122 @@ private final class CornerCardHostView: NSVisualEffectView {
     }
 }
 
-// MARK: - 6. 录制完成轻量预览浮窗（统一工具箱深色毛玻璃 + 静音提醒 + 转 GIF）
+// MARK: - 6. 录制完成轻量预览浮窗（Apple Liquid Glass 明暗自适应 + 静音提醒 + 转 GIF）
+
+private final class PreviewGlassHostView: NSView {
+    let contentHost: NSView
+    weak var borderedPlayerView: NSView? {
+        didSet { syncPlayerBorder() }
+    }
+
+    override init(frame frameRect: NSRect) {
+        let temp = NSView(frame: NSRect(origin: .zero, size: frameRect.size))
+        let previewCornerRadius: CGFloat = {
+            if #available(macOS 26.0, *) { return 16 }
+            return 10
+        }()
+        let installed = ToolboxGlass.installGlass(
+            in: temp,
+            cornerRadius: previewCornerRadius,
+            style: .clear,
+            tint: ToolboxGlassTheme.panelTint
+        )
+        self.contentHost = installed.contentHost
+        super.init(frame: frameRect)
+        wantsLayer = true
+        for sub in temp.subviews {
+            sub.removeFromSuperview()
+            sub.frame = bounds
+            addSubview(sub)
+        }
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        syncPlayerBorder()
+    }
+
+    private func syncPlayerBorder() {
+        guard let pv = borderedPlayerView else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            pv.layer?.borderColor = ToolboxGlassTheme.subtleDivider.cgColor
+        }
+    }
+}
+
+/// 文件名重命名触发按钮：显式禁止触发窗口背景拖拽，悬停显示手型与柔和底色
+private final class PreviewFileNameButton: NSButton {
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 5
+        addTrackingArea(NSTrackingArea(
+            rect: .zero,
+            options: [.activeInKeyWindow, .mouseEnteredAndExited, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        ))
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    override func mouseEntered(with event: NSEvent) {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = ToolboxGlassTheme.plainWellFill.cgColor
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        layer?.backgroundColor = nil
+    }
+}
+
+/// 独立重命名输入框：显式禁止窗口拖拽，确保可流畅点选文字
+private final class PreviewRenameTextField: NSTextField {
+    override var mouseDownCanMoveWindow: Bool { false }
+}
 
 @MainActor
 final class ScreenRecordingPreviewPanel: NSPanel {
 
     private var player: AVPlayer?
     private let playerView = AVPlayerView()
-    private let result: RecordingCompletedResult
+    private var trimBarView: ScreenRecordingTrimBarView?
+    private let fileNameButton = PreviewFileNameButton(frame: .zero)
+    private let renameField = PreviewRenameTextField(string: "")
+    private let renameExtLabel = NSTextField(labelWithString: "")
+    private let metaLabel = NSTextField(labelWithString: "")
+    private var infoRow: NSStackView?
+    private var isEditingFileName = false
+    private var isCommittingRename = false
+    private var renameOpenedAt: TimeInterval = 0
+    private var currentResult: RecordingCompletedResult
     var onClose: (() -> Void)?
 
+    private static func formatMetaText(for result: RecordingCompletedResult) -> String {
+        "·  \(ScreenRecordingPolicy.formatDuration(result.duration))  ·  \(result.pixelWidth)×\(result.pixelHeight)  ·  \(ScreenRecordingPolicy.formatFileSize(result.fileSizeBytes))"
+    }
+
+    private func refreshInfoRow() {
+        let name = currentResult.fileURL.lastPathComponent
+        fileNameButton.title = name
+        fileNameButton.toolTip = "点击修改文件名：\(name)"
+        metaLabel.stringValue = Self.formatMetaText(for: currentResult)
+    }
+
     init(result: RecordingCompletedResult) {
-        self.result = result
+        self.currentResult = result
         let hasNotice = (result.notice?.isEmpty == false)
-        let size = NSSize(width: 480, height: hasNotice ? 368 : 340)
+        let size = NSSize(width: 560, height: hasNotice ? 496 : 470)
         super.init(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
@@ -1704,113 +1898,255 @@ final class ScreenRecordingPreviewPanel: NSPanel {
         self.titlebarAppearsTransparent = true
         self.isMovableByWindowBackground = true
         self.level = .floating
-        self.appearance = NSAppearance(named: .darkAqua)
-        self.backgroundColor = NSColor(white: 0.1, alpha: 0.96)
+        self.isOpaque = false
+        self.backgroundColor = .clear
         self.isReleasedWhenClosed = false
         self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
-        let root = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
-        root.material = .hudWindow
-        root.blendingMode = .behindWindow
-        root.state = .active
+        let root = PreviewGlassHostView(frame: NSRect(origin: .zero, size: size))
+        let host = root.contentHost
 
-        let avPlayer = AVPlayer(url: result.fileURL)
+        let initialItem = AVPlayerItem(asset: AVURLAsset(url: result.fileURL))
+        initialItem.audioTimePitchAlgorithm = .timeDomain
+        let avPlayer = AVPlayer(playerItem: initialItem)
         self.player = avPlayer
         playerView.player = avPlayer
-        playerView.controlsStyle = .inline
+        playerView.controlsStyle = .none
+        playerView.wantsLayer = true
+        playerView.layer?.cornerRadius = 10
+        playerView.layer?.masksToBounds = true
+        playerView.layer?.borderWidth = 0.75
         playerView.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(playerView)
+        host.addSubview(playerView)
+        root.borderedPlayerView = playerView
 
-        let infoText = "\(result.fileURL.lastPathComponent)  ·  \(ScreenRecordingPolicy.formatDuration(result.duration))  ·  \(result.pixelWidth)×\(result.pixelHeight)  ·  \(ScreenRecordingPolicy.formatFileSize(result.fileSizeBytes))"
-        let infoLabel = NSTextField(labelWithString: infoText)
-        infoLabel.font = NSFont.systemFont(ofSize: 11)
-        infoLabel.textColor = NSColor.white.withAlphaComponent(0.75)
-        infoLabel.lineBreakMode = .byTruncatingMiddle
-        infoLabel.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(infoLabel)
+        let trimBar = ScreenRecordingTrimBarView(
+            fileURL: result.fileURL,
+            duration: result.duration,
+            pixelWidth: result.pixelWidth,
+            pixelHeight: result.pixelHeight,
+            player: avPlayer
+        )
+        trimBar.translatesAutoresizingMaskIntoConstraints = false
+        trimBar.onPrepareForOverwrite = { [weak self] in
+            guard let self else { return }
+            self.player?.pause()
+            self.player?.replaceCurrentItem(with: nil)
+            self.playerView.player = nil
+        }
+        trimBar.onExportCompleted = { [weak self] res in
+            guard let self else { return }
+            self.currentResult = RecordingCompletedResult(
+                fileURL: res.fileURL,
+                duration: res.duration,
+                fileSizeBytes: res.fileSizeBytes,
+                pixelWidth: res.pixelWidth,
+                pixelHeight: res.pixelHeight,
+                stoppedUnexpectedly: self.currentResult.stoppedUnexpectedly,
+                notice: nil
+            )
+            self.refreshInfoRow()
+            let newItem = AVPlayerItem(asset: AVURLAsset(url: res.fileURL))
+            newItem.audioTimePitchAlgorithm = .timeDomain
+            let activePlayer = self.player ?? AVPlayer(playerItem: newItem)
+            if self.player == nil {
+                self.player = activePlayer
+            } else {
+                activePlayer.replaceCurrentItem(with: newItem)
+            }
+            self.playerView.player = activePlayer
+            self.trimBarView?.reloadAsset(
+                fileURL: res.fileURL,
+                duration: res.duration,
+                pixelWidth: res.pixelWidth,
+                pixelHeight: res.pixelHeight,
+                player: activePlayer
+            )
+            ToastHUD.show(res.didOverwriteOriginal ? "✓ 已保存剪辑并覆盖原文件" : "✓ 已另存为：\(res.fileURL.lastPathComponent)", duration: 2.6)
+        }
+        trimBar.onExportFailed = { [weak self] msg, needsReload in
+            guard let self else { return }
+            if needsReload {
+                let restoreItem = AVPlayerItem(asset: AVURLAsset(url: self.currentResult.fileURL))
+                restoreItem.audioTimePitchAlgorithm = .timeDomain
+                let activePlayer = self.player ?? AVPlayer(playerItem: restoreItem)
+                if self.player == nil {
+                    self.player = activePlayer
+                } else {
+                    activePlayer.replaceCurrentItem(with: restoreItem)
+                }
+                self.playerView.player = activePlayer
+                self.trimBarView?.rebindPlayer(activePlayer)
+            }
+            ToastHUD.show(msg, duration: 3.0)
+        }
+        host.addSubview(trimBar)
+        self.trimBarView = trimBar
+
+        // 文件名（点击即可行内重命名）+ 只读元数据
+        fileNameButton.isBordered = false
+        fileNameButton.setButtonType(.momentaryChange)
+        fileNameButton.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        fileNameButton.contentTintColor = ToolboxGlassTheme.labelPrimary
+        fileNameButton.alignment = .left
+        fileNameButton.lineBreakMode = .byTruncatingMiddle
+        fileNameButton.imagePosition = .imageTrailing
+        fileNameButton.imageHugsTitle = true
+        if let pencil = NSImage(systemSymbolName: "pencil", accessibilityDescription: "重命名")?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)) {
+            pencil.isTemplate = true
+            fileNameButton.image = pencil
+        }
+        fileNameButton.target = self
+        fileNameButton.action = #selector(beginRenameTapped)
+        fileNameButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        fileNameButton.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        fileNameButton.translatesAutoresizingMaskIntoConstraints = false
+        fileNameButton.heightAnchor.constraint(equalToConstant: 20).isActive = true
+
+        renameField.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        renameField.isEditable = true
+        renameField.isSelectable = true
+        renameField.isEnabled = true
+        renameField.focusRingType = .default
+        renameField.isBezeled = true
+        renameField.bezelStyle = .roundedBezel
+        renameField.drawsBackground = true
+        renameField.isHidden = true
+        renameField.delegate = self
+        renameField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        renameField.translatesAutoresizingMaskIntoConstraints = false
+        renameField.widthAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
+        renameField.widthAnchor.constraint(lessThanOrEqualToConstant: 260).isActive = true
+        renameField.heightAnchor.constraint(equalToConstant: 20).isActive = true
+
+        renameExtLabel.font = NSFont.systemFont(ofSize: 11)
+        renameExtLabel.textColor = ToolboxGlassTheme.labelSecondary
+        renameExtLabel.isHidden = true
+        renameExtLabel.setContentHuggingPriority(.required, for: .horizontal)
+        renameExtLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        metaLabel.font = NSFont.systemFont(ofSize: 11)
+        metaLabel.textColor = ToolboxGlassTheme.labelSecondary
+        metaLabel.lineBreakMode = .byClipping
+        metaLabel.setContentHuggingPriority(.required, for: .horizontal)
+        metaLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        metaLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.fittingSizeCompression, for: .horizontal)
+        spacer.setContentCompressionResistancePriority(.fittingSizeCompression, for: .horizontal)
+
+        let infoRow = NSStackView(views: [fileNameButton, renameField, renameExtLabel, metaLabel, spacer])
+        infoRow.orientation = .horizontal
+        infoRow.alignment = .centerY
+        infoRow.spacing = 4
+        infoRow.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(infoRow)
+        self.infoRow = infoRow
+        refreshInfoRow()
 
         var noticeView: NSTextField?
         if let notice = result.notice, !notice.isEmpty {
             let nl = NSTextField(labelWithString: notice)
             nl.font = NSFont.systemFont(ofSize: 10.5)
-            nl.textColor = NSColor(srgbRed: 1.0, green: 0.78, blue: 0.32, alpha: 0.95)
+            nl.textColor = ToolboxGlassTheme.warningOrange
             nl.lineBreakMode = .byTruncatingTail
             nl.translatesAutoresizingMaskIntoConstraints = false
-            root.addSubview(nl)
+            host.addSubview(nl)
             noticeView = nl
         }
 
-        let revealBtn = makeBtn("在访达显示", primary: true, action: #selector(revealTapped))
-        let gifBtn = makeBtn("转为 GIF", primary: false, action: #selector(exportGIFTapped))
-        let copyBtn = makeBtn("拷贝文件", primary: false, action: #selector(copyTapped))
-        let trashBtn = makeBtn("移入废纸篓", primary: false, action: #selector(trashTapped))
-        let closeBtn = makeBtn("关闭", primary: false, action: #selector(closeTapped))
+        let revealBtn = makeGlassBtn("在访达显示", variant: .clear, action: #selector(revealTapped))
+        let gifBtn = makeGlassBtn("转为 GIF", variant: .groupItem, action: #selector(exportGIFTapped))
+        let copyBtn = makeGlassBtn("拷贝文件", variant: .groupItem, action: #selector(copyTapped))
+        let trashBtn = makeGlassBtn("移入废纸篓", variant: .groupItem, action: #selector(trashTapped))
+        trashBtn.contentTintColor = ToolboxGlassTheme.dangerRed
+        let actionGroup = ToolboxGlassButtonGroup(
+            items: [gifBtn, copyBtn, trashBtn],
+            spacing: 0,
+            cornerRadius: 14,
+            height: 28
+        )
+        actionGroup.translatesAutoresizingMaskIntoConstraints = false
+        let closeBtn = makeGlassBtn("关闭", variant: .clear, action: #selector(closeTapped))
 
-        let btnRow = NSStackView(views: [revealBtn, gifBtn, copyBtn, trashBtn, NSView(), closeBtn])
+        let btnRow = NSStackView(views: [revealBtn, actionGroup, NSView(), closeBtn])
         btnRow.orientation = .horizontal
+        btnRow.alignment = .centerY
         btnRow.spacing = 8
         btnRow.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(btnRow)
+        host.addSubview(btnRow)
 
         var constraints: [NSLayoutConstraint] = [
-            playerView.topAnchor.constraint(equalTo: root.topAnchor, constant: 34),
-            playerView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            playerView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
+            playerView.topAnchor.constraint(equalTo: host.topAnchor, constant: 34),
+            playerView.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 14),
+            playerView.trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -14),
+            playerView.bottomAnchor.constraint(equalTo: trimBar.topAnchor, constant: -8),
 
-            infoLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            infoLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            trimBar.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 14),
+            trimBar.trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -14),
 
-            btnRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            btnRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-            btnRow.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
+            infoRow.topAnchor.constraint(equalTo: trimBar.bottomAnchor, constant: 8),
+            infoRow.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 16),
+            infoRow.trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -16),
+            infoRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 20),
+
+            btnRow.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 14),
+            btnRow.trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -14),
+            btnRow.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -14),
             btnRow.heightAnchor.constraint(equalToConstant: 28),
         ]
 
         if let nl = noticeView {
             constraints.append(contentsOf: [
-                playerView.bottomAnchor.constraint(equalTo: infoLabel.topAnchor, constant: -10),
-                infoLabel.bottomAnchor.constraint(equalTo: nl.topAnchor, constant: -4),
-                nl.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-                nl.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+                infoRow.bottomAnchor.constraint(equalTo: nl.topAnchor, constant: -4),
+                nl.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 16),
+                nl.trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -16),
                 nl.bottomAnchor.constraint(equalTo: btnRow.topAnchor, constant: -10),
             ])
         } else {
             constraints.append(contentsOf: [
-                playerView.bottomAnchor.constraint(equalTo: infoLabel.topAnchor, constant: -10),
-                infoLabel.bottomAnchor.constraint(equalTo: btnRow.topAnchor, constant: -10),
+                infoRow.bottomAnchor.constraint(equalTo: btnRow.topAnchor, constant: -10),
             ])
         }
         NSLayoutConstraint.activate(constraints)
 
         self.contentView = root
-        self.minSize = NSSize(width: 400, height: 280)
+        self.minSize = NSSize(width: 500, height: 420)
         self.center()
         self.delegate = self
+        WindowBackingScale.apply(self, for: self.screen ?? NSScreen.main ?? NSScreen.screens.first)
     }
 
-    private func makeBtn(_ title: String, primary: Bool, action: Selector) -> NSButton {
-        let btn = NSButton(title: title, target: self, action: action)
-        btn.isBordered = false
-        btn.wantsLayer = true
-        btn.layer?.backgroundColor = (primary
-            ? NSColor(srgbRed: 0.16, green: 0.56, blue: 1.0, alpha: 0.92)
-            : NSColor.white.withAlphaComponent(0.12)).cgColor
-        btn.layer?.cornerRadius = 13
+    private func makeGlassBtn(_ title: String, variant: ToolboxGlassButton.Variant, action: Selector) -> ToolboxGlassButton {
+        let btn = ToolboxGlassButton(
+            title: title,
+            variant: variant,
+            isPullEnabled: variant == .clear,
+            target: self,
+            action: action
+        )
         btn.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        btn.contentTintColor = .white
+        btn.contentInsets = NSEdgeInsets(top: 4, left: 11, bottom: 4, right: 11)
         btn.translatesAutoresizingMaskIntoConstraints = false
-        btn.heightAnchor.constraint(equalToConstant: 26).isActive = true
-        btn.widthAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true
+        if variant == .clear {
+            btn.heightAnchor.constraint(equalToConstant: 28).isActive = true
+            btn.widthAnchor.constraint(greaterThanOrEqualToConstant: 58).isActive = true
+        }
         return btn
     }
 
     func present() {
         NSApp.activate(ignoringOtherApps: true)
         makeKeyAndOrderFront(nil)
+        WindowBackingScale.apply(self, for: self.screen ?? NSScreen.main ?? NSScreen.screens.first)
         player?.play()
     }
 
     func tearDown() {
+        trimBarView?.tearDown()
+        trimBarView = nil
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         playerView.player = nil
@@ -1821,12 +2157,139 @@ final class ScreenRecordingPreviewPanel: NSPanel {
         close()
     }
 
+    @objc private func beginRenameTapped() {
+        guard !isEditingFileName else { return }
+        isEditingFileName = true
+        renameOpenedAt = CFAbsoluteTimeGetCurrent()
+        let url = currentResult.fileURL
+        let ext = url.pathExtension
+        let stem = url.deletingPathExtension().lastPathComponent
+        renameField.stringValue = stem
+        renameExtLabel.stringValue = ext.isEmpty ? "" : ".\(ext)"
+        fileNameButton.layer?.backgroundColor = nil
+        fileNameButton.isHidden = true
+        renameField.isHidden = false
+        renameExtLabel.isHidden = ext.isEmpty
+        infoRow?.layoutSubtreeIfNeeded()
+        contentView?.layoutSubtreeIfNeeded()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isEditingFileName else { return }
+            self.makeKey()
+            self.makeFirstResponder(self.renameField)
+            self.renameField.currentEditor()?.selectAll(nil)
+        }
+        Logger.info("Preview rename started: \(url.lastPathComponent)", module: "ScreenRecord")
+    }
+
+    private func endRenameEditingUI() {
+        isEditingFileName = false
+        renameField.isHidden = true
+        renameExtLabel.isHidden = true
+        fileNameButton.isHidden = false
+    }
+
+    private func commitRename() {
+        guard isEditingFileName, !isCommittingRename else { return }
+        isCommittingRename = true
+        defer { isCommittingRename = false }
+
+        let oldURL = currentResult.fileURL
+        let ext = oldURL.pathExtension
+        let oldStem = oldURL.deletingPathExtension().lastPathComponent
+        var rawStem = renameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // 若用户顺手把扩展名也打进去了，自动去重避免出现 .mp4.mp4
+        if !ext.isEmpty, rawStem.lowercased().hasSuffix(".\(ext.lowercased())") {
+            rawStem = String(rawStem.dropLast(ext.count + 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        endRenameEditingUI()
+        makeFirstResponder(nil)
+
+        guard !rawStem.isEmpty, rawStem != oldStem else { return }
+        if rawStem.contains("/") || rawStem.contains(":") || rawStem.contains("\0") {
+            ToastHUD.show("文件名不能包含 / 或 : 等特殊字符")
+            return
+        }
+
+        let newFileName = ext.isEmpty ? rawStem : "\(rawStem).\(ext)"
+        let dir = oldURL.deletingLastPathComponent()
+        let newURL = dir.appendingPathComponent(newFileName)
+        let fm = FileManager.default
+        let isCaseOnlyRename = (oldURL.lastPathComponent.lowercased() == newFileName.lowercased())
+        if !isCaseOnlyRename && fm.fileExists(atPath: newURL.path) {
+            ToastHUD.show("已存在同名文件：\(newFileName)")
+            return
+        }
+
+        let savedTime = player?.currentTime() ?? .zero
+        let wasPlaying = (player?.rate ?? 0) > 0
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        playerView.player = nil
+
+        do {
+            if isCaseOnlyRename {
+                let tmpURL = dir.appendingPathComponent(".rename-tmp-\(UUID().uuidString).\(ext)")
+                try fm.moveItem(at: oldURL, to: tmpURL)
+                do {
+                    try fm.moveItem(at: tmpURL, to: newURL)
+                } catch {
+                    try? fm.moveItem(at: tmpURL, to: oldURL)
+                    throw error
+                }
+            } else {
+                try fm.moveItem(at: oldURL, to: newURL)
+            }
+
+            currentResult = RecordingCompletedResult(
+                fileURL: newURL,
+                duration: currentResult.duration,
+                fileSizeBytes: currentResult.fileSizeBytes,
+                pixelWidth: currentResult.pixelWidth,
+                pixelHeight: currentResult.pixelHeight,
+                stoppedUnexpectedly: currentResult.stoppedUnexpectedly,
+                notice: currentResult.notice
+            )
+            refreshInfoRow()
+            trimBarView?.updateFileURL(newURL)
+
+            let reboundItem = AVPlayerItem(asset: AVURLAsset(url: newURL))
+            reboundItem.audioTimePitchAlgorithm = .timeDomain
+            let activePlayer = player ?? AVPlayer(playerItem: reboundItem)
+            if player == nil {
+                player = activePlayer
+            } else {
+                activePlayer.replaceCurrentItem(with: reboundItem)
+            }
+            playerView.player = activePlayer
+            if savedTime.isValid && savedTime.isNumeric && CMTimeGetSeconds(savedTime) > 0.05 {
+                activePlayer.seek(to: savedTime, toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+            if wasPlaying {
+                activePlayer.play()
+            }
+            ToastHUD.show("✓ 已重命名：\(newFileName)", duration: 2.0)
+        } catch {
+            let restoreItem = AVPlayerItem(asset: AVURLAsset(url: oldURL))
+            restoreItem.audioTimePitchAlgorithm = .timeDomain
+            let activePlayer = player ?? AVPlayer(playerItem: restoreItem)
+            if player == nil {
+                player = activePlayer
+            } else {
+                activePlayer.replaceCurrentItem(with: restoreItem)
+            }
+            playerView.player = activePlayer
+            ToastHUD.show("重命名失败：\(error.localizedDescription)", duration: 2.8)
+        }
+    }
+
     @objc private func revealTapped() {
-        NSWorkspace.shared.activateFileViewerSelecting([result.fileURL])
+        NSWorkspace.shared.activateFileViewerSelecting([currentResult.fileURL])
     }
 
     @objc private func exportGIFTapped() {
-        let url = result.fileURL
+        let url = currentResult.fileURL
         ToastHUD.show("正在转为 GIF 动图，请稍候…", duration: 30.0)
         Task.detached(priority: .utility) {
             do {
@@ -1846,13 +2309,13 @@ final class ScreenRecordingPreviewPanel: NSPanel {
     @objc private func copyTapped() {
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.writeObjects([result.fileURL as NSURL])
+        pb.writeObjects([currentResult.fileURL as NSURL])
         ToastHUD.show("✓ 已拷贝录屏文件")
     }
 
     @objc private func trashTapped() {
         do {
-            try FileManager.default.trashItem(at: result.fileURL, resultingItemURL: nil)
+            try FileManager.default.trashItem(at: currentResult.fileURL, resultingItemURL: nil)
             ToastHUD.show("已移入废纸篓")
             closeTapped()
         } catch {
@@ -1866,8 +2329,36 @@ final class ScreenRecordingPreviewPanel: NSPanel {
     }
 }
 
-extension ScreenRecordingPreviewPanel: NSWindowDelegate {
+extension ScreenRecordingPreviewPanel: NSWindowDelegate, NSTextFieldDelegate {
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            commitRename()
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            isCommittingRename = true
+            endRenameEditingUI()
+            makeFirstResponder(nil)
+            isCommittingRename = false
+            return true
+        }
+        return false
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        guard let field = obj.object as? NSTextField, field === renameField else { return }
+        // 避免刚进入编辑态完成布局的首帧触发虚假失焦立刻关回按钮态
+        if CFAbsoluteTimeGetCurrent() - renameOpenedAt < 0.15 { return }
+        commitRename()
+    }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        WindowBackingScale.apply(self, for: self.screen)
+    }
+
     func windowWillClose(_ notification: Notification) {
+        trimBarView?.tearDown()
+        trimBarView = nil
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         playerView.player = nil

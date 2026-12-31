@@ -653,7 +653,8 @@ final class FinderEnhancementCoordinator: ObservableObject {
   }
 
   private func handleHostFallbackMove(note: Notification) {
-    guard let dirPath = note.object as? String else { return }
+    let dirPath = FinderCutStateStore.consumeMovePasteRequest()?.directoryPath ?? (note.object as? String)
+    guard let dirPath, !dirPath.isEmpty else { return }
     guard let state = FinderCutStateStore.loadValidState() else { return }
     let targetDir = URL(fileURLWithPath: dirPath, isDirectory: true)
     let (moved, failed) = FinderCutStateStore.moveItems(state.filePaths, toDirectory: targetDir)

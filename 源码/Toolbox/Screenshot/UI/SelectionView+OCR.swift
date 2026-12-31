@@ -361,13 +361,13 @@ extension SelectionView {
 
     guard let exactRect = ocrExactRect() else { return }
 
-    // 1. 识别文本行浅青底提示框（直观对照原图已识别出的文字位置）
+    // 1. 识别文本行淡蓝提示框（直观对照原图已识别出的文字位置）
     for line in ocr.lines {
       let r = ocrViewRect(fromNorm: line.boundingBox, in: exactRect).insetBy(dx: -2, dy: -1.5)
       let path = NSBezierPath(roundedRect: r, xRadius: 3.5, yRadius: 3.5)
-      NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: 0.12).setFill()
+      ToolboxGlassTheme.accentBlue.withAlphaComponent(0.11).setFill()
       path.fill()
-      NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: 0.32).setStroke()
+      ToolboxGlassTheme.accentBlue.withAlphaComponent(0.32).setStroke()
       path.lineWidth = 0.75
       path.stroke()
     }
@@ -378,9 +378,9 @@ extension SelectionView {
       for box in boxes {
         let r = ocrViewRect(fromNorm: box, in: exactRect).insetBy(dx: -1.5, dy: -1.5)
         let path = NSBezierPath(roundedRect: r, xRadius: 3.5, yRadius: 3.5)
-        NSColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 0.36).setFill()
+        ToolboxGlassTheme.accentBlue.withAlphaComponent(0.34).setFill()
         path.fill()
-        NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: 0.78).setStroke()
+        ToolboxGlassTheme.accentBlue.withAlphaComponent(0.78).setStroke()
         path.lineWidth = 1.0
         path.stroke()
       }
@@ -405,7 +405,7 @@ extension SelectionView {
     NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114, alpha: 0.90).setFill()
     path.fill()
     (accent
-      ? NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: 0.65)
+      ? ToolboxGlassTheme.accentBlue.withAlphaComponent(0.65)
       : NSColor.white.withAlphaComponent(0.28)).setStroke()
     path.lineWidth = 1.0
     path.stroke()
@@ -509,7 +509,7 @@ extension SelectionView {
     let barPath = NSBezierPath(roundedRect: barRect, xRadius: barH / 2, yRadius: barH / 2)
     NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114, alpha: 0.90).setFill()
     barPath.fill()
-    NSColor(srgbRed: 0.39, green: 0.82, blue: 1.0, alpha: 0.42).setStroke()
+    ToolboxGlassTheme.accentBlue.withAlphaComponent(0.45).setStroke()
     barPath.lineWidth = 0.9
     barPath.stroke()
 
@@ -523,7 +523,7 @@ extension SelectionView {
 
     let copyRect = layout.copyRect
     let copyPath = NSBezierPath(roundedRect: copyRect, xRadius: (barH - 8) / 2, yRadius: (barH - 8) / 2)
-    NSColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 0.85).setFill()
+    ToolboxGlassTheme.accentBlue.withAlphaComponent(0.90).setFill()
     copyPath.fill()
     layout.copyStr.draw(at: NSPoint(x: copyRect.midX - layout.copyStr.size().width / 2, y: copyRect.midY - layout.copyStr.size().height / 2))
 

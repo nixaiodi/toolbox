@@ -692,7 +692,6 @@ final class ExternalDisplaySleepController: ObservableObject {
   private func recoverPersistedDisconnectedDisplaysIfNeeded() {
     let persisted = loadDisconnectedRecords()
     guard !persisted.isEmpty else { return }
-    clearDisconnectedRecords()
     guard disconnectAvailable else { return }
 
     let connector = ExternalDisplayConnector.shared
@@ -704,8 +703,14 @@ final class ExternalDisplaySleepController: ObservableObject {
       cgsSnapshots: snapshots
     ).map { CGDirectDisplayID($0) }
 
-    guard !recoveryIDs.isEmpty else { return }
+    guard !recoveryIDs.isEmpty else {
+      clearDisconnectedRecords()
+      return
+    }
     let ok = connector.setDisplays(recoveryIDs, enabled: true)
+    if ok {
+      clearDisconnectedRecords()
+    }
     Logger.info("ExternalDisplaySleepController: 启动自愈恢复上次未重连外接屏 ids=\(recoveryIDs) ok=\(ok)", module: "ExternalDisplay")
   }
 
@@ -774,8 +779,9 @@ final class ExternalDisplaySleepController: ObservableObject {
       )
     }
 
+    let nextDisplays: [DisplayInfo]
     if sleepingMode == .disconnected && onlineInfos.isEmpty && !disconnectedRecords.isEmpty {
-      displays = disconnectedRecords.map {
+      nextDisplays = disconnectedRecords.map {
         DisplayInfo(id: CGDirectDisplayID($0.displayID), name: $0.name, pixelWidth: $0.pixelWidth, pixelHeight: $0.pixelHeight)
       }
     } else if onlineInfos.isEmpty && disconnectedRecords.isEmpty && sleepingMode == nil && disconnectAvailable {
@@ -800,7 +806,7 @@ final class ExternalDisplaySleepController: ObservableObject {
         disconnectedRecords = adopted
         saveDisconnectedRecords(adopted)
         sleepingMode = .disconnected
-        displays = adopted.map {
+        nextDisplays = adopted.map {
           DisplayInfo(id: CGDirectDisplayID($0.displayID), name: $0.name, pixelWidth: $0.pixelWidth, pixelHeight: $0.pixelHeight)
         }
         if lastMessage == nil {
@@ -811,10 +817,13 @@ final class ExternalDisplaySleepController: ObservableObject {
           module: "ExternalDisplay"
         )
       } else {
-        displays = onlineInfos
+        nextDisplays = onlineInfos
       }
     } else {
-      displays = onlineInfos
+      nextDisplays = onlineInfos
+    }
+    if displays != nextDisplays {
+      displays = nextDisplays
     }
     builtInDisplayIsMain = hasActiveBuiltInMainDisplay()
   }

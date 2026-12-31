@@ -33,11 +33,15 @@ enum ToastHUD {
     duration: TimeInterval = 1.8,
     on screen: NSScreen? = nil
   ) {
-    let work = { showOnMain(text, duration: duration, screen: screen) }
     if Thread.isMainThread {
-      work()
+      MainActor.assumeIsolated {
+        showOnMain(text, duration: duration, screen: screen)
+      }
     } else {
-      DispatchQueue.main.async(execute: work)
+      nonisolated(unsafe) let targetScreen = screen
+      DispatchQueue.main.async {
+        showOnMain(text, duration: duration, screen: targetScreen)
+      }
     }
   }
 
@@ -59,6 +63,7 @@ enum ToastHUD {
       ?? NSScreen.screens.first
   }
 
+  @MainActor
   private static func showOnMain(
     _ text: String,
     duration: TimeInterval,
@@ -79,7 +84,7 @@ enum ToastHUD {
     paragraph.lineSpacing = 2
     let attrs: [NSAttributedString.Key: Any] = [
       .font: NSFont.systemFont(ofSize: 13, weight: .medium),
-      .foregroundColor: NSColor.white.withAlphaComponent(0.94),
+      .foregroundColor: ToolboxGlassTheme.labelPrimary,
       .paragraphStyle: paragraph,
     ]
     let attributed = NSAttributedString(string: text, attributes: attrs)
@@ -111,14 +116,19 @@ enum ToastHUD {
     panel.level = .statusBar
     panel.backgroundColor = .clear
     panel.isOpaque = false
-    panel.hasShadow = true
+    panel.hasShadow = false
     panel.ignoresMouseEvents = true
     panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     panel.isFloatingPanel = true
     panel.becomesKeyOnlyIfNeeded = true
 
-    let view = ToastHUDView(frame: NSRect(origin: .zero, size: panel.frame.size), text: attributed)
-    panel.contentView = view
+    let container = NSView(frame: NSRect(origin: .zero, size: panel.frame.size))
+    container.wantsLayer = true
+    let installed = ToolboxGlass.installGlass(in: container, cornerRadius: 14, style: .clear)
+    let view = ToastHUDView(frame: installed.contentHost.bounds, text: attributed)
+    view.autoresizingMask = [.width, .height]
+    installed.contentHost.addSubview(view)
+    panel.contentView = container
     // 面板每次新建，AppKit 会用"当前主屏"的倍率初始化 layer——在 1x 外接屏上
     // 会把文字按 2 倍渲染再缩回，视觉上发虚（见 WindowBackingScale 说明）
     WindowBackingScale.apply(panel, for: screen)
@@ -176,16 +186,9 @@ final class ToastHUDView: NSView {
   }
 
   @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError() }
+  required init?(coder: NSCoder) { return nil }
 
   override func draw(_ dirtyRect: NSRect) {
-    let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 12, yRadius: 12)
-    NSColor(calibratedWhite: 0.08, alpha: 0.9).setFill()
-    path.fill()
-    NSColor.white.withAlphaComponent(0.14).setStroke()
-    path.lineWidth = 0.5
-    path.stroke()
-
     let padH = ToastHUD.padH
     let padV = ToastHUD.padV
     let rect = NSRect(

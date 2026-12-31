@@ -409,7 +409,7 @@ extension SelectionView {
     func drawSelectionUI(forItemAt idx: Int) {
         guard engine.items.indices.contains(idx) else { return }
         let ann = engine.items[idx]
-        let accent = NSColor.controlAccentColor
+        let accent = ToolboxGlassTheme.accentBlue
 
         // 矩形族：形状虚线框
         let isRectFamily = ann.kind == .rectangle
@@ -528,7 +528,7 @@ extension SelectionView {
                 let s = CGRect(x: corner.x - 3.5, y: corner.y - 3.5, width: 7, height: 7)
                 NSColor.white.setFill()
                 NSBezierPath(rect: s).fill()
-                NSColor.controlAccentColor.setStroke()
+                ToolboxGlassTheme.accentBlue.setStroke()
                 NSBezierPath(rect: s).stroke()
             }
 

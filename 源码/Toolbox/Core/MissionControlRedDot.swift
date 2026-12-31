@@ -215,7 +215,7 @@ final class MissionControlRedDot {
     let attr = NSMutableAttributedString()
 
     let primaryColor = target.isDocked
-      ? NSColor(red: 0.49, green: 0.83, blue: 0.99, alpha: 0.98)
+      ? ToolboxGlassTheme.accentBlue
       : NSColor.white.withAlphaComponent(0.95)
     attr.append(NSAttributedString(
       string: seg.primary,
@@ -370,7 +370,11 @@ private final class BadgeView: NSView {
       CGColor(red: 0.14, green: 0.15, blue: 0.18, alpha: 0.88),
       CGColor(red: 0.08, green: 0.09, blue: 0.11, alpha: 0.90),
     ] as CFArray
-    if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+    if let gradient = CGGradient(
+      colorsSpace: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+      colors: colors,
+      locations: [0, 1]
+    ) {
       ctx.drawLinearGradient(
         gradient,
         start: CGPoint(x: outerRect.midX, y: outerRect.maxY),

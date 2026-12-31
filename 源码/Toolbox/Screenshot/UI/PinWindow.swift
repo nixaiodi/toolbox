@@ -133,6 +133,10 @@ final class PinView: NSView {
         NSImage(cgImage: image,
                 size: NSSize(width: image.width, height: image.height)).draw(
             in: bounds, from: .zero, operation: .copy, fraction: 1)
+        let border = NSBezierPath(rect: bounds.insetBy(dx: 0.25, dy: 0.25))
+        border.lineWidth = 0.5
+        ToolboxGlassTheme.panelBorder.setStroke()
+        border.stroke()
         if isHovered || resizeGesture != nil {
             drawCornerGrips()
         }
