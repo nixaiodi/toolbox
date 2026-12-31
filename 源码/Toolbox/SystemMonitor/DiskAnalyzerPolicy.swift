@@ -56,7 +56,10 @@ struct SunburstSlice: Identifiable, Equatable {
 /// 磁盘分析纯逻辑规则
 enum DiskAnalyzerPolicy {
 
-  /// 扫描根目录 `/` 时必须跳过的 APFS 镜像/虚拟挂载点（防止双倍统计或挂起）
+  /// 扫描根目录 `/` 时必须跳过的 APFS 镜像/虚拟挂载点与内核伪目录（防止双倍/三倍统计或挂起）
+  /// 说明：`/.nofollow` 与 `/.resolve` 为 macOS 路径解析伪目录，与 `/` 共享同一
+  /// `volumeIdentifier` 且 `isSymbolicLink == false`；若不显式跳过，会镜像整个 `/` 并
+  /// 以 `/.nofollow/System/Volumes/Data` 绕过 `/System/Volumes` 前缀重复统计 Data 卷。
   static let rootSkippedPaths: Set<String> = [
     "/System/Volumes",
     "/Volumes",
@@ -64,6 +67,8 @@ enum DiskAnalyzerPolicy {
     "/net",
     "/home",
     "/.vol",
+    "/.nofollow",
+    "/.resolve",
   ]
 
   /// 判断扫描时是否应跳过指定路径
