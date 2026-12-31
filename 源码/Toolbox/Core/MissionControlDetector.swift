@@ -463,6 +463,7 @@ class MissionControlDetector: NSObject, ObservableObject {
   var onSnapshotRebuilt: (() -> Void)?
 
   func surfacesChangedFromWindowServer() {
+    guard !isSleeping else { return }
     windowManagerPollTick()
     // 方案 E-③（2026-09-23 用户「碰顶部就好」机制自动化）：
     // 布局变化 = 全量重建花名册（invalidate + 立即重扫），重建后补 hover。
@@ -550,9 +551,11 @@ class MissionControlDetector: NSObject, ObservableObject {
     guard !isSleeping else { return }
 
     switch notification {
-    case "AXExposeShowAllWindows", "AXExposeShowFrontWindows", "AXExposeShowDesktop":
-      // MC 打开，延迟检查等待动画完成
+    case "AXExposeShowAllWindows", "AXExposeShowFrontWindows":
+      // MC 打开，延迟检查等待动画完成（排除 AXExposeShowDesktop 显示桌面，避免无缩略图假激活）
       schedulePendingActivation()
+    case "AXExposeShowDesktop":
+      break
     case "AXExposeExit":
       // MC 退出
       deactivateMissionControl()
@@ -922,6 +925,13 @@ class MissionControlDetector: NSObject, ObservableObject {
   func stopDetection() {
     pendingActivationTimer?.invalidate()
     pendingActivationTimer = nil
+    pendingAXExposeActivation = false
+    burstProbeGeneration &+= 1
+    lastMCSignalAt = 0
+    WindowServerEvents.shared.onSurfacesChanged = nil
+    WindowServerEvents.shared.onSpaceTransitionLeadingEdge = nil
+    WindowServerEvents.shared.onMCOverlayWindowSignal = nil
+    WindowServerEvents.shared.onMCOverlayBurstLikely = nil
     uninstallAXObserver()
     removeDockRelaunchObserver()
   }
@@ -973,8 +983,8 @@ class MissionControlDetector: NSObject, ObservableObject {
     let currentState: Bool
     if isMissionControlActive {
       currentState = consecutiveInactiveCount < deactivationRounds
-    } else if isAXExposePending || signalHot {
-      // 信号即激活：不要再等 delay/稳定双轮（用户：检测到开 MC 就开始跑）
+    } else if (isAXExposePending || signalHot) && (hasThumbnails || exposeSurfacePresent()) {
+      // 信号优先豁免稳定等待，但仍须有实际缩略图或 MC 覆盖层（防 macOS 14/15 无缩略图假激活卡死）
       currentState = true
     } else {
       currentState = hasThumbnails && isStable && delayPassed

@@ -479,11 +479,12 @@ enum AppUninstallerScanner {
     let estimated = proc_listallpids(nil, 0)
     guard estimated > 0 else { return Array(result) }
     var pids = [Int32](repeating: 0, count: Int(estimated) + 128)
-    let actualBytes = pids.withUnsafeMutableBufferPointer { buf -> Int32 in
+    // proc_listallpids 返回的是 PID 个数（不是字节数！误除 stride 会漏扫后 3/4 关联进程）
+    let actualCount = pids.withUnsafeMutableBufferPointer { buf -> Int32 in
       guard let base = buf.baseAddress else { return 0 }
       return proc_listallpids(base, Int32(buf.count * MemoryLayout<Int32>.stride))
     }
-    let count = Int(actualBytes) / MemoryLayout<Int32>.stride
+    let count = Int(actualCount)
     var pathBuf = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
     for i in 0..<min(count, pids.count) {
       let pid = pids[i]
@@ -537,38 +538,78 @@ enum AppUninstallerScanner {
     let safeItems = items.filter { AppUninstallerPolicy.isSafeDeletionPath($0.path, homeDirectory: homeDirectory) }
     guard !safeItems.isEmpty else { return ([], [], 0) }
 
+    // 提权项目无法通过普通废纸篓恢复：非永久模式下拒绝静默 rm -rf，提示用户明确选择彻底删除
+    guard permanent else {
+      return (
+        [],
+        safeItems.map { ($0.path, "系统目录项无法移入废纸篓，请确认后选择「彻底删除」") },
+        0
+      )
+    }
+
     var commands: [String] = []
+    var invalidItems: [(String, String)] = []
+    var validItems: [UninstallRelatedItem] = []
     for item in safeItems {
+      if item.path.contains("\n") || item.path.contains("\r") {
+        invalidItems.append((item.path, "路径包含非法控制字符，已跳过"))
+        continue
+      }
+      validItems.append(item)
       let quoted = AppUninstallerPolicy.shellSingleQuoted(item.path)
       if item.category == .launchItem && item.path.hasSuffix(".plist") {
         // 先尝试卸载后台服务（失败不中断后续删文件）
         commands.append("/bin/launchctl bootout system \(quoted) >/dev/null 2>&1 || true")
       }
-      if permanent {
-        commands.append("/bin/rm -rf -- \(quoted)")
-      } else {
-        // 移入废纸篓对于系统目录改用 Finder 仍可能被拦，退化到安全提示
-        commands.append("/bin/rm -rf -- \(quoted)")
-      }
+      commands.append("/bin/rm -rf -- \(quoted)")
     }
+    guard !validItems.isEmpty else { return ([], invalidItems, 0) }
 
-    let shellScript = commands.joined(separator: " && ")
+    // 使用 `;` 逐项尝试，避免单项受保护中断后续合法项；完成后按 fileExists 核验真实结果
+    let shellScript = commands.joined(separator: "; ")
     let escapedForAppleScript = shellScript
       .replacingOccurrences(of: "\\", with: "\\\\")
       .replacingOccurrences(of: "\"", with: "\\\"")
     let appleScriptSource = "do shell script \"\(escapedForAppleScript)\" with administrator privileges"
 
-    var errorDict: NSDictionary?
-    guard let script = NSAppleScript(source: appleScriptSource) else {
-      return ([], safeItems.map { ($0.path, "无法构造管理员授权脚本") }, 0)
+    let runScript: () -> NSDictionary? = {
+      var errorDict: NSDictionary?
+      guard let script = NSAppleScript(source: appleScriptSource) else {
+        return [NSAppleScript.errorMessage: "无法构造管理员授权脚本"]
+      }
+      script.executeAndReturnError(&errorDict)
+      return errorDict
     }
-    script.executeAndReturnError(&errorDict)
+    let errorDict = Thread.isMainThread ? runScript() : DispatchQueue.main.sync(execute: runScript)
     if let err = errorDict {
       let msg = (err[NSAppleScript.errorMessage] as? String) ?? "管理员授权已取消或失败"
-      return ([], safeItems.map { ($0.path, msg) }, 0)
+      let fm = FileManager.default
+      var removed: [String] = []
+      var failed: [(String, String)] = invalidItems
+      var freed: UInt64 = 0
+      for item in validItems {
+        if !fm.fileExists(atPath: item.path) {
+          removed.append(item.path)
+          freed &+= item.sizeBytes
+        } else {
+          failed.append((item.path, msg))
+        }
+      }
+      return (removed, failed, freed)
     }
 
-    let freed = safeItems.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
-    return (safeItems.map(\.path), [], freed)
+    let fm = FileManager.default
+    var removed: [String] = []
+    var failed: [(String, String)] = invalidItems
+    var freed: UInt64 = 0
+    for item in validItems {
+      if !fm.fileExists(atPath: item.path) {
+        removed.append(item.path)
+        freed &+= item.sizeBytes
+      } else {
+        failed.append((item.path, "项目仍存在，可能受系统保护或正在使用"))
+      }
+    }
+    return (removed, failed, freed)
   }
 }

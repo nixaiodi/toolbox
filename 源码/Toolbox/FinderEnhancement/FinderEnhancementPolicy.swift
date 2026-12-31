@@ -175,6 +175,20 @@ enum FinderKeyDecision: Equatable {
   case interceptPasteMove
 }
 
+/// 跨进程请求：由沙盒访达扩展投递给非沙盒主应用的「移动粘贴到目标目录」负载
+struct FinderMovePasteRequest: Codable, Equatable {
+  let directoryPath: String
+  let createdAt: TimeInterval
+
+  static let maxLifetimeSeconds: TimeInterval = 60
+
+  func isValid(now: TimeInterval) -> Bool {
+    guard !directoryPath.isEmpty else { return false }
+    let age = now - createdAt
+    return age >= -5 && age <= Self.maxLifetimeSeconds
+  }
+}
+
 enum FinderEnhancementPolicy {
 
   /// 共享状态文件路径约定（放在 ~/Library/Application Support/Toolbox 下）

@@ -46,6 +46,29 @@ enum AppSettings {
   /// 截图保存目录自动清理周期（天数：0=不清理 / 1 / 3 / 5 / 7 / 30，默认 0）
   static let screenshotRetentionDays = "screenshotRetentionDays"
 
+  // MARK: - 录屏（按需创建，平时零驻留）
+
+  static let screenRecordContainer = "screenRecordContainer"
+  static let screenRecordCodec = "screenRecordCodec"
+  static let screenRecordFPS = "screenRecordFPS"
+  static let screenRecordQuality = "screenRecordQuality"
+  static let screenRecordResolutionCap = "screenRecordResolutionCap"
+  static let screenRecordSystemAudio = "screenRecordSystemAudio"
+  static let screenRecordMicrophone = "screenRecordMicrophone"
+  static let screenRecordShowsCursor = "screenRecordShowsCursor"
+  static let screenRecordExcludeSelf = "screenRecordExcludeSelf"
+  static let screenRecordCountdown = "screenRecordCountdown"
+  static let screenRecordShowPreview = "screenRecordShowPreview"
+  static let screenRecordHideOtherApps = "screenRecordHideOtherApps"
+  static let screenRecordOutputDir = "screenRecordOutputDir"
+  static let screenRecordExcludedApps = "screenRecordExcludedApps"
+  static let screenRecordStopKeyCode = "screenRecordStopKeyCode"
+  static let screenRecordStopModifiers = "screenRecordStopModifiers"
+  static let screenRecordPauseKeyCode = "screenRecordPauseKeyCode"
+  static let screenRecordPauseModifiers = "screenRecordPauseModifiers"
+  static let screenRecordAnnotateKeyCode = "screenRecordAnnotateKeyCode"
+  static let screenRecordAnnotateModifiers = "screenRecordAnnotateModifiers"
+
   // MARK: - 调度中心关窗特效（实验）
 
   /// 调度中心关窗/退出 Metal 特效开关（默认 true）
@@ -86,6 +109,13 @@ enum AppSettings {
   static let showMonitorNetSpeed = "showMonitorNetSpeed"
   /// 状态栏显示电脑最高温度（仅 Apple Silicon，默认 false）
   static let showMonitorTemperature = "showMonitorTemperature"
+
+  // MARK: - 外观主题
+
+  /// 外观模式（"system"=跟随系统 / "light"=浅色 / "dark"=深色，默认 "system"）
+  static let uiAppearanceMode = "uiAppearanceMode"
+  /// Popover 顶部 Tab 页自定义顺序（PopoverTab rawValue 数组）
+  static let popoverTabOrder = "popoverTabOrder"
 
   // MARK: - 引导与反馈（阶段 B）
 

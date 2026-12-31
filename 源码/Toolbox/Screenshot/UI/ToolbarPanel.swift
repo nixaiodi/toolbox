@@ -70,22 +70,22 @@ final class ToolbarPanel: NSPanel {
     var selectionGlobalRect: CGRect = .zero
 }
 
-// MARK: - 光谱主题色板（与工具箱官网同源：蓝→青→紫）
+// MARK: - 统一苹果液态玻璃强调色板（对齐 ToolboxGlassTheme）
 
 private enum Spectrum {
-    static let blue   = NSColor(srgbRed: 0.04, green: 0.52, blue: 1.00, alpha: 1)   // 0A84FF
-    static let cyan   = NSColor(srgbRed: 0.39, green: 0.82, blue: 1.00, alpha: 1)   // 64D2FF
-    static let violet = NSColor(srgbRed: 0.75, green: 0.35, blue: 0.95, alpha: 1)   // BF5AF2
-    static let band: [CGColor] = [blue.cgColor, cyan.cgColor, violet.cgColor]
-    static let pill: [NSColor] = [blue, cyan]
+    static var blue: NSColor { ToolboxGlassTheme.accentBlue }
+    static let band: [CGColor] = [
+        ToolboxGlassTheme.accentBlue.withAlphaComponent(0.55).cgColor,
+        ToolboxGlassTheme.accentBlue.withAlphaComponent(0.22).cgColor,
+    ]
 }
 
-/// 渐变药丸按钮（支持物理按压微弹）：常驻保存键为渐变胶囊，工具按钮由滑动透镜承载选中态。
+/// 渐变药丸按钮（支持物理按压微弹）：常驻保存键为克制苹果蓝 tinted 玻璃胶囊，工具按钮由滑动透镜承载选中态。
 final class GradientPillButton: NSButton {
 
-    /// 工具类按钮由滑动透镜指示；下载/保存键为常驻渐变胶囊
-    var isSelectedStyle = false { didSet { syncGlow(); needsDisplay = true } }
-    var alwaysPill = false { didSet { syncGlow(); needsDisplay = true } }
+    /// 工具类按钮由滑动透镜指示；下载/保存键为常驻胶囊
+    var isSelectedStyle = false { didSet { syncAppearance(); needsDisplay = true } }
+    var alwaysPill = false { didSet { syncAppearance(); needsDisplay = true } }
 
     private var pillOn: Bool { alwaysPill }
 
@@ -93,10 +93,10 @@ final class GradientPillButton: NSButton {
         if pillOn {
             let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
                                     xRadius: 10, yRadius: 10)
-            NSGradient(starting: Spectrum.pill[0], ending: Spectrum.pill[1])?
-                .draw(in: path, angle: -45)          // 视觉：左上蓝 → 右下青（CSS 135deg 同向）
-            NSColor.white.withAlphaComponent(0.32).setStroke()
-            path.lineWidth = 0.8
+            NSGradient(starting: Spectrum.blue, ending: Spectrum.blue.withAlphaComponent(0.84))?
+                .draw(in: path, angle: -45)
+            NSColor.white.withAlphaComponent(0.28).setStroke()
+            path.lineWidth = 0.75
             path.stroke()
         }
         super.draw(dirtyRect)
@@ -109,11 +109,12 @@ final class GradientPillButton: NSButton {
         LiquidMotion.animatePress(layer: layer, size: bounds.size, pressed: false)
     }
 
-    private func syncGlow() {
+    private func syncAppearance() {
+        contentTintColor = (pillOn || isSelectedStyle) ? .white : ToolboxGlassTheme.labelPrimary
         guard wantsLayer, let l = layer else { return }
         l.shadowColor = Spectrum.blue.cgColor
-        l.shadowOpacity = pillOn ? 0.55 : 0
-        l.shadowRadius = pillOn ? 7 : 0
+        l.shadowOpacity = pillOn ? 0.18 : 0
+        l.shadowRadius = pillOn ? 4 : 0
         l.shadowOffset = .zero
     }
 }
@@ -137,17 +138,20 @@ private final class LiquidLensView: NSView {
         wantsLayer = true
         layer?.masksToBounds = false
         layer?.shadowColor = Spectrum.blue.cgColor
-        layer?.shadowOpacity = 0.52
-        layer?.shadowRadius = 8
+        layer?.shadowOpacity = 0.20
+        layer?.shadowRadius = 4
         layer?.shadowOffset = .zero
 
         grad.frame = bounds
-        grad.colors = [Spectrum.blue.cgColor, Spectrum.cyan.cgColor]
+        grad.colors = [
+            Spectrum.blue.cgColor,
+            Spectrum.blue.withAlphaComponent(0.84).cgColor,
+        ]
         grad.startPoint = CGPoint(x: 0, y: 1)
         grad.endPoint = CGPoint(x: 1, y: 0)
         grad.cornerRadius = 10
-        grad.borderWidth = 0.85
-        grad.borderColor = NSColor.white.withAlphaComponent(0.36).cgColor
+        grad.borderWidth = 0.75
+        grad.borderColor = NSColor.white.withAlphaComponent(0.32).cgColor
         grad.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         layer?.addSublayer(grad)
     }
@@ -176,11 +180,11 @@ private final class RimGlareView: NSView {
         layer?.masksToBounds = true
 
         glare.colors = [
-            NSColor.white.withAlphaComponent(0.06).cgColor,
-            Spectrum.cyan.withAlphaComponent(0.42).cgColor,
-            NSColor.white.withAlphaComponent(0.55).cgColor,
-            Spectrum.blue.withAlphaComponent(0.36).cgColor,
-            NSColor.white.withAlphaComponent(0.06).cgColor,
+            NSColor.white.withAlphaComponent(0.05).cgColor,
+            Spectrum.blue.withAlphaComponent(0.28).cgColor,
+            NSColor.white.withAlphaComponent(0.45).cgColor,
+            Spectrum.blue.withAlphaComponent(0.24).cgColor,
+            NSColor.white.withAlphaComponent(0.05).cgColor,
         ]
         glare.startPoint = CGPoint(x: 0, y: 0.5)
         glare.endPoint = CGPoint(x: 1, y: 0.5)
@@ -250,6 +254,7 @@ final class ToolbarView: NSView {
         var ocr: () -> Void = {}
         var translate: () -> Void = {}
         var longScreenshot: () -> Void = {}
+        var recordRegion: () -> Void = {}
         var pin: () -> Void = {}
         var download: () -> Void = {}                      // F4-12：原「存固定目录」升级为 NSSavePanel 自选位置
         var copy: () -> Void = {}
@@ -280,6 +285,7 @@ final class ToolbarView: NSView {
     private var ocrButton: GradientPillButton!
     private var translateButton: GradientPillButton!
     private var longScreenshotButton: NSButton!
+    private var recordRegionButton: NSButton!
 
     // —— 光谱主题资产 ——
     private enum HoverRole { case normal, cancel }
@@ -290,18 +296,11 @@ final class ToolbarView: NSView {
         wantsLayer = true
         layer?.masksToBounds = false
 
-        // 液态玻璃底座：macOS 26+ 原生 NSGlassEffectView（真圆角折射，无残影），14–15 回退直角深空玻璃
+        // 液态玻璃底座：全明暗自适应原生玻璃底座（macOS 27+ 启用交互光泽）
         let cornerR: CGFloat = 16
-        let tint = NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114, alpha: 0.52)
-        let res = GlassBackdrop.install(in: self, cornerRadius: cornerR, tintColor: tint)
+        let res = GlassBackdrop.install(in: self, cornerRadius: cornerR, tintColor: .clear)
         backdropResult = res
         contentHost = res.contentHost
-        if !res.usesNativeLiquidGlass {
-            layer?.shadowColor = Spectrum.blue.cgColor
-            layer?.shadowOpacity = 0.22
-            layer?.shadowRadius = 16
-            layer?.shadowOffset = .zero
-        }
 
         // 滑动液态透镜放于控件栈下方
         lensView.alphaValue = 0
@@ -338,19 +337,17 @@ final class ToolbarView: NSView {
         mainStack.addArrangedSubview(divider())
 
         undoButton = iconButton(symbol: "arrow.uturn.backward", fallbackTitle: "↩",
-                                tip: "撤销 ⌘Z", size: 30)
+                                tip: "撤销 ⌘Z", size: 32)
         undoButton.action = #selector(undoTapped)
         styleBacked(undoButton)
         redoButton = iconButton(symbol: "arrow.uturn.forward", fallbackTitle: "↪",
-                                tip: "重做 ⇧⌘Z", size: 30)
+                                tip: "重做 ⇧⌘Z", size: 32)
         redoButton.action = #selector(redoTapped)
         styleBacked(redoButton)
 
-        mainStack.addArrangedSubview(divider())
-
         // —— 动作 ——
         let ocrBtn = pillButton(symbol: "text.viewfinder", fallbackTitle: "文",
-                                tip: "OCR 识别文字（中/英，原位对照划选复制）", size: 30)
+                                tip: "OCR 识别文字（中/英，原位对照划选复制）", size: 32)
         ocrBtn.action = #selector(ocrTapped)
         ocrButton = ocrBtn
         mainStack.addArrangedSubview(ocrBtn)
@@ -358,7 +355,7 @@ final class ToolbarView: NSView {
         let translateBtn = pillButton(symbol: "translate",
                                       fallbackImage: ToolbarIcons.translateIcon(),
                                       fallbackTitle: "译",
-                                      tip: "英译中翻译（离线原位中文覆盖）", size: 30)
+                                      tip: "英译中翻译（离线原位中文覆盖）", size: 32)
         translateBtn.action = #selector(translateTapped)
         registerHover(translateBtn, role: .normal)
         translateButton = translateBtn
@@ -367,33 +364,42 @@ final class ToolbarView: NSView {
         let longBtn = iconButton(symbol: "scroll",
                                  fallbackTitle: "长",
                                  tip: "长截图：手动向下滚动自动拼接，完成后可标注/保存/复制",
-                                 size: 30)
+                                 size: 32)
         if NSImage(systemSymbolName: "scroll", accessibilityDescription: "长截图") == nil {
             longBtn.image = ToolbarIcons.longScreenshotIcon()
         }
-        longBtn.contentTintColor = .white
+        longBtn.contentTintColor = ToolboxGlassTheme.labelPrimary
         longBtn.action = #selector(longScreenshotTapped)
         longScreenshotButton = longBtn
         mainStack.addArrangedSubview(longBtn)
 
+        let recordBtn = iconButton(symbol: "record.circle",
+                                   fallbackTitle: "录",
+                                   tip: "录屏：直接录制当前选区（H.265 / 60fps）",
+                                   size: 32)
+        recordBtn.contentTintColor = ToolboxGlassTheme.dangerRed
+        recordBtn.action = #selector(recordRegionTapped)
+        recordRegionButton = recordBtn
+        mainStack.addArrangedSubview(recordBtn)
+
         let pinBtn = iconButton(symbol: "pin", fallbackTitle: "📌",
-                                tip: "贴图：钉在屏幕原位置（双击 / ⌘W 关闭）", size: 30)
+                                tip: "贴图：钉在屏幕原位置（双击 / ⌘W 关闭）", size: 32)
         pinBtn.action = #selector(pinTapped)
         mainStack.addArrangedSubview(pinBtn)
 
         let download = pillButton(symbol: "square.and.arrow.down", fallbackTitle: "存",
-                                  tip: "下载：选择位置保存 PNG", size: 30)
+                                  tip: "下载：选择位置保存 PNG", size: 32)
         download.alwaysPill = true                               // 光谱签名：主行动作常驻渐变
         download.action = #selector(downloadTapped)
         mainStack.addArrangedSubview(download)
 
         let copy = iconButton(symbol: "doc.on.doc", fallbackTitle: "⧉",
-                              tip: "复制到剪贴板 Enter", size: 30)
+                              tip: "复制到剪贴板 Enter", size: 32)
         copy.action = #selector(copyTapped)
         mainStack.addArrangedSubview(copy)
 
-        let cancel = iconButton(symbol: "xmark.circle.fill", fallbackTitle: "✕",
-                                tip: "取消 Esc", size: 30)
+        let cancel = iconButton(symbol: "xmark.circle", fallbackTitle: "✕",
+                                tip: "取消 Esc", size: 32)
         cancel.action = #selector(cancelTapped)
         registerHover(cancel, role: .cancel)                     // 悬停红色警示（光谱细节）
         mainStack.addArrangedSubview(cancel)
@@ -405,9 +411,8 @@ final class ToolbarView: NSView {
             mainStack.trailingAnchor.constraint(lessThanOrEqualTo: contentHost.trailingAnchor),
         ])
 
-        // 玻璃边缘鼠标跟随微光（完全穿透点击）
-        let glare = RimGlareView(frame: bounds,
-                                 cornerRadius: res.usesNativeLiquidGlass ? cornerR : 0)
+        // 玻璃边缘鼠标跟随微光（完全穿透点击，macOS 14/15 回退同样圆角）
+        let glare = RimGlareView(frame: bounds, cornerRadius: cornerR)
         glare.autoresizingMask = [.width, .height]
         contentHost.addSubview(glare)
         glareView = glare
@@ -456,9 +461,11 @@ final class ToolbarView: NSView {
 
     private func iconButton(symbol: String, fallbackTitle: String, tip: String, size: CGFloat) -> NSButton {
         let b = SpringIconButton(title: "", target: self, action: nil)
-        if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: tip) {
+        if let base = NSImage(systemSymbolName: symbol, accessibilityDescription: tip) {
+            let img = base.withSymbolConfiguration(ToolbarIcons.symbolConfig) ?? base
+            img.isTemplate = true
             b.image = img
-            b.contentTintColor = .white
+            b.contentTintColor = ToolboxGlassTheme.labelPrimary
         } else {
             b.title = fallbackTitle                     // SF Symbols 缺失时的兜底
         }
@@ -470,18 +477,26 @@ final class ToolbarView: NSView {
 
     private func pillButton(image: NSImage, tip: String) -> GradientPillButton {
         let b = GradientPillButton(title: "", target: self, action: nil)
+        image.isTemplate = true
         b.image = image
         b.imagePosition = .imageOnly
-        styleSelectable(b, size: 34)
+        b.contentTintColor = ToolboxGlassTheme.labelPrimary
+        styleSelectable(b, size: 32)
         b.toolTip = tip
         return b
     }
 
     private func pillButton(symbol: String, fallbackImage: NSImage? = nil, fallbackTitle: String, tip: String, size: CGFloat) -> GradientPillButton {
         let b = GradientPillButton(title: "", target: self, action: nil)
-        if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: tip) ?? fallbackImage {
+        if let base = NSImage(systemSymbolName: symbol, accessibilityDescription: tip) {
+            let img = base.withSymbolConfiguration(ToolbarIcons.symbolConfig) ?? base
+            img.isTemplate = true
             b.image = img
-            b.contentTintColor = .white
+            b.contentTintColor = ToolboxGlassTheme.labelPrimary
+        } else if let fallbackImage {
+            fallbackImage.isTemplate = true
+            b.image = fallbackImage
+            b.contentTintColor = ToolboxGlassTheme.labelPrimary
         } else {
             b.title = fallbackTitle
         }
@@ -505,9 +520,9 @@ final class ToolbarView: NSView {
     /// F4-12：底座样式（撤销/重做专用）——半透明白底 + 发丝描边，
     /// 禁用态仅图标置灰、底座常在，任何状态下肉眼可辨（决策#2）
     private func styleBacked(_ b: NSButton) {
-        b.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
+        b.layer?.backgroundColor = ToolboxGlassTheme.plainWellFill.cgColor
         b.layer?.borderWidth = 1
-        b.layer?.borderColor = NSColor.white.withAlphaComponent(0.10).cgColor
+        b.layer?.borderColor = ToolboxGlassTheme.subtleDivider.cgColor
     }
 
     private func divider() -> NSView {
@@ -534,10 +549,10 @@ final class ToolbarView: NSView {
         switch hoverRoles[ObjectIdentifier(button)] {
         case .cancel:
             button.layer?.backgroundColor = activeHighlight
-                ? NSColor(srgbRed: 1.00, green: 0.27, blue: 0.23, alpha: 0.25).cgColor
+                ? ToolboxGlassTheme.dangerRed.withAlphaComponent(0.20).cgColor
                 : nil
             button.contentTintColor = activeHighlight
-                ? NSColor(srgbRed: 1.00, green: 0.50, blue: 0.47, alpha: 1) : .white
+                ? ToolboxGlassTheme.dangerRed : ToolboxGlassTheme.labelPrimary
         default:
             // 选中药丸自身已有强背景，移入不加底色；移出/失活一律清掉残留底色
             if let pill = button as? GradientPillButton, pill.pillVisible {
@@ -546,8 +561,8 @@ final class ToolbarView: NSView {
             }
             let backed = (button === undoButton || button === redoButton)   // F4-12：底座常在
             button.layer?.backgroundColor = activeHighlight
-                ? NSColor.white.withAlphaComponent(0.18).cgColor
-                : (backed ? NSColor.white.withAlphaComponent(0.10).cgColor : nil)
+                ? ToolboxGlassTheme.labelPrimary.withAlphaComponent(0.12).cgColor
+                : (backed ? ToolboxGlassTheme.plainWellFill.cgColor : nil)
         }
     }
 
@@ -611,6 +626,7 @@ final class ToolbarView: NSView {
         translateButton.alwaysPill = isTranslateMode
         if isTranslateMode { translateButton.layer?.backgroundColor = nil }
         longScreenshotButton?.isHidden = !showLongScreenshot
+        recordRegionButton?.isHidden = !showLongScreenshot
 
         // F4-12：二级选项面板开着 → 同步当前状态（滑条拖动中内部自行短路防打架）
         refreshState = ToolPanelState(colorIndex: colorIndex, width: strokeWidth,
@@ -820,6 +836,7 @@ final class ToolbarView: NSView {
     @objc private func ocrTapped()       { handlers.ocr() }
     @objc private func translateTapped() { handlers.translate() }
     @objc private func longScreenshotTapped() { handlers.longScreenshot() }
+    @objc private func recordRegionTapped()   { handlers.recordRegion() }
     @objc private func pinTapped()       { handlers.pin() }
     @objc private func downloadTapped()  { handlers.download() }
     @objc private func copyTapped()      { handlers.copy() }

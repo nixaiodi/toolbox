@@ -765,7 +765,7 @@ final class SelectionView: NSView {
         ctx.interpolationQuality = .none
         ctx.draw(patch, in: box)
         // 中心十字准星
-        ctx.setStrokeColor(NSColor.systemBlue.withAlphaComponent(0.9).cgColor)
+        ctx.setStrokeColor(ToolboxGlassTheme.accentBlue.withAlphaComponent(0.9).cgColor)
         ctx.setLineWidth(1)
         ctx.move(to: CGPoint(x: box.midX, y: box.minY))
         ctx.addLine(to: CGPoint(x: box.midX, y: box.maxY))
@@ -1143,7 +1143,7 @@ final class SelectionView: NSView {
     }
 
     private func drawBorderAndHandles(_ sel: NSRect, showSize: Bool) {
-        let accent = NSColor(srgbRed: 0.04, green: 0.52, blue: 1.00, alpha: 1)
+        let accent = ToolboxGlassTheme.accentBlue
         accent.setStroke()
         let border = NSBezierPath(rect: sel.insetBy(dx: 1, dy: 1))
         border.lineWidth = 2

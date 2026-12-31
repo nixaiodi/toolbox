@@ -17,12 +17,12 @@ import CoreGraphics
 
 enum EdgeDockColors {
   static let lineColors: [(r: CGFloat, g: CGFloat, b: CGFloat)] = [
-    (0x42/255, 0x85/255, 0xF4/255),  // blue
-    (0x5A/255, 0xC8/255, 0xFA/255),  // cyan
-    (0xF2/255, 0x4E/255, 0x1E/255),  // orange
-    (0x4C/255, 0xD9/255, 0x64/255),  // green
-    (0xF5/255, 0x9E/255, 0x1F/255),  // amber
-    (0xB3/255, 0x54/255, 0xF2/255),  // purple
+    (0.000, 0.478, 1.000),  // Apple Blue #007AFF
+    (0.353, 0.784, 0.980),  // Apple Cyan #5AC8FA
+    (1.000, 0.231, 0.188),  // Apple Red/Coral #FF3B30
+    (0.204, 0.780, 0.349),  // Apple Green #34C759
+    (1.000, 0.584, 0.000),  // Apple Orange #FF9500
+    (0.686, 0.322, 0.871),  // Apple Purple #AF52DE
   ]
   /// 按索引取色（回绕）。
   ///
@@ -33,10 +33,10 @@ enum EdgeDockColors {
   /// 任何调用方（含未来新增的）传负值都不应让应用崩溃。
   static func nsColor(at index: Int) -> NSColor {
     let count = lineColors.count
-    guard count > 0 else { return .systemBlue }   // 调色板被改空时的兜底，不崩
+    guard count > 0 else { return ToolboxGlassTheme.accentBlue }   // 调色板被改空时的兜底，不崩
     let wrapped = ((index % count) + count) % count
     let c = lineColors[wrapped]
-    return NSColor(calibratedRed: c.r, green: c.g, blue: c.b, alpha: 1.0)
+    return NSColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: 1.0)
   }
 }
 
@@ -280,7 +280,7 @@ class EdgeDockLineView: NSView {
   let color: NSColor
   private let barLayer = CALayer()
   private var iconView: NSView?
-  private var labelView: NSTextField?
+  private var labelView: NSView?
   private var lockIconLayer: CALayer?
   private var isHovered = false
 
@@ -305,8 +305,10 @@ class EdgeDockLineView: NSView {
     layer?.addSublayer(barLayer)
 
     if entry.isLocked {
-      // Locked: gray bar with lock icon
-      barLayer.backgroundColor = NSColor.white.withAlphaComponent(0.15).cgColor
+      // Locked: 自适应灰条 + 0.5pt 发丝描边（防止浅色壁纸背景隐身）
+      barLayer.backgroundColor = NSColor(srgbRed: 0.48, green: 0.50, blue: 0.56, alpha: 0.44).cgColor
+      barLayer.borderWidth = 0.5
+      barLayer.borderColor = ToolboxGlassTheme.panelBorder.cgColor
       
       let lockSize: CGFloat = 14
       let lockX = isLeft ? (barW + 3) : (barX - lockSize - 3)
@@ -317,12 +319,13 @@ class EdgeDockLineView: NSView {
       // Draw lock icon on layer
       let lockImage = drawLockIconForLayer(size: NSSize(width: lockSize, height: lockSize))
       lockLayer.contents = lockImage
-      lockLayer.opacity = 0.5
+      lockLayer.opacity = 0.78
       layer?.addSublayer(lockLayer)
       lockIconLayer = lockLayer
     } else {
       // Normal: colored bar
       barLayer.backgroundColor = color.cgColor
+      barLayer.borderWidth = 0
       
       // Icon
       let iconSize: CGFloat = 22
@@ -336,18 +339,29 @@ class EdgeDockLineView: NSView {
         iv.imageScaling = .scaleProportionallyUpOrDown; icon.addSubview(iv)
       }
 
-      // Label
+      // Label capsule with 7pt horizontal padding
       let label = NSTextField(labelWithString: entry.appName)
       label.font = .systemFont(ofSize: 12, weight: .medium)
-      label.textColor = NSColor.white.withAlphaComponent(0.9)
-      label.backgroundColor = NSColor(calibratedRed: 30/255, green: 30/255, blue: 40/255, alpha: 0.88)
-      label.isBordered = false; label.isEditable = false; label.lineBreakMode = .byClipping
+      label.textColor = ToolboxGlassTheme.labelPrimary
+      label.isBordered = false; label.isEditable = false; label.drawsBackground = false; label.lineBreakMode = .byClipping
       label.sizeToFit()
-      let labelX: CGFloat = isLeft ? 30 : -(label.frame.width + 5)
-      label.frame.origin = NSPoint(x: labelX, y: (EdgeDockStripGeometry.lineHeight - label.frame.height) / 2)
-      label.wantsLayer = true; label.layer?.cornerRadius = 6
-      label.layer?.borderWidth = 1; label.layer?.borderColor = NSColor.white.withAlphaComponent(0.08).cgColor
-      label.alphaValue = 0; addSubview(label); labelView = label
+      let padH: CGFloat = 7
+      let padV: CGFloat = 3
+      let pillW = label.frame.width + padH * 2
+      let pillH = label.frame.height + padV * 2
+      let pillX: CGFloat = isLeft ? 32 : -(pillW + 5)
+      let pillY: CGFloat = (EdgeDockStripGeometry.lineHeight - pillH) / 2
+      let pill = ToolboxGlassView(
+        frame: NSRect(x: pillX, y: pillY, width: pillW, height: pillH),
+        cornerRadius: pillH / 2,
+        style: .regular,
+        interactive: false
+      )
+      label.frame.origin = NSPoint(x: padH, y: padV)
+      pill.contentHost.addSubview(label)
+      pill.alphaValue = 0
+      addSubview(pill)
+      labelView = pill
     }
   }
   

@@ -96,6 +96,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
       AppDelegate.sharedEdgeDock = nil
       AppDelegate.sharedClipboard?.stop()
       AppDelegate.sharedClipboard = nil
+      ScreenRecordingCoordinator.stopSynchronouslyForTermination()
       // SIGTERM（构建脚本 pkill / 系统关机）不会走 applicationWillTerminate，
       // 这里必须同样把外接屏点亮，否则 DDC 软关状态会残留。
       ExternalDisplaySleepController.shared.restoreBeforeTermination()
@@ -235,6 +236,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     AppDelegate.sharedEdgeDock = nil
     // 退出前必须把外接屏点亮：否则进程消失后只能按显示器电源键恢复
     ExternalDisplaySleepController.shared.restoreBeforeTermination()
+    ScreenRecordingCoordinator.stopSynchronouslyForTermination()
     screenshotModule?.stop()
     screenshotModule = nil
     clipboardCoordinator?.stop()

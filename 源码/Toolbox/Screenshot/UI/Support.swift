@@ -129,39 +129,21 @@ enum GlassBackdrop {
     static func install(in container: NSView,
                         cornerRadius: CGFloat,
                         tintColor: NSColor) -> Result {
-        // 固定深空外观：确保无论桌面壁纸或系统明暗模式，白色图标与色板对比度恒定清晰
-        container.appearance = NSAppearance(named: .darkAqua)
-        if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView(frame: container.bounds)
-            glass.autoresizingMask = [.width, .height]
-            glass.style = .regular
-            glass.cornerRadius = cornerRadius
-            glass.tintColor = tintColor
-            let host = NSView(frame: container.bounds)
-            host.autoresizingMask = [.width, .height]
-            host.wantsLayer = true
-            glass.contentView = host
-            container.addSubview(glass)
-            return Result(backdropView: glass, contentHost: host, usesNativeLiquidGlass: true)
-        } else {
-            // macOS 14–15 回退：直角深空玻璃，避免旧 NSVisualEffectView 圆角外露直角残影
-            let effect = NSVisualEffectView(frame: container.bounds)
-            effect.material = .hudWindow
-            effect.state = .active
-            effect.isEmphasized = true
-            effect.autoresizingMask = [.width, .height]
-            effect.wantsLayer = true
-            effect.layer?.masksToBounds = true
-            effect.layer?.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
-            effect.layer?.borderWidth = 1
-            let tint = CALayer()
-            tint.frame = effect.bounds
-            tint.backgroundColor = tintColor.cgColor
-            tint.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-            effect.layer?.addSublayer(tint)
-            container.addSubview(effect)
-            return Result(backdropView: effect, contentHost: container, usesNativeLiquidGlass: false)
-        }
+        // 统一转接全工具箱共享液态玻璃底座：全明暗自适应（绝不强锁 .darkAqua 与死黑 tint），
+        // macOS 27+ 自动启用 effectIsInteractive
+        _ = tintColor
+        let res = ToolboxGlass.installGlass(
+            in: container,
+            cornerRadius: cornerRadius,
+            style: .clear,
+            tint: nil,
+            interactive: true
+        )
+        return Result(
+            backdropView: res.backdrop,
+            contentHost: res.contentHost,
+            usesNativeLiquidGlass: res.isNative
+        )
     }
 }
 

@@ -50,7 +50,7 @@ private final class LongScreenshotBorderView: NSView {
         super.init(frame: frame)
         wantsLayer = true
         strokeLayer.fillColor = nil
-        strokeLayer.strokeColor = NSColor(srgbRed: 0.20, green: 0.68, blue: 1.0, alpha: 0.92).cgColor
+        strokeLayer.strokeColor = ToolboxGlassTheme.accentBlue.withAlphaComponent(0.92).cgColor
         strokeLayer.lineWidth = 2.0
         strokeLayer.lineDashPattern = [7, 4]
         layer?.addSublayer(strokeLayer)
@@ -67,8 +67,8 @@ private final class LongScreenshotBorderView: NSView {
     /// 每次成功拼接一帧时给予极其克制的亮蓝边框闪烁反馈（单次 CA 动画，零定时器）
     func flashPulse() {
         let anim = CABasicAnimation(keyPath: "strokeColor")
-        anim.fromValue = NSColor(srgbRed: 0.39, green: 0.90, blue: 1.0, alpha: 1.0).cgColor
-        anim.toValue = NSColor(srgbRed: 0.20, green: 0.68, blue: 1.0, alpha: 0.92).cgColor
+        anim.fromValue = NSColor.white.cgColor
+        anim.toValue = ToolboxGlassTheme.accentBlue.withAlphaComponent(0.92).cgColor
         anim.duration = 0.22
         strokeLayer.add(anim, forKey: "stitchFlash")
     }
@@ -215,23 +215,22 @@ private final class LongScreenshotPreviewPanel: NSPanel {
     private func buildUI(size: NSSize) {
         let root = NSView(frame: NSRect(origin: .zero, size: size))
         root.wantsLayer = true
-        let tint = NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114, alpha: 0.68)
-        let backdrop = GlassBackdrop.install(in: root, cornerRadius: 14, tintColor: tint)
+        let backdrop = GlassBackdrop.install(in: root, cornerRadius: 14, tintColor: .clear)
         let host = backdrop.contentHost
 
         // 顶部标题行
         statusDot.wantsLayer = true
         statusDot.layer?.cornerRadius = 4
-        statusDot.layer?.backgroundColor = NSColor(srgbRed: 0.20, green: 0.84, blue: 0.29, alpha: 1).cgColor
+        statusDot.layer?.backgroundColor = ToolboxGlassTheme.switchGreen.cgColor
         statusDot.translatesAutoresizingMaskIntoConstraints = false
 
         let titleLabel = NSTextField(labelWithString: "长截图")
         titleLabel.font = .systemFont(ofSize: 12.5, weight: .semibold)
-        titleLabel.textColor = .white
+        titleLabel.textColor = ToolboxGlassTheme.labelPrimary
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         sizeLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
-        sizeLabel.textColor = NSColor.white.withAlphaComponent(0.75)
+        sizeLabel.textColor = ToolboxGlassTheme.labelSecondary
         sizeLabel.alignment = .right
         sizeLabel.translatesAutoresizingMaskIntoConstraints = false
 
@@ -244,14 +243,14 @@ private final class LongScreenshotPreviewPanel: NSPanel {
         scrollView.wantsLayer = true
         scrollView.layer?.cornerRadius = 8
         scrollView.layer?.borderWidth = 0.8
-        scrollView.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        scrollView.layer?.borderColor = ToolboxGlassTheme.subtleDivider.cgColor
         scrollView.layer?.masksToBounds = true
         thumbCanvas.configureWidth(max(120, size.width - 24))
         scrollView.documentView = thumbCanvas
 
         // 动态提示行
         hintLabel.font = .systemFont(ofSize: 10.5, weight: .medium)
-        hintLabel.textColor = NSColor.white.withAlphaComponent(0.72)
+        hintLabel.textColor = ToolboxGlassTheme.labelSecondary
         hintLabel.alignment = .center
         hintLabel.lineBreakMode = .byTruncatingTail
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -264,7 +263,7 @@ private final class LongScreenshotPreviewPanel: NSPanel {
         finishButton.font = .systemFont(ofSize: 12, weight: .semibold)
         finishButton.contentTintColor = .white
         finishButton.layer?.cornerRadius = 8
-        finishButton.layer?.backgroundColor = NSColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 0.95).cgColor
+        finishButton.layer?.backgroundColor = ToolboxGlassTheme.accentBlue.cgColor
         finishButton.toolTip = "完成拼接并进入标注编辑（Enter）"
         finishButton.translatesAutoresizingMaskIntoConstraints = false
 
@@ -273,9 +272,9 @@ private final class LongScreenshotPreviewPanel: NSPanel {
         cancelButton.isBordered = false
         cancelButton.wantsLayer = true
         cancelButton.font = .systemFont(ofSize: 12, weight: .medium)
-        cancelButton.contentTintColor = NSColor.white.withAlphaComponent(0.9)
+        cancelButton.contentTintColor = ToolboxGlassTheme.labelPrimary
         cancelButton.layer?.cornerRadius = 8
-        cancelButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        cancelButton.layer?.backgroundColor = ToolboxGlassTheme.plainWellFill.cgColor
         cancelButton.toolTip = "取消长截图（Esc）"
         cancelButton.translatesAutoresizingMaskIntoConstraints = false
 
@@ -334,17 +333,17 @@ private final class LongScreenshotPreviewPanel: NSPanel {
         case .initial:
             setHint("手动向下滚动即可拼接", isWarning: false, autoReset: false)
         case .appended:
-            statusDot.layer?.backgroundColor = NSColor(srgbRed: 0.20, green: 0.84, blue: 0.29, alpha: 1).cgColor
+            statusDot.layer?.backgroundColor = ToolboxGlassTheme.switchGreen.cgColor
             setHint("已拼接 \(update.frameCount) 段 · 继续向下滚动", isWarning: false, autoReset: false)
         case .noMovement:
             break
         case .scrolledUp:
             setHint("检测到回滚，请继续向下滚动", isWarning: true, autoReset: true)
         case .lowConfidence(let reason):
-            statusDot.layer?.backgroundColor = NSColor(srgbRed: 1.0, green: 0.72, blue: 0.15, alpha: 1).cgColor
+            statusDot.layer?.backgroundColor = ToolboxGlassTheme.warningOrange.cgColor
             setHint(reason, isWarning: true, autoReset: true)
         case .limitReached:
-            statusDot.layer?.backgroundColor = NSColor(srgbRed: 1.0, green: 0.72, blue: 0.15, alpha: 1).cgColor
+            statusDot.layer?.backgroundColor = ToolboxGlassTheme.warningOrange.cgColor
             setHint("已达最大高度，请点「完成」", isWarning: true, autoReset: false)
         }
     }
@@ -366,14 +365,14 @@ private final class LongScreenshotPreviewPanel: NSPanel {
         warningClearWork = nil
         hintLabel.stringValue = text
         hintLabel.textColor = isWarning
-            ? NSColor(srgbRed: 1.0, green: 0.84, blue: 0.30, alpha: 1.0)
-            : NSColor.white.withAlphaComponent(0.72)
+            ? ToolboxGlassTheme.warningOrange
+            : ToolboxGlassTheme.labelSecondary
         if autoReset {
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }
-                self.statusDot.layer?.backgroundColor = NSColor(srgbRed: 0.20, green: 0.84, blue: 0.29, alpha: 1).cgColor
+                self.statusDot.layer?.backgroundColor = ToolboxGlassTheme.switchGreen.cgColor
                 self.hintLabel.stringValue = "请放慢速度继续向下滚动"
-                self.hintLabel.textColor = NSColor.white.withAlphaComponent(0.72)
+                self.hintLabel.textColor = ToolboxGlassTheme.labelSecondary
             }
             warningClearWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)

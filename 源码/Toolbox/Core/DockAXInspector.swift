@@ -159,7 +159,10 @@ class DockAXInspector {
       resolvedTitle: old.resolvedTitle,
       pid: old.pid,
       windowID: old.windowID,
-      titleSource: old.titleSource
+      titleSource: old.titleSource,
+      titleBackfilled: old.titleBackfilled,
+      spaceIDs: old.spaceIDs,
+      matchConfidence: old.matchConfidence
     )
   }
 
@@ -1062,8 +1065,8 @@ class DockAXInspector {
     guard depth < 15, sizes.count < 20 else { return }
 
     let title = getStringAttribute(element, kAXTitleAttribute) ?? ""
-    // macOS 26+ WindowManager：跳过 Spaces Bar 子树
-    if Self.usesWindowManager && title == "Spaces Bar" { return }
+    // 跳过 Spaces Bar 子树（兼容 macOS 14/15 Dock 与 macOS 26+ WindowManager）
+    if title == "Spaces Bar" { return }
 
     if !title.isEmpty,
        let pos = getPointAttribute(element, kAXPositionAttribute),
@@ -1658,8 +1661,8 @@ class DockAXInspector {
     let role = getStringAttribute(element, kAXRoleAttribute) ?? "nil"
     let title = getStringAttribute(element, kAXTitleAttribute) ?? ""
 
-    // macOS 26+ WindowManager：跳过 Spaces Bar 子树（桌面切换条，不是窗口缩略图）
-    if Self.usesWindowManager && title == "Spaces Bar" { return }
+    // 跳过 Spaces Bar 子树（桌面切换条，不是窗口缩略图；兼容 macOS 14/15/26+）
+    if title == "Spaces Bar" { return }
 
     let pos = getPointAttribute(element, kAXPositionAttribute)
     let size = getSizeAttribute(element, kAXSizeAttribute)

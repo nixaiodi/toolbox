@@ -14,6 +14,7 @@ struct ClipboardSettingsView: View {
   @State private var isRecordingHotkey = false
   @State private var recordHint: String?
   @State private var keyMonitor: Any?
+  @State private var recordingOwnerID = UUID()
   @State private var confirmingClear = false
   @State private var clearConfirmWork: DispatchWorkItem?
 
@@ -37,6 +38,9 @@ struct ClipboardSettingsView: View {
       stopRecording()
       resetClearConfirm()
     }
+    .onReceive(NotificationCenter.default.publisher(for: HotkeyRecordingHelper.cancelRecordingNotification)) { _ in
+      stopRecording()
+    }
     .onChange(of: settingsService.enableClipboard) { _, enabled in
       if !enabled {
         stopRecording()
@@ -52,15 +56,15 @@ struct ClipboardSettingsView: View {
       HStack(spacing: 10) {
         Image(systemName: "paperclip")
           .font(.system(size: 13))
-          .foregroundColor(.white.opacity(0.6))
+          .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
           .frame(width: 26, height: 26)
-          .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.08)))
+          .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(ToolboxGlassTheme.swiftUIPlainWellFill))
 
         VStack(alignment: .leading, spacing: 2) {
           HStack(spacing: 5) {
             Text("启用剪贴板")
               .font(.system(size: 13))
-              .foregroundColor(.white)
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
             HelpTooltipButton(
               title: "晾衣绳剪贴板说明",
               tips: [
@@ -75,8 +79,8 @@ struct ClipboardSettingsView: View {
           Text(statusSubtitle)
             .font(.system(size: 10))
             .foregroundColor(settingsService.isPaused && settingsService.enableClipboard
-              ? Color.orange.opacity(0.85)
-              : .white.opacity(0.55))
+              ? ToolboxGlassTheme.swiftUIWarningOrange
+              : ToolboxGlassTheme.swiftUILabelSecondary)
         }
 
         Spacer()
@@ -103,46 +107,49 @@ struct ClipboardSettingsView: View {
         HStack {
           Text("呼出快捷键")
             .font(.system(size: 12))
-            .foregroundColor(.white.opacity(0.88))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
 
           Spacer()
 
           Button(action: { toggleRecording() }) {
             Text(isRecordingHotkey ? "请按键…" : currentCombo.displayFull)
               .font(.system(size: 12, weight: .semibold))
-              .foregroundColor(isRecordingHotkey ? Color.red.opacity(0.95) : .white)
+              .foregroundColor(isRecordingHotkey ? ToolboxGlassTheme.swiftUIDangerRed : ToolboxGlassTheme.swiftUILabelPrimary)
               .padding(.horizontal, 12)
               .padding(.vertical, 5)
               .background(
-                RoundedRectangle(cornerRadius: 8)
-                  .fill(isRecordingHotkey ? Color.red.opacity(0.18) : Color.white.opacity(0.1))
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                  .fill(isRecordingHotkey ? ToolboxGlassTheme.swiftUIDangerRed.opacity(0.16) : ToolboxGlassTheme.swiftUIPlainWellFill)
                   .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                      .stroke(Color.white.opacity(isRecordingHotkey ? 0.3 : 0.12), lineWidth: 0.5)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                      .strokeBorder(
+                        isRecordingHotkey ? ToolboxGlassTheme.swiftUIDangerRed.opacity(0.38) : ToolboxGlassTheme.swiftUISubtleDivider,
+                        lineWidth: 0.6
+                      )
                   )
               )
           }
           .buttonStyle(.plain)
 
-          Button("默认") {
+          Button {
             stopRecording()
             let defaultCombo = HotkeyCombo(keyCode: 9, modifiers: HotkeyCombo.option)
             if !applyClipboardHotkey(defaultCombo) {
               recordHint = "默认组合 ⌥V 已被其他功能或应用占用"
             }
+          } label: {
+            Text("默认")
+              .font(.system(size: 10, weight: .medium))
+              .padding(.horizontal, 8)
+              .padding(.vertical, 4)
           }
-          .buttonStyle(.plain)
-          .font(.system(size: 10, weight: .medium))
-          .foregroundColor(.white.opacity(0.7))
-          .padding(.horizontal, 8)
-          .padding(.vertical, 4)
-          .background(Capsule().fill(Color.white.opacity(0.08)))
+          .buttonStyle(.toolboxGlass(.clear))
         }
 
         if isRecordingHotkey || recordHint != nil {
           Text(recordHint ?? "需含 ⌘ / ⌥ / ⌃ 修饰键，或 F1–F12 单键；Esc 取消")
             .font(.system(size: 10))
-            .foregroundColor(recordHint != nil ? Color.orange.opacity(0.9) : .white.opacity(0.55))
+            .foregroundColor(recordHint != nil ? ToolboxGlassTheme.swiftUIWarningOrange : ToolboxGlassTheme.swiftUILabelSecondary)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
       }
@@ -163,7 +170,7 @@ struct ClipboardSettingsView: View {
         HStack {
           Text("收录内容")
             .font(.system(size: 11))
-            .foregroundColor(.white.opacity(0.8))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
           Spacer()
           HStack(spacing: 5) {
             kindPill("文本", isOn: $settingsService.enableClipboardText)
@@ -172,12 +179,12 @@ struct ClipboardSettingsView: View {
           }
         }
 
-        Divider().background(Color.white.opacity(0.08))
+        Divider().background(ToolboxGlassTheme.swiftUISubtleDivider)
 
         HStack {
           Text("保留上限")
             .font(.system(size: 11))
-            .foregroundColor(.white.opacity(0.8))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
           Spacer()
           HStack(spacing: 5) {
             ForEach(Self.capacityChoices, id: \.self) { count in
@@ -187,18 +194,25 @@ struct ClipboardSettingsView: View {
               }
               .buttonStyle(.plain)
               .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
-              .foregroundColor(selected ? .white : .white.opacity(0.55))
+              .foregroundColor(selected ? ToolboxGlassTheme.swiftUIAccentBlueText : ToolboxGlassTheme.swiftUILabelSecondary)
               .padding(.horizontal, 8)
               .padding(.vertical, 4)
               .background(
-                RoundedRectangle(cornerRadius: 6)
-                  .fill(selected ? Color.white.opacity(0.18) : Color.white.opacity(0.06))
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                  .fill(selected ? ToolboxGlassTheme.swiftUIAccentBlue.opacity(0.20) : ToolboxGlassTheme.swiftUIPlainWellFill)
+                  .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                      .strokeBorder(
+                        selected ? ToolboxGlassTheme.swiftUIAccentBlueText.opacity(0.42) : ToolboxGlassTheme.swiftUISubtleDivider,
+                        lineWidth: 0.65
+                      )
+                  )
               )
             }
           }
         }
 
-        Divider().background(Color.white.opacity(0.08))
+        Divider().background(ToolboxGlassTheme.swiftUISubtleDivider)
 
         RetentionPeriodPickerSection(
           subtitle: settingsService.clipboardRetentionDays == .never
@@ -216,15 +230,18 @@ struct ClipboardSettingsView: View {
     Button(action: { isOn.wrappedValue.toggle() }) {
       Text(title)
         .font(.system(size: 10.5, weight: isOn.wrappedValue ? .semibold : .regular))
-        .foregroundColor(isOn.wrappedValue ? .white : .white.opacity(0.45))
+        .foregroundColor(isOn.wrappedValue ? ToolboxGlassTheme.swiftUISwitchGreenText : ToolboxGlassTheme.swiftUILabelSecondary)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .background(
-          RoundedRectangle(cornerRadius: 6)
-            .fill(isOn.wrappedValue ? Color(red: 0.188, green: 0.82, blue: 0.345).opacity(0.32) : Color.white.opacity(0.06))
+          RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(isOn.wrappedValue ? ToolboxGlassTheme.swiftUISwitchGreen.opacity(0.22) : ToolboxGlassTheme.swiftUIPlainWellFill)
             .overlay(
-              RoundedRectangle(cornerRadius: 6)
-                .stroke(Color.white.opacity(isOn.wrappedValue ? 0.25 : 0.08), lineWidth: 0.5)
+              RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(
+                  isOn.wrappedValue ? ToolboxGlassTheme.swiftUISwitchGreenText.opacity(0.45) : ToolboxGlassTheme.swiftUISubtleDivider,
+                  lineWidth: 0.65
+                )
             )
         )
     }
@@ -247,24 +264,25 @@ struct ClipboardSettingsView: View {
         }) {
           Label("数据目录", systemImage: "folder")
             .font(.system(size: 11, weight: .medium))
-            .foregroundColor(.white.opacity(0.85))
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(Capsule().fill(Color.white.opacity(0.1)))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.toolboxGlass(.clear))
 
         Spacer()
 
         Button(action: { handleClearButtonTap() }) {
           Label(confirmingClear ? "再次点击确认清空" : "清空记录", systemImage: confirmingClear ? "exclamationmark.triangle" : "trash")
             .font(.system(size: 11, weight: .medium))
-            .foregroundColor(settingsService.isPaused ? .white.opacity(0.35) : Color.red.opacity(0.92))
+            .foregroundColor(settingsService.isPaused ? ToolboxGlassTheme.swiftUILabelMuted : (confirmingClear ? .white : ToolboxGlassTheme.swiftUIDangerRed))
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(Capsule().fill(confirmingClear ? Color.red.opacity(0.28) : Color.red.opacity(settingsService.isPaused ? 0.06 : 0.14)))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(
+          .toolboxGlass(
+            confirmingClear ? .tinted(ToolboxGlassTheme.swiftUIDangerRed) : .clear
+          )
+        )
         .disabled(settingsService.isPaused)
       }
       .padding(.horizontal, 14)
@@ -327,7 +345,7 @@ struct ClipboardSettingsView: View {
   private func startRecording() {
     stopRecording()
     isRecordingHotkey = true
-    HotkeyRecordingHelper.isRecording = true
+    HotkeyRecordingHelper.beginRecording(owner: recordingOwnerID)
     recordHint = nil
     keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
       guard isRecordingHotkey else { return event }
@@ -352,7 +370,7 @@ struct ClipboardSettingsView: View {
 
   private func stopRecording() {
     isRecordingHotkey = false
-    HotkeyRecordingHelper.isRecording = false
+    HotkeyRecordingHelper.endRecording(owner: recordingOwnerID)
     recordHint = nil
     if let monitor = keyMonitor {
       NSEvent.removeMonitor(monitor)

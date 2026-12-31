@@ -219,11 +219,10 @@ struct ClotheslineView: View {
               Image(systemName: "arrow.right")
                 .font(.system(size: 10, weight: .semibold))
             }
-            .foregroundStyle(.primary)
+            .foregroundStyle(ToolboxGlassTheme.swiftUILabelPrimary)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.32), lineWidth: 0.6))
+            .toolboxGlassBackground(cornerRadius: 14, style: .regular)
           }
           .buttonStyle(.plain)
           .position(x: width - 64, y: ClotheslineLayoutPolicy.panelHeight + 12)
@@ -250,11 +249,10 @@ struct ClotheslineView: View {
     let text = !isFiltering ? "复制文本、链接或图片后，内容会挂在这里" : "未找到匹配的剪贴板记录"
     return Text(text)
       .font(.system(size: 12, weight: .medium, design: .rounded))
-      .foregroundStyle(.secondary)
+      .foregroundStyle(ToolboxGlassTheme.swiftUILabelSecondary)
       .padding(.horizontal, 14)
       .padding(.vertical, 6)
-      .background(.regularMaterial, in: Capsule())
-      .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
+      .toolboxGlassBackground(cornerRadius: 14, style: .regular)
       .position(
         x: width / 2,
         y: ClotheslineLayoutPolicy.ropeY(x: width / 2, width: width) + 46
@@ -265,32 +263,30 @@ struct ClotheslineView: View {
     HStack(spacing: 8) {
       Image(systemName: "magnifyingglass")
         .font(.system(size: 12, weight: .medium))
-        .foregroundStyle(.secondary)
+        .foregroundStyle(ToolboxGlassTheme.swiftUILabelSecondary)
       TextField("搜索剪贴板（Esc 退出）", text: $vm.query)
         .textFieldStyle(.plain)
+        .foregroundStyle(ToolboxGlassTheme.swiftUILabelPrimary)
         .font(.system(size: 12.5))
       if !vm.query.isEmpty {
         Button(action: { vm.query = "" }) {
           Image(systemName: "xmark.circle.fill")
             .font(.system(size: 12))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(ToolboxGlassTheme.swiftUILabelSecondary)
         }
         .buttonStyle(.plain)
       }
       Button(action: onDismiss) {
         Text("收起")
           .font(.system(size: 10.5, weight: .medium))
-          .foregroundStyle(.secondary)
+          .foregroundStyle(ToolboxGlassTheme.swiftUILabelSecondary)
       }
       .buttonStyle(.plain)
     }
     .padding(.horizontal, 12)
     .padding(.vertical, 7)
     .frame(width: 300)
-    .background(.ultraThinMaterial, in: Capsule())
-    .overlay(
-      Capsule().stroke(Color.white.opacity(0.35), lineWidth: 0.75)
-    )
+    .toolboxGlassBackground(cornerRadius: 16, style: .regular)
     .position(x: width / 2, y: ClotheslineLayoutPolicy.panelHeight + 18)
     .onAppear { onRequestSearchFocus() }
   }
@@ -333,9 +329,16 @@ struct ClotheslineRopeView: View {
 
   var body: some View {
     ZStack {
-      path.stroke(Color.black.opacity(0.24), lineWidth: 1.5).offset(y: 1.2).blur(radius: 1.1)
-      path.stroke(Color(white: 0.56), lineWidth: 1.2)
-      path.stroke(Color.white.opacity(0.45), lineWidth: 0.4).offset(y: -0.35)
+      path.stroke(Color.black.opacity(0.14), lineWidth: 1.4).offset(y: 1.1).blur(radius: 0.9)
+      path.stroke(
+        LinearGradient(
+          colors: [Color.white.opacity(0.62), Color(white: 0.76).opacity(0.72), Color.white.opacity(0.62)],
+          startPoint: .leading,
+          endPoint: .trailing
+        ),
+        lineWidth: 1.15
+      )
+      path.stroke(Color.white.opacity(0.78), lineWidth: 0.45).offset(y: -0.45)
     }
     .mask(
       LinearGradient(
@@ -371,34 +374,22 @@ struct LoadMoreClotheslineCard: View {
         VStack(spacing: 6) {
           Image(systemName: "plus.circle.fill")
             .font(.system(size: 20, weight: .medium))
-            .foregroundStyle(.primary)
+            .foregroundStyle(ToolboxGlassTheme.swiftUIAccentBlue)
 
           Text("加载更多 +\(stepCount)")
             .font(.system(size: 11.5, weight: .semibold))
-            .foregroundStyle(.primary)
+            .foregroundStyle(ToolboxGlassTheme.swiftUILabelPrimary)
 
           Text("还有 \(remainingCount) 条历史")
             .font(.system(size: 9.5))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(ToolboxGlassTheme.swiftUILabelSecondary)
         }
         .frame(width: ClotheslineLayoutPolicy.cardWidth - 14, height: ClotheslineLayoutPolicy.photoMaxHeight)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-          RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(Color.white.opacity(hovering ? 0.45 : 0.20), lineWidth: 0.75)
-        )
         .padding(4)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .toolboxGlassBackground(cornerRadius: 14, style: .regular)
         .overlay(
-          RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .stroke(
-              LinearGradient(
-                colors: [Color.white.opacity(0.55), Color.white.opacity(0.12)],
-                startPoint: .top,
-                endPoint: .bottom
-              ),
-              lineWidth: 0.75
-            )
+          RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .strokeBorder(hovering ? ToolboxGlassTheme.swiftUIAccentBlue.opacity(0.45) : ToolboxGlassTheme.swiftUIPanelBorder, lineWidth: 0.75)
         )
         .scaleEffect(hovering ? 1.04 : 1, anchor: .top)
         .animation(.easeOut(duration: 0.16), value: hovering)
@@ -429,52 +420,55 @@ struct ClotheslineKnotView: View {
   }
 }
 
-// MARK: - 金属衣夹
+// MARK: - 水晶金属衣夹
 
 struct ClothespinView: View {
   var pinned: Bool = false
 
-  private let silver = LinearGradient(
+  private let crystalMetal = LinearGradient(
     stops: [
-      .init(color: Color(white: 0.70), location: 0),
-      .init(color: Color(white: 0.94), location: 0.35),
-      .init(color: Color(white: 0.82), location: 0.65),
-      .init(color: Color(white: 0.62), location: 1),
+      .init(color: Color.white.opacity(0.86), location: 0),
+      .init(color: Color(white: 0.88).opacity(0.74), location: 0.45),
+      .init(color: Color(white: 0.72).opacity(0.78), location: 1),
     ],
     startPoint: .leading,
     endPoint: .trailing
   )
 
-  private let spaceGrey = LinearGradient(
-    stops: [
-      .init(color: Color(white: 0.30), location: 0),
-      .init(color: Color(white: 0.47), location: 0.35),
-      .init(color: Color(white: 0.38), location: 0.65),
-      .init(color: Color(white: 0.24), location: 1),
-    ],
-    startPoint: .leading,
-    endPoint: .trailing
-  )
+  private var pinnedBlueTint: LinearGradient {
+    LinearGradient(
+      stops: [
+        .init(color: ToolboxGlassTheme.swiftUIAccentBlue.opacity(0.42), location: 0),
+        .init(color: Color.white.opacity(0.68), location: 0.42),
+        .init(color: ToolboxGlassTheme.swiftUIAccentBlue.opacity(0.56), location: 1),
+      ],
+      startPoint: .leading,
+      endPoint: .trailing
+    )
+  }
 
   var body: some View {
     RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-      .fill(pinned ? spaceGrey : silver)
+      .fill(pinned ? pinnedBlueTint : crystalMetal)
       .frame(width: 9, height: 26)
       .overlay(
         RoundedRectangle(cornerRadius: 3.5, style: .continuous)
           .stroke(
             LinearGradient(
-              colors: [Color.white.opacity(pinned ? 0.45 : 0.9), Color.black.opacity(0.18)],
+              colors: [
+                Color.white.opacity(0.85),
+                pinned ? ToolboxGlassTheme.swiftUIAccentBlue.opacity(0.55) : Color.black.opacity(0.16),
+              ],
               startPoint: .top,
               endPoint: .bottom
             ),
-            lineWidth: 0.6
+            lineWidth: 0.7
           )
       )
       .overlay(alignment: .top) {
         Capsule()
-          .fill(Color.black.opacity(pinned ? 0.55 : 0.32))
-          .frame(width: 5, height: 1.4)
+          .fill(pinned ? ToolboxGlassTheme.swiftUIAccentBlue.opacity(0.85) : Color.black.opacity(0.28))
+          .frame(width: 5, height: 1.5)
           .padding(.top, 8.5)
       }
       .allowsHitTesting(false)
@@ -527,28 +521,13 @@ struct ClipboardCardItemView: View {
 
       cardContent
         .frame(width: contentSize.width, height: contentSize.height)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-          RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
-        )
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .padding(4)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-          RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .stroke(
-              LinearGradient(
-                colors: [Color.white.opacity(0.55), Color.white.opacity(0.12)],
-                startPoint: .top,
-                endPoint: .bottom
-              ),
-              lineWidth: 0.75
-            )
-        )
+        .toolboxGlassBackground(cornerRadius: 14, style: .regular)
         .overlay {
           if selected {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-              .strokeBorder(Color.accentColor, lineWidth: 2.5)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+              .strokeBorder(ToolboxGlassTheme.swiftUIAccentBlue, lineWidth: 2.5)
               .allowsHitTesting(false)
           }
         }
@@ -557,10 +536,19 @@ struct ClipboardCardItemView: View {
         .overlay(alignment: .topLeading) {
           Image(systemName: item.isPinned ? "pin.slash" : "xmark")
             .font(.system(size: 8, weight: .bold))
-            .foregroundStyle(.primary)
+            .foregroundStyle(ToolboxGlassTheme.swiftUILabelPrimary)
             .frame(width: 20, height: 20)
-            .background(.ultraThinMaterial, in: Circle())
-            .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 0.5))
+            .background(
+              Circle()
+                .fill(
+                  LinearGradient(
+                    colors: [ToolboxGlassTheme.swiftUIClearControlTop, ToolboxGlassTheme.swiftUIClearControlBottom],
+                    startPoint: .top,
+                    endPoint: .bottom
+                  )
+                )
+                .overlay(Circle().strokeBorder(ToolboxGlassTheme.swiftUIClearControlBorder, lineWidth: 0.75))
+            )
             .padding(3)
             .opacity(hovering && !dragging ? 1 : 0)
             .scaleEffect(hovering ? 1 : 0.6)
@@ -617,12 +605,11 @@ struct ClipboardCardItemView: View {
           if copied {
             Label("已复制", systemImage: "checkmark")
               .font(.system(size: 11, weight: .semibold))
-              .foregroundStyle(.primary)
+              .foregroundStyle(ToolboxGlassTheme.swiftUILabelPrimary)
               .fixedSize()
               .padding(.horizontal, 10)
               .padding(.vertical, 4.5)
-              .background(.ultraThinMaterial, in: Capsule())
-              .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 0.5))
+              .toolboxGlassBackground(cornerRadius: 12, style: .regular)
               .offset(y: 16)
               .transition(.opacity.combined(with: .offset(y: -4)))
           }
@@ -680,86 +667,86 @@ struct ClipboardCardItemView: View {
   }
 }
 
-// MARK: - 备忘录撕纸便签卡片
+// MARK: - 水晶霜玻璃内容卡片
 
 struct ClipboardNoteCardView: View {
   let item: ClipboardItem
   let width: CGFloat
   let height: CGFloat?
 
-  @Environment(\.colorScheme) private var scheme
   private var u: CGFloat { max(0.75, width / 136) }
-  private var dark: Bool { scheme == .dark }
+
+  /// 极克制清透半透明分类顶条：文本=淡蓝、链接=淡青、代码=淡紫
+  private var categoryStripColor: Color {
+    if item.kind == .link {
+      return Color(red: 0.22, green: 0.78, blue: 0.90).opacity(0.34)
+    } else if item.isCode {
+      return Color(red: 0.66, green: 0.44, blue: 0.94).opacity(0.30)
+    } else {
+      return ToolboxGlassTheme.swiftUIAccentBlue.opacity(0.26)
+    }
+  }
+
+  private var linkAccentColor: Color {
+    Color(red: 0.16, green: 0.68, blue: 0.85)
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      LinearGradient(
-        colors: [
-          Color(red: 1, green: 0.886, blue: 0.49),
-          Color(red: 0.973, green: 0.788, blue: 0.235),
-        ],
-        startPoint: .top,
-        endPoint: .bottom
-      )
-      .frame(height: 8.5 * u)
+      Rectangle()
+        .fill(categoryStripColor)
+        .frame(height: 5.5 * u)
 
-      // 虚线撕口
-      Path { p in
-        p.move(to: CGPoint(x: 6 * u, y: 2 * u))
-        p.addLine(to: CGPoint(x: width - 6 * u, y: 2 * u))
-      }
-      .stroke(
-        dark ? Color(white: 0.42) : Color(red: 0.78, green: 0.76, blue: 0.71),
-        style: StrokeStyle(lineWidth: 1.2 * u, lineCap: .round, dash: [0, 3.2 * u])
-      )
-      .frame(height: 3.5 * u)
+      Rectangle()
+        .fill(ToolboxGlassTheme.swiftUISubtleDivider)
+        .frame(height: 0.5)
 
       VStack(alignment: .leading, spacing: 3 * u) {
         if item.kind == .link {
           HStack(spacing: 4 * u) {
             Image(systemName: "link")
               .font(.system(size: 9.5 * u, weight: .semibold))
-              .foregroundStyle(dark ? Color(red: 0.9, green: 0.706, blue: 0.133) : Color(red: 0.788, green: 0.604, blue: 0))
+              .foregroundStyle(linkAccentColor)
             Text(item.previewTitle.isEmpty ? "网页链接" : item.previewTitle)
               .font(.system(size: 11 * u, weight: .bold))
-              .foregroundStyle(dark ? Color(white: 0.96) : Color(white: 0.11))
+              .foregroundStyle(ToolboxGlassTheme.swiftUILabelPrimary)
               .lineLimit(1)
           }
           if !item.linkPath.isEmpty {
             Text(item.linkPath)
               .font(.system(size: 8.5 * u))
-              .foregroundStyle(dark ? Color.white.opacity(0.6) : Color(white: 0.45))
+              .foregroundStyle(ToolboxGlassTheme.swiftUILabelSecondary)
               .lineLimit(2)
               .truncationMode(.middle)
           } else {
             Text(item.previewBody)
               .font(.system(size: 8 * u))
-              .foregroundStyle(dark ? Color.white.opacity(0.6) : Color(white: 0.45))
+              .foregroundStyle(ToolboxGlassTheme.swiftUILabelSecondary)
               .lineLimit(2)
               .truncationMode(.middle)
           }
         } else if item.isCode {
           Text(item.previewBody)
             .font(.system(size: 7.5 * u, design: .monospaced))
-            .foregroundStyle(dark ? Color(white: 0.94) : Color(white: 0.12))
+            .foregroundStyle(ToolboxGlassTheme.swiftUILabelPrimary)
             .lineSpacing(1.2 * u)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(4.5 * u)
             .background(
               RoundedRectangle(cornerRadius: 4 * u, style: .continuous)
-                .fill(dark ? Color(white: 0.17) : Color(red: 0.95, green: 0.95, blue: 0.97))
+                .fill(ToolboxGlassTheme.swiftUIPlainWellFill)
             )
         } else {
           if !item.previewTitle.isEmpty {
             Text(item.previewTitle)
               .font(.system(size: (item.previewBody.isEmpty ? 12 : 10.5) * u, weight: .bold))
-              .foregroundStyle(dark ? Color(white: 0.96) : Color(white: 0.11))
+              .foregroundStyle(ToolboxGlassTheme.swiftUILabelPrimary)
               .lineLimit(item.previewBody.isEmpty ? 4 : 2)
           }
           if !item.previewBody.isEmpty {
             Text(item.previewBody)
               .font(.system(size: (item.previewTitle.isEmpty ? 9.5 : 8.5) * u))
-              .foregroundStyle(dark ? Color.white.opacity(0.75) : Color(white: 0.24))
+              .foregroundStyle(ToolboxGlassTheme.swiftUILabelSecondary)
               .lineSpacing(1 * u)
           }
         }
@@ -768,15 +755,14 @@ struct ClipboardNoteCardView: View {
 
         Text(item.relativeTimeText)
           .font(.system(size: 7.2 * u))
-          .foregroundStyle(Color(red: 0.557, green: 0.557, blue: 0.576))
+          .foregroundStyle(ToolboxGlassTheme.swiftUILabelMuted)
           .lineLimit(1)
       }
-      .padding(.top, 4 * u)
+      .padding(.top, 5 * u)
       .padding(.horizontal, 8.5 * u)
       .padding(.bottom, 6.5 * u)
     }
     .frame(width: width, height: height, alignment: .top)
-    .background(dark ? Color(white: 0.118) : Color.white)
   }
 }
 

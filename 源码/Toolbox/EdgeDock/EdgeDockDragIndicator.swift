@@ -19,15 +19,15 @@ final class EdgeDockDragIndicator {
 
   /// 配色：默认冰蓝（吸附接近中）与暖金（吸附就绪）。
   private enum Palette {
-    static let glow = NSColor(calibratedRed: 90/255, green: 200/255, blue: 250/255, alpha: 0.16)
-    static let glowShadow = NSColor(calibratedRed: 90/255, green: 200/255, blue: 250/255, alpha: 0.72)
-    static let core = NSColor(calibratedRed: 221/255, green: 245/255, blue: 1, alpha: 0.96)
-    static let coreShadow = NSColor(calibratedRed: 90/255, green: 200/255, blue: 250/255, alpha: 0.9)
+    static let glow = NSColor(srgbRed: 90/255, green: 200/255, blue: 250/255, alpha: 0.16)
+    static let glowShadow = NSColor(srgbRed: 90/255, green: 200/255, blue: 250/255, alpha: 0.72)
+    static let core = NSColor(srgbRed: 221/255, green: 245/255, blue: 1, alpha: 0.96)
+    static let coreShadow = NSColor(srgbRed: 90/255, green: 200/255, blue: 250/255, alpha: 0.9)
 
-    static let readyGlow = NSColor(calibratedRed: 1, green: 0.84, blue: 0.36, alpha: 0.26)
-    static let readyGlowShadow = NSColor(calibratedRed: 1, green: 0.72, blue: 0.28, alpha: 0.88)
-    static let readyCore = NSColor(calibratedRed: 1, green: 0.96, blue: 0.82, alpha: 0.98)
-    static let readyCoreShadow = NSColor(calibratedRed: 1, green: 0.66, blue: 0.24, alpha: 0.92)
+    static let readyGlow = NSColor(srgbRed: 1, green: 0.84, blue: 0.36, alpha: 0.26)
+    static let readyGlowShadow = NSColor(srgbRed: 1, green: 0.72, blue: 0.28, alpha: 0.88)
+    static let readyCore = NSColor(srgbRed: 1, green: 0.96, blue: 0.82, alpha: 0.98)
+    static let readyCoreShadow = NSColor(srgbRed: 1, green: 0.66, blue: 0.24, alpha: 0.92)
   }
 
   private enum AnimationKeys {
@@ -279,7 +279,7 @@ final class EdgeDockDragIndicator {
     let rippleRect = CGRect(x: -rippleSize/2, y: -rippleSize/2, width: rippleSize, height: rippleSize)
     rippleLayer.path = CGPath(ellipseIn: rippleRect, transform: nil)
     rippleLayer.fillColor = NSColor.clear.cgColor
-    rippleLayer.strokeColor = NSColor(calibratedRed: 90/255, green: 200/255, blue: 250/255, alpha: 0.6).cgColor
+    rippleLayer.strokeColor = NSColor(srgbRed: 90/255, green: 200/255, blue: 250/255, alpha: 0.6).cgColor
     rippleLayer.lineWidth = 3
     rippleLayer.position = CGPoint(x: windowSize / 2, y: windowSize / 2)
 

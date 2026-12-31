@@ -7,28 +7,28 @@ struct PermissionGuideView: View {
 
   var body: some View {
     VStack(spacing: 12) {
-      glassCard {
+      GlassCard {
         VStack(spacing: 12) {
           permissionRow(
             icon: accessibilityService.isAccessibilityTrusted ? "checkmark.circle.fill" : "xmark.circle.fill",
-            iconColor: accessibilityService.isAccessibilityTrusted ? .green : .red,
+            iconColor: accessibilityService.isAccessibilityTrusted ? ToolboxGlassTheme.swiftUISwitchGreen : ToolboxGlassTheme.swiftUIDangerRed,
             label: accessibilityService.isAccessibilityTrusted ? "辅助功能权限已开启" : "辅助功能权限未开启"
           )
 
           permissionRow(
             icon: accessibilityService.isScreenRecordingGranted ? "checkmark.circle.fill" : "xmark.circle.fill",
-            iconColor: accessibilityService.isScreenRecordingGranted ? .green : .red,
+            iconColor: accessibilityService.isScreenRecordingGranted ? ToolboxGlassTheme.swiftUISwitchGreen : ToolboxGlassTheme.swiftUIDangerRed,
             label: accessibilityService.isScreenRecordingGranted ? "屏幕录制权限已开启" : "屏幕录制权限未开启"
           )
         }
         .padding(16)
       }
 
-      glassCard {
+      GlassCard {
         VStack(spacing: 12) {
           Text("本应用需要辅助功能权限（拦截快捷键）和屏幕录制权限（获取窗口标题）才能正常工作。")
             .font(.system(size: 11))
-            .foregroundColor(.white)
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
             .fixedSize(horizontal: false, vertical: true)
 
           VStack(spacing: 8) {
@@ -37,16 +37,14 @@ struct PermissionGuideView: View {
             }) {
               Text(accessibilityService.isAccessibilityTrusted ? "辅助功能已授权" : "打开辅助功能设置")
                 .font(.system(size: 12, weight: .medium))
-                .foregroundColor(.white)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
             }
-            .buttonStyle(.plain)
-            .background(
-              RoundedRectangle(cornerRadius: 8)
-                .fill(accessibilityService.isAccessibilityTrusted
-                      ? Color.green.opacity(0.2)
-                      : Color.white.opacity(0.08))
+            .buttonStyle(
+              .toolboxGlass(
+                accessibilityService.isAccessibilityTrusted ? .clear : .tinted(ToolboxGlassTheme.swiftUIAccentBlue),
+                cornerRadius: 8
+              )
             )
             .disabled(accessibilityService.isAccessibilityTrusted)
 
@@ -58,23 +56,23 @@ struct PermissionGuideView: View {
             }) {
               Text(accessibilityService.isScreenRecordingGranted ? "屏幕录制已授权" : "打开屏幕录制设置")
                 .font(.system(size: 12, weight: .medium))
-                .foregroundColor(.white)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
             }
-            .buttonStyle(.plain)
-            .background(
-              RoundedRectangle(cornerRadius: 8)
-                .fill(accessibilityService.isScreenRecordingGranted
-                      ? Color.green.opacity(0.2)
-                      : Color.white.opacity(0.08))
+            .buttonStyle(
+              .toolboxGlass(
+                (!accessibilityService.isScreenRecordingGranted && accessibilityService.isAccessibilityTrusted)
+                  ? .tinted(ToolboxGlassTheme.swiftUIAccentBlue)
+                  : .clear,
+                cornerRadius: 8
+              )
             )
             .disabled(accessibilityService.isScreenRecordingGranted)
 
             if showScreenRecordingGuide && !accessibilityService.isScreenRecordingGranted {
               Text("请在打开的设置页面中点击左下角的「+」按钮，找到「工具箱」并勾选；若勾选后仍未生效，请退出工具箱后重新打开。")
                 .font(.system(size: 11))
-                .foregroundColor(.orange.opacity(0.9))
+                .foregroundColor(ToolboxGlassTheme.swiftUIWarningOrange)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 4)
             }
@@ -84,10 +82,11 @@ struct PermissionGuideView: View {
               accessibilityService.checkScreenRecordingPermission()
             }) {
               Text("刷新检测")
-                .font(.system(size: 11))
-                .foregroundColor(.white)
+                .font(.system(size: 11, weight: .medium))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.toolboxGlass(.subtle))
           }
         }
         .padding(16)
@@ -100,22 +99,10 @@ struct PermissionGuideView: View {
       Image(systemName: icon)
         .foregroundColor(iconColor)
         .font(.system(size: 14))
-          Text(label)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundColor(.white)
+      Text(label)
+        .font(.system(size: 12, weight: .medium))
+        .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
       Spacer()
     }
-  }
-
-  private func glassCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-    content()
-      .background(
-        RoundedRectangle(cornerRadius: 14)
-          .fill(Color.black.opacity(0.4))
-          .overlay(
-            RoundedRectangle(cornerRadius: 14)
-              .stroke(Color.white.opacity(0.1), lineWidth: 0.5)
-          )
-      )
   }
 }

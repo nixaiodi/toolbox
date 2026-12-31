@@ -809,7 +809,7 @@ private final class EdgeDockOrbContentView: NSView {
 
     ballLayer.frame = CGRect(x: inset, y: inset, width: body, height: body)
     ballLayer.cornerRadius = body / 2
-    ballLayer.backgroundColor = NSColor(calibratedRed: 22/255, green: 24/255, blue: 32/255, alpha: 0.92).cgColor
+    ballLayer.backgroundColor = NSColor(srgbRed: 22/255, green: 24/255, blue: 32/255, alpha: 0.90).cgColor
     ballLayer.borderWidth = 1.0
     ballLayer.borderColor = NSColor.white.withAlphaComponent(0.24).cgColor
     layer?.addSublayer(ballLayer)
@@ -818,7 +818,7 @@ private final class EdgeDockOrbContentView: NSView {
     ringLayer.frame = ballLayer.bounds
     ringLayer.path = CGPath(ellipseIn: ringRect, transform: nil)
     ringLayer.fillColor = nil
-    ringLayer.strokeColor = NSColor(calibratedRed: 111/255, green: 211/255, blue: 1, alpha: 0.55).cgColor
+    ringLayer.strokeColor = ToolboxGlassTheme.accentBlue.withAlphaComponent(0.65).cgColor
     ringLayer.lineWidth = 1.6
     ballLayer.addSublayer(ringLayer)
 
@@ -828,9 +828,9 @@ private final class EdgeDockOrbContentView: NSView {
     let badgeSize: CGFloat = 16
     badgeLayer.frame = badgeFrame(for: .none)
     badgeLayer.cornerRadius = badgeSize / 2
-    badgeLayer.backgroundColor = NSColor(calibratedRed: 10/255, green: 132/255, blue: 1, alpha: 0.95).cgColor
+    badgeLayer.backgroundColor = ToolboxGlassTheme.accentBlue.cgColor
     badgeLayer.borderWidth = 1
-    badgeLayer.borderColor = NSColor(calibratedRed: 12/255, green: 16/255, blue: 24/255, alpha: 0.9).cgColor
+    badgeLayer.borderColor = NSColor(srgbRed: 12/255, green: 16/255, blue: 24/255, alpha: 0.9).cgColor
     layer?.addSublayer(badgeLayer)
 
     badgeTextLayer.frame = CGRect(x: 0, y: 2, width: badgeSize, height: badgeSize - 3)
@@ -987,8 +987,8 @@ private final class EdgeDockOrbBubbleContentView: NSView {
 
   private(set) var isMouseInside = false
 
-  private let glassBackgroundView = NSVisualEffectView()
-  private let tintOverlayView = NSView()
+  private var backdropView: NSView!
+  private var contentHost: NSView!
   private let headerLabel = NSTextField(labelWithString: "已收纳窗口")
   private let countLabel = NSTextField(labelWithString: "")
   private let undockAllButton = NSButton()
@@ -997,57 +997,50 @@ private final class EdgeDockOrbBubbleContentView: NSView {
   private var rowViews: [EdgeDockOrbRowView] = []
   private var rowViewsByID: [String: EdgeDockOrbRowView] = [:]
   private var hoveredEntry: DockedWindowEntry?
+  private var isUndockAllHovered = false
 
   override init(frame frameRect: NSRect) {
     super.init(frame: frameRect)
     wantsLayer = true
-    layer?.cornerRadius = 14
-    layer?.masksToBounds = true
-    layer?.borderWidth = 0.75
-    layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
 
-    glassBackgroundView.material = .hudWindow
-    glassBackgroundView.blendingMode = .withinWindow
-    glassBackgroundView.state = .active
-    glassBackgroundView.appearance = NSAppearance(named: .darkAqua)
-    glassBackgroundView.autoresizingMask = [.width, .height]
-    glassBackgroundView.frame = bounds
-    addSubview(glassBackgroundView)
-
-    tintOverlayView.wantsLayer = true
-    tintOverlayView.layer?.backgroundColor = NSColor(calibratedRed: 22/255, green: 22/255, blue: 29/255, alpha: 0.68).cgColor
-    tintOverlayView.autoresizingMask = [.width, .height]
-    tintOverlayView.frame = bounds
-    addSubview(tintOverlayView)
+    let glass = ToolboxGlass.installGlass(
+      in: self,
+      cornerRadius: 14,
+      style: .clear,
+      tint: nil,
+      interactive: true
+    )
+    backdropView = glass.backdrop
+    contentHost = glass.contentHost
 
     headerLabel.font = .systemFont(ofSize: 11, weight: .semibold)
-    headerLabel.textColor = NSColor.white.withAlphaComponent(0.82)
-    addSubview(headerLabel)
+    headerLabel.textColor = ToolboxGlassTheme.labelPrimary
+    contentHost.addSubview(headerLabel)
 
     countLabel.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
-    countLabel.textColor = NSColor(calibratedRed: 111/255, green: 211/255, blue: 1, alpha: 0.9)
+    countLabel.textColor = ToolboxGlassTheme.accentBlue
     countLabel.alignment = .left
-    addSubview(countLabel)
+    contentHost.addSubview(countLabel)
 
     undockAllButton.title = "全部解除"
     undockAllButton.bezelStyle = .inline
     undockAllButton.isBordered = false
     undockAllButton.wantsLayer = true
     undockAllButton.layer?.cornerRadius = 5
-    undockAllButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.08).cgColor
+    undockAllButton.layer?.backgroundColor = ToolboxGlassTheme.plainWellFill.cgColor
     undockAllButton.font = .systemFont(ofSize: 10, weight: .medium)
-    undockAllButton.contentTintColor = NSColor.white.withAlphaComponent(0.8)
+    undockAllButton.contentTintColor = ToolboxGlassTheme.labelPrimary
     undockAllButton.target = self
     undockAllButton.action = #selector(handleUndockAllClick)
     undockAllButton.toolTip = "全部恢复并解除吸附"
-    addSubview(undockAllButton)
+    contentHost.addSubview(undockAllButton)
 
     scrollView.drawsBackground = false
     scrollView.hasVerticalScroller = true
     scrollView.autohidesScrollers = true
     scrollView.borderType = .noBorder
     scrollView.documentView = listContainer
-    addSubview(scrollView)
+    contentHost.addSubview(scrollView)
   }
 
   required init?(coder: NSCoder) { return nil }
@@ -1065,20 +1058,49 @@ private final class EdgeDockOrbBubbleContentView: NSView {
       owner: self,
       userInfo: nil
     ))
+    addTrackingArea(NSTrackingArea(
+      rect: .zero,
+      options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+      owner: self,
+      userInfo: ["undockAll": true]
+    ))
+    if !undockAllButton.isHidden {
+      undockAllButton.trackingAreas.forEach { undockAllButton.removeTrackingArea($0) }
+      undockAllButton.addTrackingArea(NSTrackingArea(
+        rect: .zero,
+        options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+        owner: self,
+        userInfo: ["undockAll": true]
+      ))
+    }
   }
 
   override func mouseEntered(with event: NSEvent) {
+    if event.trackingArea?.userInfo?["undockAll"] != nil {
+      isUndockAllHovered = true
+      undockAllButton.layer?.backgroundColor = ToolboxGlassTheme.labelPrimary.withAlphaComponent(0.14).cgColor
+      return
+    }
     isMouseInside = true
     onHoverChanged?(true)
   }
 
   override func mouseExited(with event: NSEvent) {
+    if event.trackingArea?.userInfo?["undockAll"] != nil {
+      isUndockAllHovered = false
+      undockAllButton.layer?.backgroundColor = ToolboxGlassTheme.plainWellFill.cgColor
+      return
+    }
     isMouseInside = false
     clearHover()
     onHoverChanged?(false)
   }
 
   func clearHover() {
+    if isUndockAllHovered {
+      isUndockAllHovered = false
+      undockAllButton.layer?.backgroundColor = ToolboxGlassTheme.plainWellFill.cgColor
+    }
     if let prev = hoveredEntry {
       hoveredEntry = nil
       onItemUnhover?(prev)
@@ -1089,8 +1111,8 @@ private final class EdgeDockOrbBubbleContentView: NSView {
   func updateEntries(_ entries: [DockedWindowEntry], scrollToTop: Bool) {
     let w = bounds.width
     let h = bounds.height
-    glassBackgroundView.frame = bounds
-    tintOverlayView.frame = bounds
+    backdropView.frame = bounds
+    contentHost.frame = bounds
 
     let headerH = EdgeDockOrbPolicy.bubbleHeaderHeight
     headerLabel.frame = NSRect(x: 12, y: h - headerH + 6, width: 68, height: 16)
@@ -1255,7 +1277,7 @@ private final class EdgeDockOrbRowView: NSView {
     guard hovered != isHovered else { return }
     isHovered = hovered
     layer?.backgroundColor = hovered
-      ? NSColor.white.withAlphaComponent(0.11).cgColor
+      ? ToolboxGlassTheme.plainWellFill.cgColor
       : NSColor.clear.cgColor
     undockButton.isHidden = !hovered
   }
@@ -1268,17 +1290,17 @@ private final class EdgeDockOrbRowView: NSView {
     addSubview(iconView)
 
     appLabel.font = .systemFont(ofSize: 12, weight: .medium)
-    appLabel.textColor = .white
+    appLabel.textColor = ToolboxGlassTheme.labelPrimary
     appLabel.lineBreakMode = .byTruncatingTail
     addSubview(appLabel)
 
     subLabel.font = .systemFont(ofSize: 10, weight: .regular)
-    subLabel.textColor = NSColor.white.withAlphaComponent(0.55)
+    subLabel.textColor = ToolboxGlassTheme.labelSecondary
     subLabel.lineBreakMode = .byTruncatingTail
     addSubview(subLabel)
 
     lockedBadge.font = .systemFont(ofSize: 9.5, weight: .medium)
-    lockedBadge.textColor = NSColor(calibratedRed: 111/255, green: 211/255, blue: 1, alpha: 0.95)
+    lockedBadge.textColor = ToolboxGlassTheme.accentBlue
     lockedBadge.alignment = .right
     addSubview(lockedBadge)
 
@@ -1287,9 +1309,9 @@ private final class EdgeDockOrbRowView: NSView {
     undockButton.isBordered = false
     undockButton.wantsLayer = true
     undockButton.layer?.cornerRadius = 11
-    undockButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.12).cgColor
+    undockButton.layer?.backgroundColor = ToolboxGlassTheme.plainWellFill.cgColor
     undockButton.font = .systemFont(ofSize: 13, weight: .semibold)
-    undockButton.contentTintColor = NSColor.white.withAlphaComponent(0.85)
+    undockButton.contentTintColor = ToolboxGlassTheme.labelPrimary
     undockButton.target = self
     undockButton.action = #selector(handleUndockClick)
     undockButton.toolTip = "解除吸附"

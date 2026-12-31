@@ -169,6 +169,7 @@ class CleaningModeController: EventHandler {
       if unlockedByGesture {
         overlay.showUnlocked()
       } else if wasActive {
+        overlay.holdDidEnd()
         overlay.orderOut(nil)
         overlayWindow = nil
       }

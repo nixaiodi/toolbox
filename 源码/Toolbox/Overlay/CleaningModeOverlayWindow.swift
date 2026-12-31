@@ -167,6 +167,11 @@ class CleaningModeOverlayWindow: NSWindow {
     progressTimer = nil
   }
 
+  deinit {
+    progressTimer?.invalidate()
+    dismissWorkItem?.cancel()
+  }
+
   private func scheduleDismiss(after seconds: TimeInterval) {
     let item = DispatchWorkItem { [weak self] in
       guard let self else { return }
@@ -202,7 +207,7 @@ struct CleaningModeHUDView: View {
   @ObservedObject var model: CleaningModeHUDModel
 
   /// 与 GlassToggle 一致的品牌绿
-  private static let accentGreen = Color(red: 0.188, green: 0.82, blue: 0.345)
+  private static let swiftUIAccentGreen = ToolboxGlassTheme.swiftUISwitchGreen
 
   var body: some View {
     HStack(spacing: 18) {
@@ -212,7 +217,7 @@ struct CleaningModeHUDView: View {
       VStack(alignment: .leading, spacing: 5) {
         Text(model.title)
           .font(.system(size: 14, weight: .semibold))
-          .foregroundColor(.white)
+          .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
 
         Text(model.subtitle)
           .font(.system(size: 11))
@@ -223,36 +228,39 @@ struct CleaningModeHUDView: View {
     }
     .padding(.horizontal, 24)
     .padding(.vertical, 20)
-    .background(
-      RoundedRectangle(cornerRadius: 22)
-        .fill(Color.black.opacity(0.42))
-        .background(BlurView().clipShape(RoundedRectangle(cornerRadius: 22)))
-        .overlay(
-          RoundedRectangle(cornerRadius: 22)
-            .stroke(borderColor, lineWidth: 1)
-        )
-    )
-    .preferredColorScheme(.dark)
+    .toolboxGlassBackground(cornerRadius: 22, style: .regular)
+    .overlay {
+      if shouldShowAccentBorder {
+        RoundedRectangle(cornerRadius: 22, style: .continuous)
+          .strokeBorder(borderColor, lineWidth: 0.9)
+      }
+    }
     .animation(.easeInOut(duration: 0.18), value: model.phase)
     .animation(.easeInOut(duration: 0.18), value: model.secureWarning)
+  }
+
+  /// macOS 14/15 回退层自带常规边框；仅在警告/解锁/拒绝状态或 macOS 26+ 时叠加外框
+  private var shouldShowAccentBorder: Bool {
+    if #available(macOS 26.0, *) { return true }
+    return model.phase != .locked || model.secureWarning
   }
 
   private var subtitleColor: Color {
     switch model.phase {
     case .locked:
-      return model.secureWarning ? Color(red: 1.0, green: 0.78, blue: 0.36) : .white.opacity(0.62)
+      return model.secureWarning ? ToolboxGlassTheme.swiftUIWarningOrange : ToolboxGlassTheme.swiftUILabelSecondary
     case .unlocked:
-      return Self.accentGreen
+      return Self.swiftUIAccentGreen
     case .refused:
-      return Color(red: 1.0, green: 0.78, blue: 0.36)
+      return ToolboxGlassTheme.swiftUIWarningOrange
     }
   }
 
   private var borderColor: Color {
     switch model.phase {
-    case .locked: return Color.white.opacity(model.secureWarning ? 0.28 : 0.15)
-    case .unlocked: return Self.accentGreen.opacity(0.55)
-    case .refused: return Color(red: 1.0, green: 0.78, blue: 0.36).opacity(0.5)
+    case .locked: return model.secureWarning ? ToolboxGlassTheme.swiftUIWarningOrange.opacity(0.45) : ToolboxGlassTheme.swiftUIPanelBorder
+    case .unlocked: return Self.swiftUIAccentGreen.opacity(0.55)
+    case .refused: return ToolboxGlassTheme.swiftUIWarningOrange.opacity(0.5)
     }
   }
 
@@ -260,7 +268,7 @@ struct CleaningModeHUDView: View {
   private var progressRing: some View {
     ZStack {
       Circle()
-        .stroke(Color.white.opacity(0.14), lineWidth: 5)
+        .stroke(ToolboxGlassTheme.swiftUISubtleDivider, lineWidth: 5)
 
       Circle()
         .trim(from: 0, to: CGFloat(max(model.progress, model.phase == .unlocked ? 1 : 0)))
@@ -270,13 +278,13 @@ struct CleaningModeHUDView: View {
 
       Text("⌘L")
         .font(.system(size: 12, weight: .medium, design: .monospaced))
-        .foregroundColor(.white.opacity(model.holdActive || model.phase == .unlocked ? 0.95 : 0.45))
+        .foregroundColor(model.holdActive || model.phase == .unlocked ? ToolboxGlassTheme.swiftUILabelPrimary : ToolboxGlassTheme.swiftUILabelMuted)
     }
   }
 
   private var ringColor: Color {
     model.phase == .refused
-      ? Color(red: 1.0, green: 0.78, blue: 0.36)
-      : Self.accentGreen
+      ? ToolboxGlassTheme.swiftUIWarningOrange
+      : Self.swiftUIAccentGreen
   }
 }

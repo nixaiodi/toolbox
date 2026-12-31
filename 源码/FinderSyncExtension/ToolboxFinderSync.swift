@@ -326,12 +326,7 @@ final class ToolboxFinderSync: FIFinderSync {
 
     // 主应用运行中时交由非沙盒主应用执行移动（支持跨目录与受保护目录）
     if isHostAppRunning() {
-      DistributedNotificationCenter.default().postNotificationName(
-        Notification.Name(FinderEnhancementPolicy.requestExecuteCutMoveNotification),
-        object: targetDir.path,
-        userInfo: nil,
-        deliverImmediately: true
-      )
+      FinderCutStateStore.postMovePasteRequest(directoryPath: targetDir.path)
       return
     }
 

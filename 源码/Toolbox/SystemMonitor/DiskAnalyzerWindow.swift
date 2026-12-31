@@ -6,22 +6,22 @@
 import AppKit
 import SwiftUI
 
-/// 磁盘分析统一配色板（深色毛玻璃下高辨识度、柔和协调）
+/// 磁盘分析统一配色板（明暗玻璃下均柔和清透、高辨识度）
 private enum DiskPalette {
   static let colors: [Color] = [
-    Color(red: 0.29, green: 0.62, blue: 1.00), // 蓝
-    Color(red: 0.22, green: 0.78, blue: 0.72), // 青绿
-    Color(red: 0.98, green: 0.65, blue: 0.22), // 暖橙
-    Color(red: 0.66, green: 0.48, blue: 0.98), // 紫
-    Color(red: 0.96, green: 0.40, blue: 0.50), // 粉红
-    Color(red: 0.42, green: 0.80, blue: 0.36), // 鲜绿
-    Color(red: 0.96, green: 0.80, blue: 0.26), // 亮黄
-    Color(red: 0.30, green: 0.75, blue: 0.95), // 天蓝
-    Color(red: 0.92, green: 0.52, blue: 0.34), // 珊瑚
-    Color(red: 0.58, green: 0.70, blue: 0.95), // 淡蓝紫
+    Color(red: 0.24, green: 0.56, blue: 0.96).opacity(0.88), // 蓝
+    Color(red: 0.18, green: 0.72, blue: 0.68).opacity(0.88), // 青绿
+    Color(red: 0.95, green: 0.60, blue: 0.18).opacity(0.88), // 暖橙
+    Color(red: 0.60, green: 0.44, blue: 0.94).opacity(0.88), // 紫
+    Color(red: 0.92, green: 0.36, blue: 0.46).opacity(0.88), // 粉红
+    Color(red: 0.34, green: 0.74, blue: 0.32).opacity(0.88), // 鲜绿
+    Color(red: 0.92, green: 0.74, blue: 0.22).opacity(0.88), // 亮黄
+    Color(red: 0.26, green: 0.68, blue: 0.90).opacity(0.88), // 天蓝
+    Color(red: 0.88, green: 0.48, blue: 0.30).opacity(0.88), // 珊瑚
+    Color(red: 0.52, green: 0.64, blue: 0.90).opacity(0.88), // 淡蓝紫
   ]
 
-  static let otherColor = Color.white.opacity(0.28)
+  static let otherColor = ToolboxGlassTheme.swiftUILabelMuted
 
   static func color(for index: Int) -> Color {
     if index < 0 { return otherColor }
@@ -58,6 +58,7 @@ final class DiskAnalyzerViewModel: ObservableObject {
   @Published var pendingPermanentDeleteNode: DiskNode?
 
   private var activeScanner: DiskAnalyzerScanner?
+  private var scanToken = UUID()
   private var lastScanRootPath: String?
 
   init() {
@@ -87,7 +88,7 @@ final class DiskAnalyzerViewModel: ObservableObject {
   }
 
   func startScan(path: String) {
-    cancelScan()
+    cancelScan(invalidateToken: true)
     statusBanner = nil
     hoveredSliceID = nil
     hoveredNodeID = nil
@@ -97,13 +98,16 @@ final class DiskAnalyzerViewModel: ObservableObject {
 
     let scanner = DiskAnalyzerScanner()
     activeScanner = scanner
+    let token = UUID()
+    scanToken = token
 
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       let result = scanner.scan(rootPath: path) { snap in
+        guard self?.scanToken == token else { return }
         self?.progress = snap
       }
       DispatchQueue.main.async {
-        guard let self else { return }
+        guard let self, self.scanToken == token else { return }
         self.activeScanner = nil
         self.rootNode = result.rootNode
         self.elapsedSeconds = result.elapsedSeconds
@@ -115,8 +119,15 @@ final class DiskAnalyzerViewModel: ObservableObject {
     }
   }
 
-  func cancelScan() {
+  /// 停止扫描：`invalidateToken == false` 时保留当前代际以便展示已扫结果；`backToHome`/`startScan` 传 `true` 防旧任务覆盖
+  func cancelScan(invalidateToken: Bool = false) {
+    if invalidateToken {
+      scanToken = UUID()
+    }
     activeScanner?.cancel()
+    if invalidateToken {
+      activeScanner = nil
+    }
   }
 
   func chooseCustomFolder() {
@@ -137,7 +148,7 @@ final class DiskAnalyzerViewModel: ObservableObject {
   }
 
   func backToHome() {
-    cancelScan()
+    cancelScan(invalidateToken: true)
     phase = .home
     rootNode = nil
     currentNode = nil
@@ -249,9 +260,9 @@ struct DiskAnalyzerWindowView: View {
         resultsView
       }
     }
+    .padding(.top, 28)
     .frame(minWidth: 880, minHeight: 560)
-    .background(DiskAnalyzerBlurBackground())
-    .preferredColorScheme(.dark)
+    .background(DiskAnalyzerBlurBackground().ignoresSafeArea())
     .alert(
       "确认彻底删除？",
       isPresented: Binding(
@@ -284,13 +295,13 @@ struct DiskAnalyzerWindowView: View {
       VStack(spacing: 8) {
         Image(systemName: "internaldrive.fill")
           .font(.system(size: 40))
-          .foregroundColor(Color(red: 0.36, green: 0.78, blue: 1.0))
+          .foregroundColor(ToolboxGlassTheme.swiftUIAccentBlue)
         Text("磁盘空间分析")
           .font(.system(size: 24, weight: .semibold))
-          .foregroundColor(.white)
+          .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
         Text("多核高速扫描 APFS 真实物理占用，可视化定位最占空间的文件夹")
           .font(.system(size: 12.5))
-          .foregroundColor(.white.opacity(0.6))
+          .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
       }
 
       // 启动盘容量总览条
@@ -298,29 +309,30 @@ struct DiskAnalyzerWindowView: View {
         let ratio = min(1.0, Double(viewModel.diskUsedBytes) / Double(max(1, viewModel.diskTotalBytes)))
         let freeBytes = viewModel.diskTotalBytes >= viewModel.diskUsedBytes
           ? viewModel.diskTotalBytes - viewModel.diskUsedBytes : 0
-        VStack(spacing: 8) {
-          HStack {
-            Text("启动盘（Macintosh HD）")
-              .font(.system(size: 12, weight: .medium))
-              .foregroundColor(.white.opacity(0.88))
-            Spacer()
-            Text("已用 \(SystemMetricsPolicy.formatBytes(viewModel.diskUsedBytes)) / 共 \(SystemMetricsPolicy.formatBytes(viewModel.diskTotalBytes)) · 可用 \(SystemMetricsPolicy.formatBytes(freeBytes))")
-              .font(.system(size: 11).monospacedDigit())
-              .foregroundColor(.white.opacity(0.58))
-          }
-          GeometryReader { geo in
-            ZStack(alignment: .leading) {
-              Capsule().fill(Color.white.opacity(0.1))
-              Capsule()
-                .fill(ratio > 0.85 ? Color.orange : Color(red: 0.32, green: 0.68, blue: 1.0))
-                .frame(width: max(8, geo.size.width * ratio))
+        ToolboxPlainWell(cornerRadius: 14) {
+          VStack(spacing: 8) {
+            HStack {
+              Text("启动盘（Macintosh HD）")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
+              Spacer()
+              Text("已用 \(SystemMetricsPolicy.formatBytes(viewModel.diskUsedBytes)) / 共 \(SystemMetricsPolicy.formatBytes(viewModel.diskTotalBytes)) · 可用 \(SystemMetricsPolicy.formatBytes(freeBytes))")
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
             }
+            GeometryReader { geo in
+              ZStack(alignment: .leading) {
+                Capsule().fill(ToolboxGlassTheme.swiftUITrackOffFill)
+                Capsule()
+                  .fill(ratio > 0.85 ? ToolboxGlassTheme.swiftUIWarningOrange : ToolboxGlassTheme.swiftUIAccentBlue)
+                  .frame(width: max(8, geo.size.width * ratio))
+              }
+            }
+            .frame(height: 10)
           }
-          .frame(height: 10)
+          .padding(16)
         }
-        .padding(16)
         .frame(width: 620)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.06)))
       }
 
       // 3 张快捷扫描入口卡片
@@ -369,18 +381,18 @@ struct DiskAnalyzerWindowView: View {
           .background(Circle().fill(color.opacity(0.16)))
         Text(title)
           .font(.system(size: 13.5, weight: .semibold))
-          .foregroundColor(.white)
+          .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
         Text(subtitle)
           .font(.system(size: 10.5))
-          .foregroundColor(.white.opacity(0.55))
+          .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
           .multilineTextAlignment(.center)
           .lineSpacing(2)
       }
       .frame(maxWidth: .infinity)
       .padding(.vertical, 18)
       .padding(.horizontal, 10)
-      .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.06)))
-      .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.1), lineWidth: 0.6))
+      .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(ToolboxGlassTheme.swiftUIPlainWellFill))
+      .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ToolboxGlassTheme.swiftUISubtleDivider, lineWidth: 0.75))
     }
     .buttonStyle(.plain)
   }
@@ -388,24 +400,25 @@ struct DiskAnalyzerWindowView: View {
   private var fdaTipRow: some View {
     HStack(spacing: 8) {
       Image(systemName: "lock.shield")
-        .foregroundColor(.orange)
+        .foregroundColor(ToolboxGlassTheme.swiftUIWarningOrange)
       Text("提示：未授予「完全磁盘访问权限」时，部分受保护目录会被跳过；授予后扫描结果更完整。")
         .font(.system(size: 11))
-        .foregroundColor(.white.opacity(0.76))
+        .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
       Spacer()
-      Button("去设置") {
+      Button {
         viewModel.openFullDiskAccessSettings()
+      } label: {
+        Text("去设置")
+          .font(.system(size: 11, weight: .medium))
+          .foregroundColor(ToolboxGlassTheme.swiftUIAccentBlue)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 4)
       }
-      .buttonStyle(.plain)
-      .font(.system(size: 11, weight: .medium))
-      .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1))
-      .padding(.horizontal, 10)
-      .padding(.vertical, 4)
-      .background(Capsule().fill(Color.white.opacity(0.1)))
+      .buttonStyle(.toolboxGlass(.clear))
     }
     .padding(.horizontal, 12)
     .padding(.vertical, 8)
-    .background(RoundedRectangle(cornerRadius: 10).fill(Color.orange.opacity(0.12)))
+    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ToolboxGlassTheme.swiftUIWarningOrange.opacity(0.12)))
   }
 
   // MARK: - 2. 扫描中视图
@@ -417,41 +430,41 @@ struct DiskAnalyzerWindowView: View {
         .scaleEffect(1.25)
       Text("正在高速扫描磁盘…")
         .font(.system(size: 18, weight: .semibold))
-        .foregroundColor(.white)
+        .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
       HStack(spacing: 24) {
         VStack(spacing: 2) {
           Text(SystemMetricsPolicy.formatBytes(viewModel.progress.scannedBytes))
             .font(.system(size: 20, weight: .bold).monospacedDigit())
-            .foregroundColor(Color(red: 0.36, green: 0.78, blue: 1.0))
+            .foregroundColor(ToolboxGlassTheme.swiftUIAccentBlue)
           Text("已发现占用")
             .font(.system(size: 11))
-            .foregroundColor(.white.opacity(0.5))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
         }
         VStack(spacing: 2) {
           Text("\(viewModel.progress.scannedFiles)")
             .font(.system(size: 20, weight: .bold).monospacedDigit())
-            .foregroundColor(.white)
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
           Text("已扫描文件")
             .font(.system(size: 11))
-            .foregroundColor(.white.opacity(0.5))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
         }
       }
       Text(viewModel.progress.currentPath)
         .font(.system(size: 11))
-        .foregroundColor(.white.opacity(0.45))
+        .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
         .lineLimit(1)
         .truncationMode(.middle)
         .frame(maxWidth: 540)
 
-      Button("停止并查看已扫结果") {
+      Button {
         viewModel.cancelScan()
+      } label: {
+        Text("停止并查看已扫结果")
+          .font(.system(size: 12, weight: .medium))
+          .padding(.horizontal, 16)
+          .padding(.vertical, 8)
       }
-      .buttonStyle(.plain)
-      .font(.system(size: 12, weight: .medium))
-      .foregroundColor(.white.opacity(0.9))
-      .padding(.horizontal, 16)
-      .padding(.vertical, 8)
-      .background(Capsule().fill(Color.white.opacity(0.12)))
+      .buttonStyle(.toolboxGlass(.clear))
       Spacer()
     }
     .padding(24)
@@ -472,21 +485,21 @@ struct DiskAnalyzerWindowView: View {
       if let banner = viewModel.statusBanner {
         HStack(spacing: 6) {
           Image(systemName: "info.circle.fill")
-            .foregroundColor(Color(red: 0.36, green: 0.78, blue: 1.0))
+            .foregroundColor(ToolboxGlassTheme.swiftUIAccentBlue)
           Text(banner)
             .font(.system(size: 11.5))
-            .foregroundColor(.white.opacity(0.9))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
           Spacer()
           Button(action: { viewModel.statusBanner = nil }) {
             Image(systemName: "xmark")
               .font(.system(size: 10))
-              .foregroundColor(.white.opacity(0.5))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
           }
           .buttonStyle(.plain)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
-        .background(Color.white.opacity(0.06))
+        .background(ToolboxGlassTheme.swiftUIPlainWellFill)
       }
 
       HStack(spacing: 0) {
@@ -495,7 +508,7 @@ struct DiskAnalyzerWindowView: View {
           .frame(width: 410)
 
         Divider()
-          .background(Color.white.opacity(0.1))
+          .background(ToolboxGlassTheme.swiftUISubtleDivider)
 
         // 右侧：占用降序排名列表（借鉴 OmniDiskSweeper / 腾讯柠檬）
         listPane
@@ -512,22 +525,18 @@ struct DiskAnalyzerWindowView: View {
           Image(systemName: "house")
           Text("首页")
         }
-        .font(.system(size: 11.5))
-        .foregroundColor(.white.opacity(0.85))
+        .font(.system(size: 11.5, weight: .medium))
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.1)))
       }
-      .buttonStyle(.plain)
+      .buttonStyle(.toolboxGlass(.clear, cornerRadius: 7))
 
       Button(action: { viewModel.navigateUp() }) {
         Image(systemName: "chevron.left")
           .font(.system(size: 11, weight: .semibold))
-          .foregroundColor(viewModel.currentNode?.parent == nil ? .white.opacity(0.28) : .white.opacity(0.88))
           .frame(width: 26, height: 24)
-          .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.08)))
       }
-      .buttonStyle(.plain)
+      .buttonStyle(.toolboxGlass(.clear, cornerRadius: 7))
       .disabled(viewModel.currentNode?.parent == nil)
       .help("返回上一级")
 
@@ -538,17 +547,17 @@ struct DiskAnalyzerWindowView: View {
             if idx > 0 {
               Image(systemName: "chevron.right")
                 .font(.system(size: 9))
-                .foregroundColor(.white.opacity(0.35))
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelMuted)
             }
             Button(action: { viewModel.navigate(to: node) }) {
               Text(node.name)
                 .font(.system(size: 11.5, weight: idx == viewModel.breadcrumbs.count - 1 ? .semibold : .regular))
-                .foregroundColor(idx == viewModel.breadcrumbs.count - 1 ? .white : .white.opacity(0.62))
+                .foregroundColor(idx == viewModel.breadcrumbs.count - 1 ? ToolboxGlassTheme.swiftUILabelPrimary : ToolboxGlassTheme.swiftUILabelSecondary)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 2)
                 .background(
-                  RoundedRectangle(cornerRadius: 4)
-                    .fill(idx == viewModel.breadcrumbs.count - 1 ? Color.white.opacity(0.1) : Color.clear)
+                  RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(idx == viewModel.breadcrumbs.count - 1 ? ToolboxGlassTheme.swiftUIPlainWellFill : Color.clear)
                 )
             }
             .buttonStyle(.plain)
@@ -562,21 +571,19 @@ struct DiskAnalyzerWindowView: View {
         (viewModel.wasCancelled ? "（部分）" : "")
       Text(summaryText)
         .font(.system(size: 10.5).monospacedDigit())
-        .foregroundColor(.white.opacity(0.45))
+        .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
 
       Button(action: { viewModel.rescanCurrentRoot() }) {
         Image(systemName: "arrow.clockwise")
           .font(.system(size: 11))
-          .foregroundColor(.white.opacity(0.82))
           .frame(width: 26, height: 24)
-          .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.08)))
       }
-      .buttonStyle(.plain)
+      .buttonStyle(.toolboxGlass(.clear, cornerRadius: 7))
       .help("重新扫描")
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 10)
-    .background(Color.black.opacity(0.24))
+    .background(ToolboxGlassTheme.swiftUIPlainWellFill)
   }
 
   private var sunburstPane: some View {
@@ -611,7 +618,7 @@ struct DiskAnalyzerWindowView: View {
 
       Text("悬停扇区联动预览 · 点击目录钻取 · 点圆心返回上一级")
         .font(.system(size: 10.5))
-        .foregroundColor(.white.opacity(0.45))
+        .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
 
       Spacer(minLength: 8)
     }
@@ -642,19 +649,19 @@ struct DiskAnalyzerWindowView: View {
       HStack {
         Text("占用排行（共 \(viewModel.currentChildren.count) 项）")
           .font(.system(size: 11.5, weight: .semibold))
-          .foregroundColor(.white.opacity(0.88))
+          .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
         Spacer()
         if let cur = viewModel.currentNode {
           Text("合计 \(SystemMetricsPolicy.formatBytes(cur.sizeBytes))")
             .font(.system(size: 11).monospacedDigit())
-            .foregroundColor(.white.opacity(0.55))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
         }
       }
       .padding(.horizontal, 14)
       .padding(.vertical, 9)
 
       Divider()
-        .background(Color.white.opacity(0.08))
+        .background(ToolboxGlassTheme.swiftUISubtleDivider)
 
       ScrollView {
         LazyVStack(spacing: 3) {
@@ -679,8 +686,8 @@ struct DiskAnalyzerWindowView: View {
 
     return ZStack(alignment: .leading) {
       GeometryReader { geo in
-        RoundedRectangle(cornerRadius: 7)
-          .fill(dotColor.opacity(isHovered ? 0.24 : 0.10))
+        RoundedRectangle(cornerRadius: 7, style: .continuous)
+          .fill(dotColor.opacity(isHovered ? 0.22 : 0.09))
           .frame(width: max(20, geo.size.width * ratio))
       }
 
@@ -691,19 +698,19 @@ struct DiskAnalyzerWindowView: View {
 
         Image(systemName: node.isSyntheticGroup ? "square.stack.3d.down.right" : (node.isDirectory ? "folder.fill" : "doc.fill"))
           .font(.system(size: 12.5))
-          .foregroundColor(node.isDirectory ? dotColor : .white.opacity(0.65))
+          .foregroundColor(node.isDirectory ? dotColor : ToolboxGlassTheme.swiftUILabelSecondary)
           .frame(width: 16)
 
         VStack(alignment: .leading, spacing: 1) {
           Text(node.name)
             .font(.system(size: 12, weight: isHovered ? .semibold : .regular))
-            .foregroundColor(.white.opacity(0.94))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
             .lineLimit(1)
             .truncationMode(.middle)
           if node.isDirectory && !node.isSyntheticGroup {
             Text("\(node.fileCount) 个文件")
               .font(.system(size: 9.5))
-              .foregroundColor(.white.opacity(0.45))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
           }
         }
 
@@ -716,11 +723,10 @@ struct DiskAnalyzerWindowView: View {
             }) {
               Image(systemName: "folder")
                 .font(.system(size: 11))
-                .foregroundColor(.white.opacity(0.85))
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
                 .frame(width: 24, height: 22)
-                .background(RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.12)))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.toolboxGlass(.subtle, cornerRadius: 5))
             .help("在访达中定位")
 
             if deletable {
@@ -729,11 +735,10 @@ struct DiskAnalyzerWindowView: View {
               }) {
                 Image(systemName: "trash")
                   .font(.system(size: 11))
-                  .foregroundColor(.orange)
+                  .foregroundColor(ToolboxGlassTheme.swiftUIWarningOrange)
                   .frame(width: 24, height: 22)
-                  .background(RoundedRectangle(cornerRadius: 5).fill(Color.orange.opacity(0.16)))
               }
-              .buttonStyle(.plain)
+              .buttonStyle(.toolboxGlass(.subtle, cornerRadius: 5))
               .help("移入废纸篓")
 
               Button(action: {
@@ -741,11 +746,10 @@ struct DiskAnalyzerWindowView: View {
               }) {
                 Image(systemName: "xmark.bin.fill")
                   .font(.system(size: 11))
-                  .foregroundColor(Color(red: 1.0, green: 0.42, blue: 0.40))
+                  .foregroundColor(ToolboxGlassTheme.swiftUIDangerRed)
                   .frame(width: 24, height: 22)
-                  .background(RoundedRectangle(cornerRadius: 5).fill(Color.red.opacity(0.18)))
               }
-              .buttonStyle(.plain)
+              .buttonStyle(.toolboxGlass(.subtle, cornerRadius: 5))
               .help("彻底删除（不可恢复）")
             }
           }
@@ -754,10 +758,10 @@ struct DiskAnalyzerWindowView: View {
         VStack(alignment: .trailing, spacing: 1) {
           Text(SystemMetricsPolicy.formatBytes(node.sizeBytes))
             .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-            .foregroundColor(.white.opacity(0.9))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
           Text(DiskAnalyzerPolicy.formatPercent(pct))
             .font(.system(size: 9.5).monospacedDigit())
-            .foregroundColor(.white.opacity(0.48))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
         }
         .frame(width: 62, alignment: .trailing)
       }
@@ -825,7 +829,7 @@ private struct SunburstChartView: View {
             path.closeSubpath()
 
             context.fill(path, with: .color(baseColor.opacity(fillAlpha)))
-            context.stroke(path, with: .color(Color.black.opacity(0.45)), lineWidth: 1.0)
+            context.stroke(path, with: .color(ToolboxGlassTheme.swiftUISubtleDivider), lineWidth: 1.0)
           }
         }
 
@@ -834,19 +838,20 @@ private struct SunburstChartView: View {
           VStack(spacing: 4) {
             Text(centerSize)
               .font(.system(size: 18, weight: .bold).monospacedDigit())
-              .foregroundColor(.white)
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
             Text(centerTitle)
               .font(.system(size: 11.5, weight: .medium))
-              .foregroundColor(.white.opacity(0.84))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
               .lineLimit(2)
               .multilineTextAlignment(.center)
               .padding(.horizontal, 12)
             Text(centerSubtitle)
               .font(.system(size: 10))
-              .foregroundColor(.white.opacity(0.48))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
           }
           .frame(width: centerRadius * 1.9, height: centerRadius * 1.9)
-          .background(Circle().fill(Color.black.opacity(0.32)))
+          .background(Circle().fill(ToolboxGlassTheme.swiftUIPlainWellFill))
+          .overlay(Circle().strokeBorder(ToolboxGlassTheme.swiftUISubtleDivider, lineWidth: 0.75))
           .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -886,16 +891,18 @@ private struct SunburstChartView: View {
 }
 
 private struct DiskAnalyzerBlurBackground: NSViewRepresentable {
-  func makeNSView(context: Context) -> NSVisualEffectView {
-    let view = NSVisualEffectView()
-    view.blendingMode = .behindWindow
-    view.material = .sidebar
-    view.state = .active
-    view.appearance = NSAppearance(named: .darkAqua)
-    return view
+  func makeNSView(context: Context) -> NSView {
+    let container = NSView()
+    container.wantsLayer = true
+    let cornerRadius: CGFloat = {
+      if #available(macOS 26.0, *) { return 16 }
+      return 10
+    }()
+    _ = ToolboxGlass.installGlass(in: container, cornerRadius: cornerRadius, style: .clear, tint: ToolboxGlassTheme.panelTint)
+    return container
   }
 
-  func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+  func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
 /// 独立磁盘分析窗口控制器（按需创建，关闭即取消扫描并彻底释放）
@@ -919,13 +926,15 @@ final class DiskAnalyzerWindowController: NSObject, NSWindowDelegate {
     let hosting = NSHostingController(rootView: DiskAnalyzerWindowView(viewModel: vm))
     let win = NSWindow(contentViewController: hosting)
     win.title = "磁盘分析 — 工具箱"
-    win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+    win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+    win.titlebarAppearsTransparent = true
+    win.isMovableByWindowBackground = true
     win.setContentSize(NSSize(width: 960, height: 620))
     win.minSize = NSSize(width: 880, height: 560)
     win.center()
     win.isReleasedWhenClosed = false
-    win.appearance = NSAppearance(named: .darkAqua)
-    win.backgroundColor = NSColor(white: 0.1, alpha: 0.96)
+    win.isOpaque = false
+    win.backgroundColor = .clear
     win.delegate = self
 
     self.viewModel = vm
@@ -933,6 +942,11 @@ final class DiskAnalyzerWindowController: NSObject, NSWindowDelegate {
 
     win.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
+  }
+
+  func windowDidChangeScreen(_ notification: Notification) {
+    guard let win = notification.object as? NSWindow else { return }
+    WindowBackingScale.apply(win, for: win.screen)
   }
 
   func windowWillClose(_ notification: Notification) {

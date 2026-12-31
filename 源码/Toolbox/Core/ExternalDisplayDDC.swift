@@ -39,6 +39,7 @@ final class ExternalDisplayDDC {
   }
 
   private static let frameworkPaths = [
+    "/System/Library/Frameworks/IOKit.framework/IOKit",
     "/System/Library/PrivateFrameworks/DisplayTransportServices.framework/DisplayTransportServices",
     "/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices",
     "/System/Library/PrivateFrameworks/IOAVService.framework/IOAVService",

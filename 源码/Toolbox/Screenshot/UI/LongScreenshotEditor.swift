@@ -363,11 +363,11 @@ private final class LongScreenshotCanvasView: NSView {
             }
         }
 
-        // 3. 选中态外框（轻柔蓝虚线）
+        // 3. 选中态外框（克制苹果蓝虚线）
         if let idx = selectedIndex, engine.items.indices.contains(idx),
            let box = annotationViewBounds(engine.items[idx]) {
             let path = NSBezierPath(roundedRect: box.insetBy(dx: -4, dy: -4), xRadius: 4, yRadius: 4)
-            NSColor(srgbRed: 0.20, green: 0.68, blue: 1.0, alpha: 0.95).setStroke()
+            ToolboxGlassTheme.accentBlue.withAlphaComponent(0.95).setStroke()
             path.lineWidth = 1.5
             path.setLineDash([4, 3], count: 2, phase: 0)
             path.stroke()
@@ -396,8 +396,8 @@ private final class LongScreenshotCanvasView: NSView {
     private func drawOCROverlay() {
         for (li, line) in ocrLines.enumerated() {
             let lineRect = flippedRect(fromBottomUpNorm: line.boundingBox)
-            NSColor(srgbRed: 0.20, green: 0.68, blue: 1.0, alpha: 0.14).setFill()
-            NSColor(srgbRed: 0.20, green: 0.68, blue: 1.0, alpha: 0.40).setStroke()
+            ToolboxGlassTheme.accentBlue.withAlphaComponent(0.14).setFill()
+            ToolboxGlassTheme.accentBlue.withAlphaComponent(0.42).setStroke()
             let p = NSBezierPath(roundedRect: lineRect, xRadius: 3, yRadius: 3)
             p.fill()
             p.lineWidth = 0.8
@@ -408,7 +408,7 @@ private final class LongScreenshotCanvasView: NSView {
                 for (ci, ch) in line.chars.enumerated() {
                     let pos = ScreenshotOCRTextPos(lineIndex: li, charIndex: ci)
                     if pos >= ordered.start && pos <= ordered.end {
-                        NSColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 0.36).setFill()
+                        ToolboxGlassTheme.accentBlue.withAlphaComponent(0.36).setFill()
                         flippedRect(fromBottomUpNorm: ch.boundingBox).fill()
                     }
                 }
@@ -881,12 +881,11 @@ private final class LongScreenshotModePillPanel: NSPanel {
 
         let root = NSView(frame: NSRect(x: 0, y: 0, width: w, height: 34))
         root.wantsLayer = true
-        let tint = NSColor(srgbRed: 0.086, green: 0.086, blue: 0.114, alpha: 0.72)
-        let host = GlassBackdrop.install(in: root, cornerRadius: 17, tintColor: tint).contentHost
+        let host = GlassBackdrop.install(in: root, cornerRadius: 17, tintColor: .clear).contentHost
 
         dimLabel.stringValue = "\(Int(pixelSize.width)) × \(Int(pixelSize.height)) px"
         dimLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        dimLabel.textColor = NSColor.white.withAlphaComponent(0.78)
+        dimLabel.textColor = ToolboxGlassTheme.labelSecondary
         dimLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let stack = NSStackView()
@@ -937,11 +936,11 @@ private final class LongScreenshotModePillPanel: NSPanel {
     }
 
     func setSelected(_ mode: LongScreenshotEditorMode) {
-        let activeBG = NSColor(srgbRed: 0.04, green: 0.52, blue: 1.0, alpha: 0.90).cgColor
+        let activeBG = ToolboxGlassTheme.accentBlue.withAlphaComponent(0.90).cgColor
         fitBtn.layer?.backgroundColor = (mode == .fit) ? activeBG : nil
-        fitBtn.contentTintColor = (mode == .fit) ? .white : NSColor.white.withAlphaComponent(0.75)
+        fitBtn.contentTintColor = (mode == .fit) ? .white : ToolboxGlassTheme.labelPrimary
         scrollBtn.layer?.backgroundColor = (mode == .scrollWidth) ? activeBG : nil
-        scrollBtn.contentTintColor = (mode == .scrollWidth) ? .white : NSColor.white.withAlphaComponent(0.75)
+        scrollBtn.contentTintColor = (mode == .scrollWidth) ? .white : ToolboxGlassTheme.labelPrimary
     }
 
     @objc private func fitTapped() { setSelected(.fit); onModeChange?(.fit) }

@@ -109,8 +109,8 @@ private final class MCExitOverlayPanel: NSPanel, MTKViewDelegate {
     mtkView.preferredFramesPerSecond = screen.maximumFramesPerSecond
 
     let cursorAK = CGWindowHelpers.cgToFlipped(job.cursorCG)
-    var accentRGBA = SIMD4<Float>(0.35, 0.55, 1.0, 1)
-    if let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) {
+    var accentRGBA = SIMD4<Float>(0.039, 0.518, 1.0, 1)
+    if let accent = ToolboxGlassTheme.accentBlue.usingColorSpace(.sRGB) {
       accentRGBA = SIMD4(
         Float(accent.redComponent),
         Float(accent.greenComponent),

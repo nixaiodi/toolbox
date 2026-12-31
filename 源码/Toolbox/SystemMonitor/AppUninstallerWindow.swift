@@ -184,17 +184,17 @@ struct AppUninstallerWindowView: View {
     HStack(spacing: 0) {
       sidebarView
         .frame(width: 270)
-        .background(Color.black.opacity(0.28))
+        .background(ToolboxGlassTheme.swiftUIPlainWellFill)
 
       Divider()
-        .background(Color.white.opacity(0.1))
+        .background(ToolboxGlassTheme.swiftUISubtleDivider)
 
       detailPaneView
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+    .padding(.top, 28)
     .frame(minWidth: 760, minHeight: 480)
-    .background(UninstallerBlurBackground())
-    .preferredColorScheme(.dark)
+    .background(UninstallerBlurBackground().ignoresSafeArea())
     .onAppear {
       if viewModel.apps.isEmpty {
         viewModel.loadInstalledApps()
@@ -226,23 +226,30 @@ struct AppUninstallerWindowView: View {
         HStack(spacing: 6) {
           Image(systemName: "magnifyingglass")
             .font(.system(size: 11))
-            .foregroundColor(.white.opacity(0.45))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
           TextField("搜索已安装软件…", text: $viewModel.searchText)
             .textFieldStyle(.plain)
             .font(.system(size: 12))
-            .foregroundColor(.white)
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
           if !viewModel.searchText.isEmpty {
             Button(action: { viewModel.searchText = "" }) {
               Image(systemName: "xmark.circle.fill")
                 .font(.system(size: 11))
-                .foregroundColor(.white.opacity(0.45))
+                .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
             }
             .buttonStyle(.plain)
           }
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.08)))
+        .background(
+          RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(ToolboxGlassTheme.swiftUIPlainWellFill)
+            .overlay(
+              RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(ToolboxGlassTheme.swiftUISubtleDivider, lineWidth: 0.5)
+            )
+        )
 
         HStack {
           Picker("", selection: $viewModel.sortMode) {
@@ -256,25 +263,23 @@ struct AppUninstallerWindowView: View {
           Button(action: { viewModel.loadInstalledApps(keepSelection: true) }) {
             Image(systemName: "arrow.clockwise")
               .font(.system(size: 11))
-              .foregroundColor(.white.opacity(0.7))
               .frame(width: 24, height: 22)
-              .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.08)))
           }
-          .buttonStyle(.plain)
+          .buttonStyle(.toolboxGlass(.clear, cornerRadius: 6))
           .help("重新扫描已安装软件")
         }
       }
       .padding(12)
 
       Divider()
-        .background(Color.white.opacity(0.08))
+        .background(ToolboxGlassTheme.swiftUISubtleDivider)
 
       if viewModel.isLoadingApps {
         VStack(spacing: 8) {
           ProgressView()
           Text("正在扫描已安装软件…")
             .font(.system(size: 11.5))
-            .foregroundColor(.white.opacity(0.55))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
@@ -290,17 +295,17 @@ struct AppUninstallerWindowView: View {
       }
 
       Divider()
-        .background(Color.white.opacity(0.08))
+        .background(ToolboxGlassTheme.swiftUISubtleDivider)
 
       HStack {
         Text("共 \(viewModel.filteredApps.count) 个应用")
           .font(.system(size: 10.5))
-          .foregroundColor(.white.opacity(0.5))
+          .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
         Spacer()
         let total = viewModel.filteredApps.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
         Text(SystemMetricsPolicy.formatBytes(total))
           .font(.system(size: 10.5).monospacedDigit())
-          .foregroundColor(.white.opacity(0.5))
+          .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
       }
       .padding(.horizontal, 12)
       .padding(.vertical, 8)
@@ -322,7 +327,7 @@ struct AppUninstallerWindowView: View {
         } else {
           Image(systemName: "app.fill")
             .font(.system(size: 22))
-            .foregroundColor(.white.opacity(0.5))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
             .frame(width: 28, height: 28)
         }
 
@@ -330,18 +335,18 @@ struct AppUninstallerWindowView: View {
           HStack(spacing: 4) {
             Text(app.name)
               .font(.system(size: 12, weight: selected ? .semibold : .regular))
-              .foregroundColor(.white.opacity(0.94))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
               .lineLimit(1)
             if app.isRunning {
               Circle()
-                .fill(Color(red: 0.188, green: 0.82, blue: 0.345))
+                .fill(ToolboxGlassTheme.swiftUISwitchGreen)
                 .frame(width: 6, height: 6)
                 .help("正在运行")
             }
           }
           Text(app.version.isEmpty ? " " : "v\(app.version)")
             .font(.system(size: 10))
-            .foregroundColor(.white.opacity(0.45))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
             .lineLimit(1)
         }
 
@@ -349,13 +354,13 @@ struct AppUninstallerWindowView: View {
 
         Text(SystemMetricsPolicy.formatBytes(app.sizeBytes))
           .font(.system(size: 10.5).monospacedDigit())
-          .foregroundColor(.white.opacity(selected ? 0.9 : 0.58))
+          .foregroundColor(selected ? ToolboxGlassTheme.swiftUILabelPrimary : ToolboxGlassTheme.swiftUILabelSecondary)
       }
       .padding(.horizontal, 8)
       .padding(.vertical, 6)
       .background(
-        RoundedRectangle(cornerRadius: 8)
-          .fill(selected ? Color(red: 0.25, green: 0.55, blue: 0.95).opacity(0.35) : Color.clear)
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .fill(selected ? ToolboxGlassTheme.swiftUIAccentBlue.opacity(0.20) : Color.clear)
       )
       .contentShape(Rectangle())
     }
@@ -376,28 +381,28 @@ struct AppUninstallerWindowView: View {
         if let banner = viewModel.statusBanner {
           HStack(spacing: 6) {
             Image(systemName: "checkmark.circle.fill")
-              .foregroundColor(Color(red: 0.188, green: 0.82, blue: 0.345))
+              .foregroundColor(ToolboxGlassTheme.swiftUISwitchGreen)
             Text(banner)
               .font(.system(size: 11.5))
-              .foregroundColor(.white.opacity(0.9))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
             Spacer()
           }
           .padding(.horizontal, 14)
           .padding(.vertical, 7)
-          .background(Color.white.opacity(0.06))
+          .background(ToolboxGlassTheme.swiftUIPlainWellFill)
         }
 
         selectionToolbar(app)
 
         Divider()
-          .background(Color.white.opacity(0.08))
+          .background(ToolboxGlassTheme.swiftUISubtleDivider)
 
         if viewModel.isScanningRelated {
           VStack(spacing: 8) {
             ProgressView()
             Text("正在扫描关联文件与残留文件夹…")
               .font(.system(size: 12))
-              .foregroundColor(.white.opacity(0.6))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
           }
           .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -412,17 +417,17 @@ struct AppUninstallerWindowView: View {
         }
 
         Divider()
-          .background(Color.white.opacity(0.1))
+          .background(ToolboxGlassTheme.swiftUISubtleDivider)
 
         actionFooter
       } else {
         VStack(spacing: 8) {
           Image(systemName: "trash.square")
             .font(.system(size: 36))
-            .foregroundColor(.white.opacity(0.28))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelMuted)
           Text("在左侧选择一个软件，查看并勾选要彻底删除的关联文件夹")
             .font(.system(size: 12.5))
-            .foregroundColor(.white.opacity(0.55))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
@@ -443,24 +448,24 @@ struct AppUninstallerWindowView: View {
         HStack(spacing: 8) {
           Text(app.name)
             .font(.system(size: 16, weight: .semibold))
-            .foregroundColor(.white)
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
           if !app.version.isEmpty {
             Text("v\(app.version)")
               .font(.system(size: 11))
-              .foregroundColor(.white.opacity(0.55))
+              .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
           }
           if app.isRunning {
             Text("正在运行")
               .font(.system(size: 10, weight: .medium))
-              .foregroundColor(Color(red: 0.188, green: 0.82, blue: 0.345))
+              .foregroundColor(ToolboxGlassTheme.swiftUISwitchGreenText)
               .padding(.horizontal, 6)
               .padding(.vertical, 2)
-              .background(Capsule().fill(Color(red: 0.188, green: 0.82, blue: 0.345).opacity(0.16)))
+              .background(Capsule().fill(ToolboxGlassTheme.swiftUISwitchGreen.opacity(0.20)))
           }
         }
         Text(app.bundleIdentifier ?? app.appBundlePath)
           .font(.system(size: 11))
-          .foregroundColor(.white.opacity(0.52))
+          .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
           .lineLimit(1)
           .truncationMode(.middle)
       }
@@ -468,15 +473,15 @@ struct AppUninstallerWindowView: View {
       Spacer()
 
       if app.isRunning {
-        Button("先退出") {
+        Button {
           viewModel.terminateSelectedApp()
+        } label: {
+          Text("先退出")
+            .font(.system(size: 11, weight: .semibold))
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5)
         }
-        .buttonStyle(.plain)
-        .font(.system(size: 11, weight: .medium))
-        .foregroundColor(.white)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.38)))
+        .buttonStyle(.toolboxGlass(.tinted(Color(red: 0.88, green: 0.44, blue: 0.04)), cornerRadius: 7))
       }
 
       Button(action: {
@@ -486,40 +491,39 @@ struct AppUninstallerWindowView: View {
           Image(systemName: "folder")
           Text("访达显示")
         }
-        .font(.system(size: 11))
-        .foregroundColor(.white.opacity(0.85))
+        .font(.system(size: 11, weight: .medium))
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.1)))
       }
-      .buttonStyle(.plain)
+      .buttonStyle(.toolboxGlass(.clear, cornerRadius: 7))
     }
     .padding(14)
-    .background(Color.white.opacity(0.03))
+    .background(ToolboxGlassTheme.swiftUIPlainWellFill.opacity(0.5))
   }
 
   private var fdaHintBanner: some View {
     HStack(spacing: 8) {
       Image(systemName: "lock.shield")
-        .foregroundColor(.orange)
+        .foregroundColor(ToolboxGlassTheme.swiftUIWarningOrange)
       Text("部分沙盒容器（如 Containers / Group Containers）受系统保护，授予「完全磁盘访问权限」可扫描更彻底")
         .font(.system(size: 11))
-        .foregroundColor(.white.opacity(0.82))
+        .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
         .lineLimit(2)
       Spacer()
-      Button("去设置") {
+      Button {
         viewModel.openFullDiskAccessSettings()
+      } label: {
+        Text("去设置")
+          .font(.system(size: 11, weight: .medium))
+          .foregroundColor(ToolboxGlassTheme.swiftUIAccentBlue)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 4)
       }
-      .buttonStyle(.plain)
-      .font(.system(size: 11, weight: .medium))
-      .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1))
-      .padding(.horizontal, 9)
-      .padding(.vertical, 4)
-      .background(Capsule().fill(Color.white.opacity(0.1)))
+      .buttonStyle(.toolboxGlass(.clear))
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 8)
-    .background(Color.orange.opacity(0.12))
+    .background(ToolboxGlassTheme.swiftUIWarningOrange.opacity(0.12))
   }
 
   private func selectionToolbar(_ app: InstalledAppInfo) -> some View {
@@ -529,17 +533,17 @@ struct AppUninstallerWindowView: View {
       }) {
         HStack(spacing: 6) {
           Image(systemName: viewModel.allSelected ? "checkmark.square.fill" : "square")
-            .foregroundColor(viewModel.allSelected ? Color(red: 0.36, green: 0.74, blue: 1.0) : .white.opacity(0.5))
+            .foregroundColor(viewModel.allSelected ? ToolboxGlassTheme.swiftUIAccentBlue : ToolboxGlassTheme.swiftUILabelSecondary)
           Text(viewModel.allSelected ? "取消全选" : "全选")
             .font(.system(size: 11.5, weight: .medium))
-            .foregroundColor(.white.opacity(0.9))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
         }
       }
       .buttonStyle(.plain)
 
       Text("共发现 \(viewModel.relatedItems.count) 项关联文件/文件夹")
         .font(.system(size: 11))
-        .foregroundColor(.white.opacity(0.52))
+        .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
 
       Spacer()
 
@@ -550,10 +554,11 @@ struct AppUninstallerWindowView: View {
           Image(systemName: "arrow.clockwise")
           Text("重新扫描")
         }
-        .font(.system(size: 11))
-        .foregroundColor(.white.opacity(0.75))
+        .font(.system(size: 11, weight: .medium))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
       }
-      .buttonStyle(.plain)
+      .buttonStyle(.toolboxGlass(.subtle, cornerRadius: 6))
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 8)
@@ -566,7 +571,7 @@ struct AppUninstallerWindowView: View {
       }) {
         Image(systemName: item.isSelected ? "checkmark.square.fill" : "square")
           .font(.system(size: 14))
-          .foregroundColor(item.isSelected ? Color(red: 0.36, green: 0.74, blue: 1.0) : .white.opacity(0.4))
+          .foregroundColor(item.isSelected ? ToolboxGlassTheme.swiftUIAccentBlue : ToolboxGlassTheme.swiftUILabelMuted)
       }
       .buttonStyle(.plain)
 
@@ -576,24 +581,24 @@ struct AppUninstallerWindowView: View {
         .padding(.horizontal, 6)
         .padding(.vertical, 2.5)
         .frame(width: 68)
-        .background(RoundedRectangle(cornerRadius: 4).fill(categoryColor(item.category).opacity(0.16)))
+        .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(categoryColor(item.category).opacity(0.14)))
 
       VStack(alignment: .leading, spacing: 2) {
         HStack(spacing: 5) {
           Text(item.displayName)
             .font(.system(size: 11.5, weight: .medium))
-            .foregroundColor(.white.opacity(0.92))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
             .lineLimit(1)
           if item.requiresAdmin {
             Image(systemName: "lock.fill")
               .font(.system(size: 9))
-              .foregroundColor(.orange.opacity(0.85))
+              .foregroundColor(ToolboxGlassTheme.swiftUIWarningOrange)
               .help("删除此项需要管理员密码授权")
           }
         }
         Text(item.path)
           .font(.system(size: 10))
-          .foregroundColor(.white.opacity(0.44))
+          .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
           .lineLimit(1)
           .truncationMode(.middle)
       }
@@ -602,23 +607,23 @@ struct AppUninstallerWindowView: View {
 
       Text(SystemMetricsPolicy.formatBytes(item.sizeBytes))
         .font(.system(size: 11).monospacedDigit())
-        .foregroundColor(.white.opacity(0.75))
+        .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
 
       Button(action: {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
       }) {
         Image(systemName: "arrow.right.circle")
           .font(.system(size: 12))
-          .foregroundColor(.white.opacity(0.42))
+          .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
       }
-      .buttonStyle(.plain)
+      .buttonStyle(.toolboxGlass(.subtle, cornerRadius: 5))
       .help("在访达中定位")
     }
     .padding(.horizontal, 10)
     .padding(.vertical, 7)
     .background(
-      RoundedRectangle(cornerRadius: 8)
-        .fill(item.isSelected ? Color.white.opacity(0.06) : Color.white.opacity(0.02))
+      RoundedRectangle(cornerRadius: 8, style: .continuous)
+        .fill(item.isSelected ? ToolboxGlassTheme.swiftUIPlainWellFill : Color.clear)
     )
     .contentShape(Rectangle())
     .onTapGesture {
@@ -628,24 +633,25 @@ struct AppUninstallerWindowView: View {
 
   private func categoryColor(_ category: UninstallItemCategory) -> Color {
     switch category {
-    case .appBundle: return Color(red: 0.4, green: 0.8, blue: 1.0)
-    case .appSupport: return Color(red: 0.52, green: 0.78, blue: 0.45)
-    case .caches, .webData: return Color(red: 1.0, green: 0.72, blue: 0.3)
-    case .container, .groupContainer: return Color(red: 0.76, green: 0.56, blue: 1.0)
-    case .launchItem, .helperTool: return Color(red: 1.0, green: 0.48, blue: 0.45)
-    default: return Color.white.opacity(0.72)
+    case .appBundle: return ToolboxGlassTheme.swiftUIAccentBlue
+    case .appSupport: return ToolboxGlassTheme.swiftUISwitchGreen
+    case .caches, .webData: return ToolboxGlassTheme.swiftUIWarningOrange
+    case .container, .groupContainer: return Color(red: 0.62, green: 0.44, blue: 0.92)
+    case .launchItem, .helperTool: return ToolboxGlassTheme.swiftUIDangerRed
+    default: return ToolboxGlassTheme.swiftUILabelSecondary
     }
   }
 
   private var actionFooter: some View {
-    HStack(spacing: 12) {
+    let disabled = viewModel.selectedRelatedItems.isEmpty || viewModel.isDeleting
+    return HStack(spacing: 12) {
       VStack(alignment: .leading, spacing: 1) {
         Text("已勾选 \(viewModel.selectedRelatedItems.count) 项")
           .font(.system(size: 11.5, weight: .medium))
-          .foregroundColor(.white.opacity(0.9))
+          .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
         Text("预计释放 \(SystemMetricsPolicy.formatBytes(viewModel.selectedTotalBytes))")
           .font(.system(size: 10.5).monospacedDigit())
-          .foregroundColor(.white.opacity(0.55))
+          .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
       }
 
       Spacer()
@@ -655,7 +661,7 @@ struct AppUninstallerWindowView: View {
           .scaleEffect(0.75)
         Text("正在清理…")
           .font(.system(size: 11.5))
-          .foregroundColor(.white.opacity(0.7))
+          .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
       }
 
       Button(action: {
@@ -663,13 +669,12 @@ struct AppUninstallerWindowView: View {
       }) {
         Text("移入废纸篓")
           .font(.system(size: 12, weight: .medium))
-          .foregroundColor(.white.opacity(0.88))
           .padding(.horizontal, 14)
           .padding(.vertical, 7)
-          .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.12)))
       }
-      .buttonStyle(.plain)
-      .disabled(viewModel.selectedRelatedItems.isEmpty || viewModel.isDeleting)
+      .buttonStyle(.toolboxGlass(.clear, cornerRadius: 8))
+      .opacity(disabled ? 0.45 : 1.0)
+      .disabled(disabled)
 
       Button(action: {
         showPermanentConfirm = true
@@ -680,34 +685,32 @@ struct AppUninstallerWindowView: View {
           Text("彻底删除所选")
             .font(.system(size: 12, weight: .semibold))
         }
-        .foregroundColor(.white)
         .padding(.horizontal, 16)
         .padding(.vertical, 7)
-        .background(
-          RoundedRectangle(cornerRadius: 8)
-            .fill(viewModel.selectedRelatedItems.isEmpty ? Color.red.opacity(0.3) : Color(red: 0.88, green: 0.24, blue: 0.22))
-        )
       }
-      .buttonStyle(.plain)
-      .disabled(viewModel.selectedRelatedItems.isEmpty || viewModel.isDeleting)
+      .buttonStyle(.toolboxGlass(.tinted(ToolboxGlassTheme.swiftUIDangerRed), cornerRadius: 8))
+      .opacity(disabled ? 0.45 : 1.0)
+      .disabled(disabled)
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 11)
-    .background(Color.black.opacity(0.22))
+    .background(ToolboxGlassTheme.swiftUIPlainWellFill)
   }
 }
 
 private struct UninstallerBlurBackground: NSViewRepresentable {
-  func makeNSView(context: Context) -> NSVisualEffectView {
-    let view = NSVisualEffectView()
-    view.blendingMode = .behindWindow
-    view.material = .sidebar
-    view.state = .active
-    view.appearance = NSAppearance(named: .darkAqua)
-    return view
+  func makeNSView(context: Context) -> NSView {
+    let container = NSView()
+    container.wantsLayer = true
+    let cornerRadius: CGFloat = {
+      if #available(macOS 26.0, *) { return 16 }
+      return 10
+    }()
+    _ = ToolboxGlass.installGlass(in: container, cornerRadius: cornerRadius, style: .clear, tint: ToolboxGlassTheme.panelTint)
+    return container
   }
 
-  func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+  func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
 /// 独立卸载管理窗口控制器（按需创建，关闭即释放；主线程访问）
@@ -731,13 +734,15 @@ final class AppUninstallerWindowController: NSObject, NSWindowDelegate {
     let hosting = NSHostingController(rootView: AppUninstallerWindowView(viewModel: vm))
     let win = NSWindow(contentViewController: hosting)
     win.title = "软件卸载 — 工具箱"
-    win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+    win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+    win.titlebarAppearsTransparent = true
+    win.isMovableByWindowBackground = true
     win.setContentSize(NSSize(width: 860, height: 560))
     win.minSize = NSSize(width: 760, height: 480)
     win.center()
     win.isReleasedWhenClosed = false
-    win.appearance = NSAppearance(named: .darkAqua)
-    win.backgroundColor = NSColor(white: 0.1, alpha: 0.96)
+    win.isOpaque = false
+    win.backgroundColor = .clear
     win.delegate = self
 
     self.viewModel = vm
@@ -745,6 +750,11 @@ final class AppUninstallerWindowController: NSObject, NSWindowDelegate {
 
     win.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
+  }
+
+  func windowDidChangeScreen(_ notification: Notification) {
+    guard let win = notification.object as? NSWindow else { return }
+    WindowBackingScale.apply(win, for: win.screen)
   }
 
   func windowWillClose(_ notification: Notification) {

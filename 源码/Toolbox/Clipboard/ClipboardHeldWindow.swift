@@ -139,20 +139,16 @@ private struct HeldClipboardCardContent: View {
           ScrollView {
             Text(fullText)
               .font(.system(size: 12.5, design: item.isCode ? .monospaced : .default))
-              .foregroundStyle(.primary)
+              .foregroundStyle(ToolboxGlassTheme.swiftUILabelPrimary)
               .textSelection(.enabled)
               .frame(maxWidth: .infinity, alignment: .leading)
               .padding(12)
           }
-          .background(Color(NSColor.textBackgroundColor).opacity(0.92), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+          .background(ToolboxGlassTheme.swiftUIPlainWellFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
       }
       .padding(6)
-      .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-      .overlay(
-        RoundedRectangle(cornerRadius: 16, style: .continuous)
-          .stroke(Color.white.opacity(0.35), lineWidth: 0.75)
-      )
+      .toolboxGlassBackground(cornerRadius: 16, style: .regular)
 
       HStack(spacing: 6) {
         Button(action: {
@@ -162,9 +158,19 @@ private struct HeldClipboardCardContent: View {
         }) {
           Image(systemName: copiedToast ? "checkmark" : "doc.on.doc")
             .font(.system(size: 10, weight: .semibold))
-            .foregroundColor(.white)
+            .foregroundStyle(copiedToast ? ToolboxGlassTheme.swiftUIAccentBlue : ToolboxGlassTheme.swiftUILabelPrimary)
             .frame(width: 22, height: 22)
-            .background(Color.black.opacity(hovering ? 0.65 : 0.35), in: Circle())
+            .background(
+              Circle()
+                .fill(
+                  LinearGradient(
+                    colors: [ToolboxGlassTheme.swiftUIClearControlTop, ToolboxGlassTheme.swiftUIClearControlBottom],
+                    startPoint: .top,
+                    endPoint: .bottom
+                  )
+                )
+                .overlay(Circle().strokeBorder(ToolboxGlassTheme.swiftUIClearControlBorder, lineWidth: 0.75))
+            )
         }
         .buttonStyle(.plain)
         .accessibilityLabel("复制悬浮内容")
@@ -172,15 +178,25 @@ private struct HeldClipboardCardContent: View {
         Button(action: onClose) {
           Image(systemName: "xmark")
             .font(.system(size: 10, weight: .bold))
-            .foregroundColor(.white)
+            .foregroundStyle(ToolboxGlassTheme.swiftUILabelPrimary)
             .frame(width: 22, height: 22)
-            .background(Color.black.opacity(hovering ? 0.65 : 0.35), in: Circle())
+            .background(
+              Circle()
+                .fill(
+                  LinearGradient(
+                    colors: [ToolboxGlassTheme.swiftUIClearControlTop, ToolboxGlassTheme.swiftUIClearControlBottom],
+                    startPoint: .top,
+                    endPoint: .bottom
+                  )
+                )
+                .overlay(Circle().strokeBorder(ToolboxGlassTheme.swiftUIClearControlBorder, lineWidth: 0.75))
+            )
         }
         .buttonStyle(.plain)
         .accessibilityLabel("关闭悬浮窗")
       }
       .padding(10)
-      .opacity(hovering ? 1 : 0.45)
+      .opacity(hovering ? 1 : 0.55)
     }
     .onHover { hovering = $0 }
   }

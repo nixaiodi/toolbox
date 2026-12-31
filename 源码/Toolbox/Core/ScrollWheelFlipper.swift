@@ -28,6 +28,8 @@ fileprivate final class SmoothFrameDriver: NSObject {
   var onTick: (() -> Void)?
 
   private let fallbackRate: Double
+  private let lock = NSLock()
+  private var generation: UInt64 = 0
   private var link: CADisplayLink?
   private var fallbackTimer: DispatchSourceTimer?
   private let fallbackQueue = DispatchQueue(
@@ -39,24 +41,57 @@ fileprivate final class SmoothFrameDriver: NSObject {
     self.fallbackRate = max(60, fallbackRate)
   }
 
-  var isRunning: Bool { link != nil || fallbackTimer != nil }
+  var isRunning: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return link != nil || fallbackTimer != nil
+  }
 
   func start() {
+    lock.lock()
+    if link != nil || fallbackTimer != nil {
+      lock.unlock()
+      return
+    }
+    generation &+= 1
+    let myGen = generation
+    lock.unlock()
+
     DispatchQueue.main.async { [weak self] in
-      guard let self, !self.isRunning else { return }
-      if let screen = Self.scrollScreen() {
-        let link = screen.displayLink(target: self, selector: #selector(self.tick(_:)))
-        link.add(to: .main, forMode: .common)
-        self.link = link
+      guard let self else { return }
+      self.lock.lock()
+      guard self.generation == myGen, self.link == nil, self.fallbackTimer == nil else {
+        self.lock.unlock()
         return
       }
-      self.startFallbackTimer()
+      self.lock.unlock()
+
+      if let screen = Self.scrollScreen() {
+        let newLink = screen.displayLink(target: self, selector: #selector(self.tick(_:)))
+        newLink.add(to: .main, forMode: .common)
+        self.lock.lock()
+        if self.generation == myGen {
+          self.link = newLink
+          self.lock.unlock()
+        } else {
+          self.lock.unlock()
+          newLink.invalidate()
+        }
+        return
+      }
+      self.startFallbackTimer(generation: myGen)
     }
   }
 
   func stop() {
+    lock.lock()
+    generation &+= 1
     let current = link
     link = nil
+    let timer = fallbackTimer
+    fallbackTimer = nil
+    lock.unlock()
+
     if let current {
       if Thread.isMainThread {
         current.invalidate()
@@ -64,23 +99,29 @@ fileprivate final class SmoothFrameDriver: NSObject {
         DispatchQueue.main.async { current.invalidate() }
       }
     }
-    fallbackTimer?.cancel()
-    fallbackTimer = nil
+    timer?.cancel()
   }
 
   @objc private func tick(_ link: CADisplayLink) {
     onTick?()
   }
 
-  private func startFallbackTimer() {
+  private func startFallbackTimer(generation myGen: UInt64) {
     let interval = 1.0 / fallbackRate
     let timer = DispatchSource.makeTimerSource(queue: fallbackQueue)
     timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .microseconds(300))
     timer.setEventHandler { [weak self] in
       self?.onTick?()
     }
-    timer.resume()
-    fallbackTimer = timer
+    lock.lock()
+    if generation == myGen {
+      fallbackTimer = timer
+      lock.unlock()
+      timer.resume()
+    } else {
+      lock.unlock()
+      timer.cancel()
+    }
   }
 
   private static func scrollScreen() -> NSScreen? {
@@ -196,6 +237,19 @@ final class ScrollWheelFlipper {
         self._isPaused = newValue
         os_unfair_lock_unlock(&self.stateLock)
         self.syncState()
+      }
+      .store(in: &cancellables)
+
+    // 外接屏热插拔或息屏时释放绑定旧屏的 CADisplayLink，防止停跳吞滚轮
+    NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+      .sink { [weak self] _ in
+        self?.resetSmoothing()
+      }
+      .store(in: &cancellables)
+
+    NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification)
+      .sink { [weak self] _ in
+        self?.resetSmoothing()
       }
       .store(in: &cancellables)
   }

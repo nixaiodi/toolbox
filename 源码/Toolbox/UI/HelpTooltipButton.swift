@@ -24,13 +24,16 @@ struct HelpTooltipButton: View {
   var body: some View {
     Image(systemName: "questionmark")
       .font(.system(size: 8.5, weight: .bold))
-      .foregroundColor(hovering ? .white : .white.opacity(0.62))
+      .foregroundColor(hovering ? ToolboxGlassTheme.swiftUILabelPrimary : ToolboxGlassTheme.swiftUILabelSecondary)
       .frame(width: 15, height: 15)
       .background(
         Circle()
-          .fill(hovering ? Color.white.opacity(0.24) : Color.white.opacity(0.1))
+          .fill(hovering ? ToolboxGlassTheme.swiftUIAccentBlue.opacity(0.18) : ToolboxGlassTheme.swiftUIPlainWellFill)
           .overlay(
-            Circle().stroke(Color.white.opacity(hovering ? 0.35 : 0.14), lineWidth: 0.5)
+            Circle().strokeBorder(
+              hovering ? ToolboxGlassTheme.swiftUIAccentBlue.opacity(0.38) : ToolboxGlassTheme.swiftUISubtleDivider,
+              lineWidth: 0.6
+            )
           )
       )
       .contentShape(Circle().inset(by: -4))
@@ -240,31 +243,33 @@ private struct HelpTooltipContentView: View {
     VStack(alignment: .leading, spacing: 7) {
       Text(title)
         .font(.system(size: 11, weight: .semibold))
-        .foregroundColor(.white)
+        .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
 
       ForEach(Array(tips.enumerated()), id: \.offset) { idx, tip in
         HStack(alignment: .top, spacing: 6) {
           Text("\(idx + 1)")
             .font(.system(size: 8.5, weight: .semibold))
-            .foregroundColor(.white.opacity(0.72))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelSecondary)
             .frame(width: 14, height: 14)
-            .background(Circle().fill(Color.white.opacity(0.14)))
+            .background(Circle().fill(ToolboxGlassTheme.swiftUIPlainWellFill))
             .padding(.top, 1.5)
 
           Text(tip)
             .font(.system(size: 10.5))
-            .foregroundColor(.white.opacity(0.82))
+            .foregroundColor(ToolboxGlassTheme.swiftUILabelPrimary)
             .fixedSize(horizontal: false, vertical: true)
         }
       }
 
       if let warning, !warning.isEmpty {
         HStack(alignment: .top, spacing: 6) {
-          Text("⚠️")
-            .font(.system(size: 10.5))
+          Image(systemName: "exclamationmark.triangle.fill")
+            .font(.system(size: 10))
+            .foregroundColor(ToolboxGlassTheme.swiftUIWarningOrange)
+            .padding(.top, 1.5)
           Text(warning)
             .font(.system(size: 10))
-            .foregroundColor(Color(red: 1.0, green: 0.78, blue: 0.36))
+            .foregroundColor(ToolboxGlassTheme.swiftUIWarningOrange)
             .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.top, 2)
@@ -272,14 +277,13 @@ private struct HelpTooltipContentView: View {
     }
     .padding(12)
     .frame(width: 260, alignment: .leading)
-    .background(
-      RoundedRectangle(cornerRadius: 12, style: .continuous)
-        .fill(Color(red: 0.086, green: 0.086, blue: 0.114).opacity(0.96))
-        .overlay(
-          RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .stroke(Color.white.opacity(0.18), lineWidth: 0.75)
-        )
-    )
+    .toolboxGlassBackground(cornerRadius: 12, style: .regular)
+    .overlay {
+      if #available(macOS 26.0, *) {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .strokeBorder(ToolboxGlassTheme.swiftUIPanelBorder, lineWidth: 0.75)
+      }
+    }
     .padding(4)
   }
 }

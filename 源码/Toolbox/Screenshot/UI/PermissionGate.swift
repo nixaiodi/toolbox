@@ -40,12 +40,24 @@ final class PermissionGate: NSObject {
         guard onboardingWindow == nil else { return }   // 引导窗已在展示中，仅等待授权
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 190),
-            styleMask: [.titled, .closable],
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 196),
+            styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered, defer: false
         )
         window.title = "工具箱需要屏幕录制权限（截图功能）"
+        window.titlebarAppearsTransparent = true
+        window.isOpaque = false
+        window.backgroundColor = .clear
         window.center()
+
+        let glassRoot = ToolboxGlassView(
+            frame: NSRect(x: 0, y: 0, width: 420, height: 196),
+            cornerRadius: 0,
+            style: .regular,
+            interactive: false
+        )
+        window.contentView = glassRoot
+        let host = glassRoot.contentHost
 
         let stack = NSStackView()
         stack.orientation = .vertical
@@ -62,17 +74,24 @@ final class PermissionGate: NSObject {
         3. 授权后本窗口会自动继续
         """)
         text.font = .systemFont(ofSize: 13)
+        text.textColor = ToolboxGlassTheme.labelPrimary
         stack.addArrangedSubview(text)
 
-        let button = NSButton(title: "打开系统设置 · 屏幕录制", target: self, action: #selector(openSettings))
-        button.bezelStyle = .rounded
+        let button = ToolboxGlassButton(
+            title: "打开系统设置 · 屏幕录制",
+            variant: .tinted(ToolboxGlassTheme.accentBlue),
+            target: self,
+            action: #selector(openSettings)
+        )
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.heightAnchor.constraint(equalToConstant: 30).isActive = true
         stack.addArrangedSubview(button)
 
-        window.contentView?.addSubview(stack)
+        host.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: window.contentView!.topAnchor, constant: 18),
-            stack.leadingAnchor.constraint(equalTo: window.contentView!.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(equalTo: window.contentView!.trailingAnchor, constant: -20),
+            stack.topAnchor.constraint(equalTo: host.topAnchor, constant: 34),
+            stack.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -20),
         ])
 
         window.level = .floating
